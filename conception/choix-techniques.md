@@ -2,7 +2,9 @@
 
 Les choix portent sur la première démo et sur les briques que de futurs jeux pourront réutiliser. [Définition du besoin](besoin.md)
 
-Chaque section accueille les options, les expériences et les arguments. Une fois la décision prise, inscris son intitulé seul sous « Choix technique retenu » et consigne sa justification dans la discussion.
+Plusieurs variantes d’une même brique peuvent être testées en parallèle. Consigne les essais, les résultats et les compromis dans « Options et justification ». Compare les variantes sur des scénarios communs quand c’est pertinent.
+
+Sous « Choix technique retenu », inscris uniquement l’intitulé de la variante retenue, ou une liste d’intitulés si plusieurs variantes sont maintenues. Explique dans « Options et justification » les forces, les limites et les cas d’usage de chacune.
 
 ## Plateforme d’exécution
 
