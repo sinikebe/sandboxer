@@ -83,11 +83,30 @@ Machine de mesure : conteneur cloud, Intel Xeon 2,30 GHz, 4 cœurs, gcc 13 `-O3 
 | CPU 4 fils, table + saut | 0,11 ms (9 177 pas/s) | 0,30 ms (3 338 pas/s) |
 | WebAssembly 1 fil (Node 22), table + saut | 0,59 ms | 0,93 ms |
 
-Le GPU n'a été mesuré ici que sur SwiftShader (GPU logiciel), qui ne dit rien des performances : environ 11 ms par pas. **Les temps sur du vrai matériel restent à relever avec la page web.**
+### Temps par pas sur le PC de Rodrigue (page web, 29/11/2026)
+
+Matériel : GPU NVIDIA d'architecture Lovelace (série RTX 40), 16 cœurs logiques, Windows, navigateur Chromium 156 intégré à l'application Claude. Médiane de 3 mesures ; GPU : 3 × 2 000 pas après 300 pas de chauffe, chronomètre CPU de la soumission jusqu'à la fin du travail GPU (soumissions comprises).
+
+| Variante | Scène du besoin | Scène active |
+|---|---:|---:|
+| GPU WebGPU, table | 0,0066 ms (≈ 153 000 pas/s) | 0,0062 ms (≈ 163 000 pas/s) |
+| CPU Wasm 1 fil, référence | 3,66 ms (273 pas/s) | 3,66 ms (273 pas/s) |
+| CPU Wasm 1 fil, table | 1,16 ms (860 pas/s) | 1,09 ms (915 pas/s) |
+| CPU Wasm 1 fil, table + saut | 0,43 ms (2 347 pas/s) | 0,72 ms (1 393 pas/s) |
+
+Validation sur ce matériel : empreinte GPU `7be7c4a1`, identique au Wasm et au C natif ; eau (263 798) et sable (1 095 422) conservés.
+
+Lecture : 6,5 µs pour 2 millions de cellules correspond à environ 600 Go/s lus et écrits (2 Mo lus, 2 Mo écrits par pas). C'est plausible parce que les deux grilles (4 Mo) tiennent dans le cache L2 des GPU Lovelace. Le GPU est environ **110 fois plus rapide** que le meilleur CPU sur un fil sur la scène active. Le temps GPU ne dépend pas de l'activité de la scène : chaque pas traite tous les blocs.
+
+Dans le conteneur cloud, le GPU n'a été exercé que sur SwiftShader (GPU logiciel, environ 11 ms par pas), pour vérifier l'égalité au pixel près et pas pour mesurer.
+
+La version Windows native (`windows/`) mesure aussi le GPU avec des requêtes d'horodatage et le CPU sur tous les cœurs ; ses résultats sont encore à relever.
 
 ## Ce que ces résultats apportent aux questions ouvertes
 
-**Combien de mises à jour par seconde viser et sur quel matériel ?** Même un seul cœur CPU fait plus de 1 000 pas par seconde sur la scène entière quand presque tout bouge. La simulation n'est donc pas le facteur limitant pour une démo à 60 images par seconde : on peut viser plusieurs pas par image (par exemple 4 à 16), ce qui accélère la chute visible sans perdre la précision au pixel. Le chiffre à fixer dépend surtout de la vitesse de chute voulue : avec Margolus, un pixel tombe d'une case par pas, donc 60 pas/s font traverser l'écran en 18 s.
+**Combien de mises à jour par seconde viser et sur quel matériel ?** Sur le PC de Rodrigue (RTX 40), le GPU fait environ 150 000 pas par seconde sur la scène entière, soit environ 2 500 pas par image à 60 images/s. Même un seul cœur CPU en Wasm dépasse 1 300 pas par seconde quand presque tout bouge. Le calcul n'est donc pas ce qui limitera la démo. La cadence à fixer dépend de la vitesse visible souhaitée : avec Margolus, un pixel tombe d'une case par pas, donc 60 pas/s font traverser l'écran en 18 s et 1 080 pas/s en une seconde. Proposition : un pas fixe de simulation, avec plusieurs pas par image (par exemple 8 à 32), ce qui laisse une marge de plus de 50 fois sur ce GPU pour des règles plus coûteuses (état local, écoulement de l'eau à plus longue portée, plus de matériaux).
+
+**Matériel visé** : l'écart GPU/CPU (environ 110 fois) justifie de garder le GPU comme cible principale et le CPU sur un fil comme référence de validation. Un CPU multi-fils reste une solution de repli crédible (4 fils : 0,11 à 0,30 ms par pas dans le cloud).
 
 **Grille dense d'un octet par cellule** : suffisante et rapide. La table de transition rend la règle 3,7 fois plus rapide que la version écrite par branches, et le saut des blocs inertes double encore le gain sur une scène calme.
 
