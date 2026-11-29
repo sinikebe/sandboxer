@@ -14,7 +14,14 @@ La démonstration doit permettre d’observer comment la répartition du sable e
 
 Au démarrage, on distingue la couche de sable, l’air au-dessus et l’eau dans le creux. Lorsque la simulation évolue, les changements de position du sable ou de l’eau sont visibles individuellement à l’échelle du pixel.
 
+## Performance
+
+La performance est l’exigence la plus importante de Sandboxer. La simulation doit s’appuyer sur les techniques les plus efficaces disponibles afin de simuler précisément les interactions entre le sable, l’eau et l’air, pixel par pixel.
+
+La précision ne doit pas être sacrifiée pour gagner en vitesse. Chaque choix de conception sera d’abord évalué selon son effet sur la performance.
+
 ## Questions ouvertes
 
 - Quels comportements du sable et de l’eau veut-on montrer dans cette scène ?
 - Quelle situation de départ rendra ces comportements visibles ?
+- Quels objectifs de performance mesurables fixer : taille du monde simulé, nombre de mises à jour par seconde, matériel cible ?
