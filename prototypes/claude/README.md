@@ -51,6 +51,8 @@ Page web : servir `web/` en HTTP (par exemple `python3 -m http.server` dans `web
 
 Touches : Espace pause, R réinitialiser, 1 scène du besoin, 2 scène active, Haut/Bas pas par image, M matériau du pinceau, B relancer la mesure, Échap quitter. Clic gauche : pinceau.
 
+Exécutable prêt à lancer : `windows/bin/sandboxer-claude.exe` (Windows 10 ou 11, 64 bits, aucune installation). Pour le reconstruire :
+
 ```sh
 cd prototypes/claude/windows
 make            # x86_64-w64-mingw32-gcc, produit sandboxer-claude.exe
