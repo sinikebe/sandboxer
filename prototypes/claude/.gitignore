@@ -1,3 +1,4 @@
-prototypes/claude/c/tests
-prototypes/claude/c/banc
-prototypes/claude/c/banc_fils
+/c/tests
+/c/banc
+/c/banc_fils
+/c/image

@@ -1,0 +1,312 @@
+<meta charset="utf-8">
+<title>Banc sable et eau</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: un banc d'essai technique, sobre et dense
+   IDEA la feuille de mesures d'un labo : la scène vivante, puis le tableau des temps relevés
+   PICTURE la grille 1920 × 1080 simulée sur le GPU, en direct, pleine largeur
+   COLOUR pierre #e7e4df, encre noire, brique #c8371e pour l'action et le verdict, panneaux blancs
+   TYPE Schibsted Grotesk 700 + Schibsted Grotesk
+   LAYOUT titre modeste en haut, scène pleine largeur, commandes sur une ligne, puis tableau des mesures */
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--ink:light-dark(#111,#eeeae4);--mute:light-dark(#5b5650,#a59f97);--panel:light-dark(#fff,#221f1c);--rule:light-dark(#cfcac3,#3a3631);--acc:light-dark(#c8371e,#e8573c);--ok:light-dark(#1f7a3a,#5cc47a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px));max-width:1340px;margin:0 auto}
+h1{font-size:clamp(30px,4vw,44px);line-height:1.05;letter-spacing:-.02em;margin:0 0 6px;font-weight:700}
+h2{font-size:22px;letter-spacing:-.01em;margin:0 0 10px}
+p{margin:0 0 10px;max-width:70ch}
+.lede{color:var(--mute)}
+.scene{position:relative;background:#000;border:1px solid var(--rule);aspect-ratio:16/9;width:100%;margin-top:14px}
+canvas{width:100%;height:100%;display:block;image-rendering:pixelated;touch-action:none;cursor:crosshair}
+.over{position:absolute;inset:0;display:grid;place-items:center;color:#fff;background:rgba(0,0,0,.6);padding:20px;text-align:center}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:12px 0;border-bottom:1px solid var(--rule)}
+.bar label{display:flex;gap:8px;align-items:center;color:var(--mute);font-size:14px}
+select,button,input[type=range]{font:inherit;font-size:15px}
+select{padding:8px 10px;border:1px solid var(--rule);background:var(--panel);color:var(--ink);border-radius:4px}
+button{padding:9px 14px;border:1px solid var(--ink);background:var(--panel);color:var(--ink);border-radius:4px;cursor:pointer;min-height:40px}
+button:hover{background:color-mix(in srgb,var(--panel),var(--ink) 8%)}
+button.go{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button:disabled{opacity:.5;cursor:wait}
+input[type=range]{accent-color:var(--acc);width:140px}
+.live{margin-left:auto;font-variant-numeric:tabular-nums;font-size:15px;white-space:nowrap}
+.live b{font-size:20px}
+.grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:28px;margin-top:22px}
+@media(max-width:820px){.grid{grid-template-columns:minmax(0,1fr)}.live{margin-left:0}}
+.panel{background:var(--panel);border:1px solid var(--rule);padding:18px;border-radius:4px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--rule)}
+th{font-weight:600;color:var(--mute);font-size:14px}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th.n{text-align:right}
+tr.gpu td{font-weight:600}
+.verdict{font-size:15px;margin:12px 0 0}
+.verdict li{margin:4px 0}
+.okk{color:var(--ok);font-weight:600}.bad{color:var(--acc);font-weight:600}
+.hw{font-size:14px;color:var(--mute);overflow-wrap:anywhere}
+pre{overflow-x:auto;font-size:13px;background:color-mix(in srgb,var(--panel),var(--ink) 5%);padding:10px;border-radius:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.small{font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+
+<div class="band">
+  <h1>Banc sable et eau</h1>
+  <p class="lede">Prototype de Claude, non définitif. Grille de 1920 × 1080 à un octet par cellule, blocs 2 × 2 de Margolus, aléa par hachage, calcul WebGPU. Clique ou glisse sur la scène pour verser du sable.</p>
+
+  <div class="scene"><canvas id="cv" width="1920" height="1080"></canvas><div class="over" id="over">Initialisation…</div></div>
+
+  <div class="bar">
+    <label>Scène <select id="scene"><option value="0">Besoin : sol et creux d'eau</option><option value="1">Active : nuage qui tombe</option></select></label>
+    <label>Pas par image <input type="range" id="ppi" min="1" max="64" value="4"><span id="ppiv">4</span></label>
+    <label>Pinceau <select id="mat"><option value="2">Sable</option><option value="1">Eau</option><option value="0">Air</option></select></label>
+    <button id="pause">Pause</button>
+    <button id="reset">Réinitialiser</button>
+    <span class="live"><b id="sps">–</b> pas/s · <span id="fps">–</span> images/s</span>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>Temps par pas, sans rendu</h2>
+      <p class="small">Le GPU est mesuré sur 3 × 2 000 pas après 300 pas de chauffe. Le CPU exécute le même code C compilé en WebAssembly, sur un fil.</p>
+      <button class="go" id="bench">Lancer la mesure</button>
+      <div class="scroll"><table id="res"><thead><tr><th>Variante</th><th>Scène</th><th class="n">ms/pas</th><th class="n">pas/s</th></tr></thead><tbody><tr><td colspan="4" class="small">Aucune mesure pour l'instant.</td></tr></tbody></table></div>
+    </div>
+    <div class="panel">
+      <h2>Validation</h2>
+      <ul class="verdict" id="val"><li class="small">Lancée avec la mesure : empreinte GPU contre référence après 300 pas, conservation de l'eau et du sable.</li></ul>
+      <p class="hw" id="hw"></p>
+      <details><summary class="small">Résultats bruts (JSON)</summary><pre id="json">{}</pre></details>
+    </div>
+  </div>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const W = 1920, H = 1080, GRAINE = 1, LOT = 500;
+const EMPREINTE_NATIVE = 0x7be7c4a1; // C natif, scène active, 300 pas (tests.c)
+const over = $('over');
+const fail = m => { over.hidden = false; over.textContent = m; };
+const resultats = { materiel: {}, cpu: [], gpu: [], validation: {} };
+
+const fnv = (u8, ligne) => { let e = 2166136261 >>> 0; for (let y = 1; y <= H; y++) { const r = y * ligne; for (let x = 1; x <= W; x++) { e ^= u8[r + x]; e = Math.imul(e, 16777619) >>> 0; } } return e; };
+const compte = (u8, ligne, m) => { let n = 0; for (let y = 1; y <= H; y++) { const r = y * ligne; for (let x = 1; x <= W; x++) n += u8[r + x] === m; } return n; };
+const hex = v => (v >>> 0).toString(16).padStart(8, '0');
+
+const SHADER = (MOTS, HP, LIGNE) => `
+struct P { pas: u32, graine: u32, a: u32, b: u32 };
+@group(0) @binding(0) var<storage, read> src: array<u32>;
+@group(0) @binding(1) var<storage, read_write> dst: array<u32>;
+@group(0) @binding(2) var<storage, read> table: array<u32>;
+@group(0) @binding(3) var<uniform> p: P;
+const MOTS = ${MOTS}u; const HP = ${HP}u; const LIGNE = ${LIGNE}i;
+fn hash32(x0: u32) -> u32 { var x = x0; x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u; return x; }
+fn lire(g: u32, c: u32, d: u32, lx: i32) -> u32 { // lx dans [0,12) : mots g, c, d
+  let m = select(select(d, c, lx < 8), g, lx < 4);
+  return (m >> (u32(lx & 3) * 8u)) & 0xffu;
+}
+fn poser(m: u32, i: u32, v: u32) -> u32 { let s = i * 8u; return (m & ~(0xffu << s)) | (v << s); }
+@compute @workgroup_size(64)
+fn pas(@builtin(global_invocation_id) id: vec3u) {
+  let w = id.x; let o = p.pas & 1u; let y = o + 2u * id.y;
+  if (w >= MOTS || y + 1u >= HP) { return; }
+  let sel = hash32(p.graine ^ hash32(p.pas));
+  let r0 = y * MOTS; let r1 = r0 + MOTS;
+  let c0 = src[r0 + w]; let c1 = src[r1 + w];
+  var g0 = 0u; var g1 = 0u; var d0 = 0u; var d1 = 0u;
+  if (w > 0u) { g0 = src[r0 + w - 1u]; g1 = src[r1 + w - 1u]; }
+  if (w + 1u < MOTS) { d0 = src[r0 + w + 1u]; d1 = src[r1 + w + 1u]; }
+  var s0 = c0; var s1 = c1;
+  let base = i32(4u * w);
+  for (var k = 0i; k < 3i; k++) {
+    let x0 = base - i32(o) + 2i * k;
+    if (x0 > base + 3i) { break; }
+    if (x0 < 0i || x0 + 1i >= LIGNE) { continue; }
+    let lx = x0 - base + 4i;
+    let a = lire(g0, c0, d0, lx); let b = lire(g0, c0, d0, lx + 1i);
+    let c = lire(g1, c1, d1, lx); let d = lire(g1, c1, d1, lx + 1i);
+    let s = a | (b << 2u) | (c << 4u) | (d << 6u);
+    let al = hash32((y * u32(LIGNE) + u32(x0)) ^ sel) & 15u;
+    let i = (s << 4u) | al;
+    let r = (table[i >> 2u] >> ((i & 3u) * 8u)) & 0xffu;
+    if (x0 >= base) { s0 = poser(s0, u32(x0 - base), r & 3u); s1 = poser(s1, u32(x0 - base), (r >> 4u) & 3u); }
+    if (x0 + 1i <= base + 3i) { s0 = poser(s0, u32(x0 + 1i - base), (r >> 2u) & 3u); s1 = poser(s1, u32(x0 + 1i - base), r >> 6u); }
+  }
+  dst[r0 + w] = s0; dst[r1 + w] = s1;
+}`;
+
+const RENDU = (MOTS) => `
+@group(0) @binding(0) var<storage, read> g: array<u32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(p * 2.0 - 1.0, 0.0, 1.0); }
+@fragment fn fs(@builtin(position) q: vec4f) -> @location(0) vec4f {
+  let x = u32(q.x) + 1u; let y = u32(q.y) + 1u;
+  let m = (g[y * ${MOTS}u + (x >> 2u)] >> ((x & 3u) * 8u)) & 0xffu;
+  var c = array<vec3f, 4>(vec3f(0.86, 0.91, 0.94), vec3f(0.16, 0.42, 0.72), vec3f(0.85, 0.69, 0.40), vec3f(0.23, 0.21, 0.19));
+  return vec4f(c[min(m, 3u)], 1.0); }`;
+
+const PINCEAU = (MOTS, LIGNE) => `
+struct B { cx: i32, cy: i32, r: i32, m: u32 };
+@group(0) @binding(0) var<storage, read_write> g: array<u32>;
+@group(0) @binding(1) var<uniform> b: B;
+@compute @workgroup_size(8, 8) fn peindre(@builtin(global_invocation_id) id: vec3u) {
+  let y = b.cy - b.r + i32(id.y); let mx = (b.cx - b.r) / 4 + i32(id.x);
+  if (y < 1 || y > ${H} || mx < 0 || mx >= ${MOTS}) { return; }
+  var w = g[u32(y) * ${MOTS}u + u32(mx)];
+  for (var k = 0u; k < 4u; k++) {
+    let x = mx * 4 + i32(k); let dx = x - b.cx; let dy = y - b.cy;
+    if (x < 1 || x > ${W} || dx * dx + dy * dy > b.r * b.r) { continue; }
+    let s = k * 8u; if (((w >> s) & 0xffu) == 3u) { continue; }
+    w = (w & ~(0xffu << s)) | (b.m << s);
+  }
+  g[u32(y) * ${MOTS}u + u32(mx)] = w; }`;
+
+async function main() {
+  const bin = await (await fetch('sim.wasm')).arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bin, {});
+  const S = instance.exports;
+  if (!navigator.gpu) return fail('WebGPU n\'est pas disponible dans ce navigateur.');
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) return fail('Aucun adaptateur WebGPU.');
+  const info = adapter.info || {};
+  resultats.materiel = { gpu: [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(' / ') || 'inconnu', coeurs_cpu: navigator.hardwareConcurrency, navigateur: navigator.userAgent };
+  $('hw').textContent = `GPU : ${resultats.materiel.gpu}. Cœurs logiques : ${navigator.hardwareConcurrency}.`;
+  const dev = await adapter.requestDevice();
+  dev.lost.then(i => { console.log('perdu', i.reason, i.message); if (i.reason !== 'destroyed') fail('Périphérique GPU perdu : ' + i.message); });
+
+  S.initialiser(W, H, 0, GRAINE);
+  const LIGNE = S.largeur_ligne(), HP = S.lignes(), MOTS = LIGNE / 4, OCTETS = LIGNE * HP;
+  const mem = () => new Uint8Array(S.memory.buffer);
+  const tableBuf = dev.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  dev.queue.writeBuffer(tableBuf, 0, mem().slice(S.adresse_table(), S.adresse_table() + 4096));
+  const mk = () => dev.createBuffer({ size: OCTETS, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  const buf = [mk(), mk()];
+  const uni = dev.createBuffer({ size: 256 * LOT, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const lecture = dev.createBuffer({ size: OCTETS, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+
+  const bgl = dev.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+    { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+    { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+    { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 16 } } ] });
+  const pipe = dev.createComputePipeline({ layout: dev.createPipelineLayout({ bindGroupLayouts: [bgl] }), compute: { module: dev.createShaderModule({ code: SHADER(MOTS, HP, LIGNE) }), entryPoint: 'pas' } });
+  const bg = [0, 1].map(i => dev.createBindGroup({ layout: bgl, entries: [
+    { binding: 0, resource: { buffer: buf[i] } }, { binding: 1, resource: { buffer: buf[1 - i] } },
+    { binding: 2, resource: { buffer: tableBuf } }, { binding: 3, resource: { buffer: uni, size: 16 } } ] }));
+  const GX = Math.ceil(MOTS / 64), GY = HP >> 1;
+
+  const ctx = $('cv').getContext('webgpu'); const fmt = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device: dev, format: fmt, alphaMode: 'opaque' });
+  const rmod = dev.createShaderModule({ code: RENDU(MOTS) });
+  const rpipe = dev.createRenderPipeline({ layout: 'auto', vertex: { module: rmod, entryPoint: 'vs' }, fragment: { module: rmod, entryPoint: 'fs', targets: [{ format: fmt }] } });
+  const rbg = [0, 1].map(i => dev.createBindGroup({ layout: rpipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf[i] } }] }));
+  const ppipe = dev.createComputePipeline({ layout: 'auto', compute: { module: dev.createShaderModule({ code: PINCEAU(MOTS, LIGNE) }), entryPoint: 'peindre' } });
+  const puni = dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const pbg = [0, 1].map(i => dev.createBindGroup({ layout: ppipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf[i] } }, { binding: 1, resource: { buffer: puni } }] }));
+
+  let pas = 0;
+  const charger = scene => {
+    S.initialiser(W, H, scene, GRAINE);
+    const g = mem().slice(S.adresse_grille(), S.adresse_grille() + OCTETS);
+    dev.queue.writeBuffer(buf[0], 0, g); dev.queue.writeBuffer(buf[1], 0, g); pas = 0;
+  };
+  // Encode n pas à partir du pas courant ; renvoie l'encodeur pour y ajouter le rendu.
+  const avancer = (n, enc) => {
+    enc = enc || dev.createCommandEncoder();
+    while (n > 0) {
+      const k = Math.min(n, LOT), u = new Uint32Array(64 * k);
+      for (let i = 0; i < k; i++) { u[64 * i] = pas + i; u[64 * i + 1] = GRAINE; }
+      dev.queue.writeBuffer(uni, 0, u);
+      const cp = enc.beginComputePass(); cp.setPipeline(pipe);
+      for (let i = 0; i < k; i++, pas++) { cp.setBindGroup(0, bg[pas & 1], [256 * i]); cp.dispatchWorkgroups(GX, GY); }
+      cp.end(); n -= k;
+      if (n > 0) { dev.queue.submit([enc.finish()]); enc = dev.createCommandEncoder(); }
+    }
+    return enc;
+  };
+  const lireGPU = async () => {
+    const enc = dev.createCommandEncoder(); enc.copyBufferToBuffer(buf[pas & 1], 0, lecture, 0, OCTETS);
+    dev.queue.submit([enc.finish()]); await lecture.mapAsync(GPUMapMode.READ);
+    const u8 = new Uint8Array(lecture.getMappedRange().slice(0)); lecture.unmap(); return u8;
+  };
+
+  // ---- boucle d'affichage ----
+  let enPause = false, occupe = false, cpt = { pas: 0, img: 0, t: performance.now() }, pinceau = null;
+  const ppi = () => +$('ppi').value;
+  $('ppi').oninput = () => $('ppiv').textContent = ppi();
+  $('pause').onclick = () => { enPause = !enPause; $('pause').textContent = enPause ? 'Reprendre' : 'Pause'; };
+  $('reset').onclick = () => charger(+$('scene').value);
+  $('scene').onchange = () => charger(+$('scene').value);
+  const pos = e => { const r = $('cv').getBoundingClientRect(); return [Math.round((e.clientX - r.left) / r.width * W) + 1, Math.round((e.clientY - r.top) / r.height * H) + 1]; };
+  $('cv').onpointerdown = e => { $('cv').setPointerCapture(e.pointerId); pinceau = pos(e); };
+  $('cv').onpointermove = e => { if (pinceau) pinceau = pos(e); };
+  $('cv').onpointerup = () => pinceau = null;
+  const image = () => {
+    if (!occupe) {
+      let enc = dev.createCommandEncoder();
+      if (pinceau) {
+        dev.queue.writeBuffer(puni, 0, new Int32Array([pinceau[0], pinceau[1], 14, +$('mat').value]));
+        const cp = enc.beginComputePass(); cp.setPipeline(ppipe); cp.setBindGroup(0, pbg[pas & 1]); cp.dispatchWorkgroups(2, 4); cp.end();
+      }
+      if (!enPause) { enc = avancer(ppi(), enc); cpt.pas += ppi(); }
+      const rp = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });
+      rp.setPipeline(rpipe); rp.setBindGroup(0, rbg[pas & 1]); rp.draw(3); rp.end();
+      dev.queue.submit([enc.finish()]); cpt.img++;
+      const t = performance.now();
+      if (t - cpt.t > 1000) { $('sps').textContent = Math.round(cpt.pas * 1000 / (t - cpt.t)); $('fps').textContent = Math.round(cpt.img * 1000 / (t - cpt.t)); cpt = { pas: 0, img: 0, t }; }
+    }
+    requestAnimationFrame(image);
+  };
+  charger(0); over.hidden = true; requestAnimationFrame(image);
+
+  // ---- mesure ----
+  const ligneTab = (v, s, ms, gpu) => `<tr class="${gpu ? 'gpu' : ''}"><td>${v}</td><td>${s}</td><td class="n">${ms.toFixed(3)}</td><td class="n">${Math.round(1000 / ms).toLocaleString('fr-FR')}</td></tr>`;
+  const mediane = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+  const attendre = () => new Promise(r => setTimeout(r, 30));
+  $('bench').onclick = async () => {
+    $('bench').disabled = true; occupe = true; const lignes = []; resultats.cpu = []; resultats.gpu = [];
+    const tb = $('res').tBodies[0]; const maj = () => tb.innerHTML = lignes.join('') || '<tr><td colspan="4" class="small">Mesure en cours…</td></tr>';
+    maj();
+    try {
+      const noms = ['Scène du besoin', 'Scène active'];
+      for (const sc of [0, 1]) {
+        charger(sc); dev.queue.submit([avancer(300).finish()]);
+        await dev.queue.onSubmittedWorkDone();
+        const t = [];
+        for (let r = 0; r < 3; r++) {
+          const t0 = performance.now(); dev.queue.submit([avancer(2000).finish()]); await dev.queue.onSubmittedWorkDone();
+          t.push((performance.now() - t0) / 2000);
+        }
+        resultats.gpu.push({ scene: noms[sc], ms_par_pas: mediane(t), mesures: t });
+        lignes.push(ligneTab('GPU WebGPU, table', noms[sc], mediane(t), true)); maj(); await attendre();
+      }
+      for (const sc of [0, 1]) for (const [v, nom] of [[0, 'CPU Wasm, référence'], [1, 'CPU Wasm, table'], [2, 'CPU Wasm, table + saut']]) {
+        const t = [];
+        for (let r = 0; r < 3; r++) { S.initialiser(W, H, sc, GRAINE); const t0 = performance.now(); S.avancer(100, v); t.push((performance.now() - t0) / 100); }
+        resultats.cpu.push({ variante: nom, scene: noms[sc], ms_par_pas: mediane(t), mesures: t });
+        lignes.push(ligneTab(nom, noms[sc], mediane(t), false)); maj(); await attendre();
+      }
+      // validation : même scène, mêmes pas, comparaison pixel à pixel par empreinte
+      charger(1); const g0 = mem().slice(S.adresse_grille(), S.adresse_grille() + OCTETS);
+      const eau0 = compte(g0, LIGNE, 1), sable0 = compte(g0, LIGNE, 2);
+      dev.queue.submit([avancer(300).finish()]); const gpu = await lireGPU();
+      S.initialiser(W, H, 1, GRAINE); S.avancer(300, 2);
+      const eG = fnv(gpu, LIGNE), eW = S.empreinte_grille() >>> 0;
+      const eau1 = compte(gpu, LIGNE, 1), sable1 = compte(gpu, LIGNE, 2);
+      resultats.validation = { empreinte_gpu: hex(eG), empreinte_wasm: hex(eW), empreinte_c_natif: hex(EMPREINTE_NATIVE), eau: [eau0, eau1], sable: [sable0, sable1] };
+      const ok = c => `<span class="${c ? 'okk' : 'bad'}">${c ? 'oui' : 'non'}</span>`;
+      $('val').innerHTML = `<li>GPU identique à la référence après 300 pas : ${ok(eG === eW && eW === EMPREINTE_NATIVE)} (empreinte ${hex(eG)}, Wasm ${hex(eW)}, C natif ${hex(EMPREINTE_NATIVE)})</li>`
+        + `<li>Pixels d'eau conservés sur le GPU : ${ok(eau0 === eau1)} (${eau0.toLocaleString('fr-FR')} → ${eau1.toLocaleString('fr-FR')})</li>`
+        + `<li>Pixels de sable conservés sur le GPU : ${ok(sable0 === sable1)} (${sable0.toLocaleString('fr-FR')} → ${sable1.toLocaleString('fr-FR')})</li>`;
+    } catch (e) { lignes.push(`<tr><td colspan="4" class="bad">Erreur : ${String(e.message || e).replace(/[<&]/g, '')}</td></tr>`); maj(); }
+    $('json').textContent = JSON.stringify(resultats, null, 1);
+    charger(+$('scene').value); occupe = false; $('bench').disabled = false;
+  };
+  if (location.hash === '#mesure') $('bench').click();
+}
+main().catch(e => fail('Erreur : ' + (e.message || e)));
+}
+</script>
