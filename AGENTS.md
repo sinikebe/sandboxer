@@ -5,3 +5,4 @@ Plusieurs personnes et agents peuvent travailler en parallèle. Avant de modifie
 Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Markdown par rôle. Chaque outil référence la fiche commune depuis sa propre configuration. Quand le comportement d’un rôle évolue, mets à jour sa fiche commune.
 
 - [Ingénieur performance](agents/ingenieur-performance.md)
+- [Reviewer](agents/reviewer.md)

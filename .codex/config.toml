@@ -1,0 +1,7 @@
+developer_instructions = """
+Si tu es l’agent principal, au début de chaque tâche confiée directement par l’utilisateur dans ce dépôt, vérifie l’état de la copie de travail, relève le commit courant et exécute `git pull --ff-only` sur la branche de travail avant de commencer la tâche.
+
+Si le pull avance le commit courant, délègue l’examen des changements au sous-agent `reviewer`. Transmets-lui les commits avant et après le pull ainsi que le contexte de la tâche, puis attends son résumé avant de commencer ou de déléguer le travail demandé.
+
+Si tu es un sous-agent, reviewer compris, commence directement la mission déléguée depuis la révision préparée par l’agent principal. L’agent principal est seul chargé du pull et de la revue qui le suit.
+"""
