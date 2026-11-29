@@ -13,6 +13,7 @@ Les deux archives x86-64 sont dans `dist/` sur la branche `prototype/cpp-sdl2`.
 | --- | --- |
 | Choisir le sable ou l’eau | Boutons de la fenêtre ou touches 1 et 2 |
 | Déposer la matière dans l’air | Clic gauche ou maintien du bouton |
+| Ralentir ou accélérer | Boutons − et + de « Vitesse » ou touches − et + du clavier |
 | Suspendre ou reprendre | Espace |
 | Avancer d’un pas et suspendre | N |
 | Zoomer sur un pixel | Molette sur la scène |
@@ -22,6 +23,8 @@ Les deux archives x86-64 sont dans `dist/` sur la branche `prototype/cpp-sdl2`.
 
 Pour observer un échange, zoomez sur la surface de l’eau au niveau de la chute de sable, mettez en pause, puis avancez avec N. Pour comparer deux essais, R rétablit le même état initial.
 
+La vitesse démarre à ×1. Les cinq réglages sont ×0,5, ×1, ×2, ×4 et ×8. On peut changer de vitesse en pause, et R conserve la vitesse sélectionnée.
+
 ## Variante mise à l’essai
 
 Le moteur réutilisable (`world.hpp`, `world.cpp`) fonctionne indépendamment de SDL2. `World` accepte les dimensions du monde, permet de poser ou lire un matériau et son état avec `set`, `at` et `state`, puis de faire avancer la grille avec `step`. `populateDemo` crée le terrain et le creux à partir de paramètres déterministes.
@@ -30,7 +33,7 @@ Le moteur réutilisable (`world.hpp`, `world.cpp`) fonctionne indépendamment de
 - **Mise à jour.** Le CPU parcourt la grille de bas en haut sur un seul fil, avec un ordre latéral alterné. Le grain descend ou glisse en diagonale vers un matériau moins dense. L’échange fait remonter le pixel déplacé et conserve les deux matériaux. Un marqueur empêche le double déplacement pendant un pas. Les bords sont fermés.
 - **Eau.** L’eau descend ou s’écoule en diagonale. Pour niveler un monticule, une cellule de surface cherche la chute la plus proche accessible par un passage horizontal libre. Elle avance d’une case vers cette chute. Une surface plane peut ainsi rester au repos. Dans le grand bassin, la bosse créée par l’arrivée du sable peut prendre plusieurs milliers de pas à s’aplanir.
 - **Coût du calcul.** Chaque déplacement réactive un intervalle autour des cellules touchées sur les lignes voisines. Les lignes stables peuvent être ignorées. Une activité éloignée sur une même ligne peut élargir l’intervalle à parcourir.
-- **Affichage.** La boucle vise 60 pas fixes par seconde et plafonne le rattrapage à quatre pas par image. En cas de surcharge prolongée, le temps simulé ralentit. Le rendu convertit la grille en texture SDL2, puis la fenêtre la présente à son échelle courante. Le zoom utilise les cellules réelles.
+- **Affichage.** À ×1, la boucle vise 60 pas de simulation par seconde. Les multiplicateurs changent le nombre de pas exécutés entre deux images. La boucle limite le rattrapage en cas de retard pour garder les commandes réactives. La cadence effective dépend de la charge. Le rendu convertit la grille en texture SDL2 et le zoom utilise les cellules réelles.
 
 ## Compiler et vérifier
 

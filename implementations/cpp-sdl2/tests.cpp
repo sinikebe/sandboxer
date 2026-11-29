@@ -1,3 +1,4 @@
+#include "playback.hpp"
 #include "scene.hpp"
 #include "world.hpp"
 
@@ -16,6 +17,24 @@ static void check(bool condition, const char* message) {
 
 static auto count(const World& w, Material m) {
     return std::count(w.cells().begin(), w.cells().end(), m);
+}
+
+static void playbackRates() {
+    Playback clock;
+    const double frame = 1.0 / Playback::baseStepsPerSecond;
+    check(clock.stepsDue(frame) == 1, "default speed");
+    clock.adjustSpeed(-1);
+    clock.adjustSpeed(-1);
+    check(clock.stepsDue(frame) == 0, "half speed must accumulate fractional steps");
+    clock.clearFraction();
+    check(clock.stepsDue(frame) == 0 && clock.stepsDue(frame) == 1, "pause or reset must clear partial steps");
+    for (int steps : {1, 2, 4, 8}) {
+        clock.adjustSpeed(1);
+        check(clock.stepsDue(frame) == steps, "speed multiplier mismatch");
+    }
+    clock.adjustSpeed(1);
+    check(clock.stepsDue(frame) == 8, "maximum speed");
+    check(clock.stepsDue(5.0) == 32, "catch-up must be bounded after a stall");
 }
 
 static void column() {
@@ -111,12 +130,13 @@ static void demoReset() {
 
 int main() {
     try {
+        playbackRates();
         column();
         spread();
         levelSurface();
         conservedState();
         demoReset();
-        std::cout << "PASS: column, spreading, surface levelling, closed boundaries, local state, wake-up, deterministic reset\n";
+        std::cout << "PASS: playback rates, column, spreading, surface levelling, closed boundaries, local state, wake-up, deterministic reset\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

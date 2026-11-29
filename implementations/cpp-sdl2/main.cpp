@@ -1,6 +1,7 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 
+#include "playback.hpp"
 #include "scene.hpp"
 #include "world.hpp"
 
@@ -21,7 +22,7 @@ using sandboxer::World;
 constexpr int worldWidth = 1920;
 constexpr int worldHeight = 1080;
 constexpr int brushRadius = 5;
-constexpr double tick = 1.0 / 60.0;
+constexpr double tick = 1.0 / sandboxer::Playback::baseStepsPerSecond;
 
 std::runtime_error sdlError(const char* operation) {
     return std::runtime_error(std::string(operation) + " : " + SDL_GetError());
@@ -50,6 +51,9 @@ constexpr std::uint8_t digits[][5] = {
     {24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},
     {54,73,73,73,54},{6,73,73,41,30}
 };
+constexpr std::uint8_t plusGlyph[] = {8, 8, 62, 8, 8};
+constexpr std::uint8_t minusGlyph[] = {8, 8, 8, 8, 8};
+constexpr std::uint8_t dotGlyph[] = {0, 0, 96, 0, 0};
 
 void label(SDL_Renderer* renderer, int x, int y, const std::string& caption,
            std::uint32_t color, int scale = 1) {
@@ -58,6 +62,9 @@ void label(SDL_Renderer* renderer, int x, int y, const std::string& caption,
         const std::uint8_t* bits = nullptr;
         if (c >= 'A' && c <= 'Z') bits = letters[c - 'A'];
         if (c >= '0' && c <= '9') bits = digits[c - '0'];
+        if (c == '+') bits = plusGlyph;
+        if (c == '-') bits = minusGlyph;
+        if (c == '.') bits = dotGlyph;
         if (bits) {
             for (int col = 0; col < 5; ++col) {
                 for (int row = 0; row < 7; ++row) {
@@ -73,17 +80,27 @@ void label(SDL_Renderer* renderer, int x, int y, const std::string& caption,
 }
 
 struct Layout {
-    SDL_Rect view{}, sand{}, water{};
-    int width, height;
+    SDL_Rect view{}, sand{}, water{}, speedDown{}, speedUp{};
+    int width, height, speedScale;
 
     Layout(int w, int h) : width(w), height(h) {
-        const double scale = std::max(0.001, std::min((w - 24.0) / worldWidth, (h - 76.0) / worldHeight));
+        const bool stacked = w < 600;
+        speedScale = w >= 780 || stacked ? 2 : 1;
+        const int top = stacked ? 78 : 46;
+        const int availableHeight = h - top - 30;
+        const double scale = std::max(0.001, std::min((w - 24.0) / worldWidth, double(availableHeight) / worldHeight));
         const int vw = std::max(1, int(worldWidth * scale)), vh = std::max(1, int(worldHeight * scale));
-        view = {(w - vw) / 2, 46 + (h - 76 - vh) / 2, vw, vh};
+        view = {(w - vw) / 2, top + (availableHeight - vh) / 2, vw, vh};
         const int sandWidth = w >= 780 ? 116 : 96;
         const int waterWidth = w >= 780 ? 98 : 86;
         water = {w - 12 - waterWidth, 8, waterWidth, 29};
         sand = {water.x - 4 - sandWidth, 8, sandWidth, 29};
+        const int buttonWidth = 28;
+        const int valueWidth = 4 * 6 * speedScale + 12;
+        const int left = stacked ? 14 + 7 * 6 * speedScale + 8
+                                 : sand.x - 16 - 2 * buttonWidth - valueWidth;
+        speedDown = {left, stacked ? 40 : 8, buttonWidth, 29};
+        speedUp = {left + buttonWidth + valueWidth, speedDown.y, buttonWidth, 29};
     }
 };
 
@@ -192,18 +209,37 @@ void materialButton(SDL_Renderer* renderer, SDL_Rect rect, std::uint32_t color, 
     label(renderer, rect.x + 24, rect.y + (rect.h - 7 * scale) / 2, name, 0xe6eded, scale);
 }
 
-void drawControls(SDL_Renderer* renderer, const Layout& layout, bool paused, Material brush, int zoom) {
+void speedButton(SDL_Renderer* renderer, SDL_Rect rect, const char* symbol, bool available) {
+    ink(renderer, 0x24312f);
+    SDL_RenderFillRect(renderer, &rect);
+    ink(renderer, available ? 0x697c78 : 0x344644);
+    SDL_RenderDrawRect(renderer, &rect);
+    label(renderer, rect.x + (rect.w - 10) / 2, rect.y + (rect.h - 14) / 2,
+          symbol, available ? 0xf2e9ce : 0x697c78, 2);
+}
+
+void drawControls(SDL_Renderer* renderer, const Layout& layout, bool paused, Material brush, int zoom,
+                  const sandboxer::Playback& playback) {
     const int scale = layout.width >= 780 ? 2 : 1;
     label(renderer, 14, 15, "SANDBOXER", 0xf2e9ce, 2);
     label(renderer, 143, 22 - (7 * scale) / 2, paused ? "PAUSE" : "SIMULATION",
           paused ? 0xe5bc80 : 0x91cabe, scale);
     materialButton(renderer, layout.sand, 0xe3b77a, "1 SABLE", brush == Material::Sand, scale);
     materialButton(renderer, layout.water, 0x71c6cc, "2 EAU", brush == Material::Water, scale);
+    const auto down = layout.speedDown;
+    const auto up = layout.speedUp;
+    const int speedY = down.y + (down.h - 7 * layout.speedScale) / 2;
+    label(renderer, down.x - (7 * 6 * layout.speedScale + 8), speedY, "VITESSE", 0xbac9c5, layout.speedScale);
+    speedButton(renderer, down, "-", playback.canSlowDown());
+    speedButton(renderer, up, "+", playback.canSpeedUp());
+    const char* speedLabel = playback.label();
+    const int textWidth = static_cast<int>(std::strlen(speedLabel)) * 6 * layout.speedScale;
+    label(renderer, (down.x + down.w + up.x - textWidth) / 2, speedY, speedLabel, 0xe5bc80, layout.speedScale);
     const int hintScale = layout.width >= 960 ? 2 : 1;
     const char* hint = "CLIC DEPOSER   ESPACE PAUSE   N PAS   R RESET   MOLETTE ZOOM   0 VUE";
     const int y = layout.height - 15 - (7 * hintScale) / 2;
     label(renderer, 14, y, hint, 0xbac9c5, hintScale);
-    label(renderer, layout.width - 42, y, "X" + std::to_string(zoom), 0xe5bc80, hintScale);
+    label(renderer, layout.width - 14 - 7 * 6 * hintScale, y, "ZOOM X" + std::to_string(zoom), 0xe5bc80, hintScale);
 }
 
 int run(bool smoke) {
@@ -231,14 +267,14 @@ int run(bool smoke) {
     bool running = true, paused = false, painting = false, dirty = true;
     const double frequency = double(SDL_GetPerformanceFrequency());
     auto previous = SDL_GetPerformanceCounter();
-    double accumulated = 0;
+    sandboxer::Playback playback;
     int frames = 0;
     while (running) {
         int w, h;
         SDL_GetWindowSize(window.get(), &w, &h);
         const Layout layout(w, h);
         const auto start = SDL_GetPerformanceCounter();
-        accumulated = paused ? 0.0 : std::min(4 * tick, accumulated + (start - previous) / frequency);
+        int steps = paused ? 0 : playback.stepsDue(smoke ? tick : (start - previous) / frequency);
         previous = start;
 
         SDL_Event event;
@@ -248,12 +284,15 @@ int run(bool smoke) {
             if (event.type == SDL_KEYDOWN && !event.key.repeat) {
                 switch (event.key.keysym.sym) {
                 case SDLK_ESCAPE: running = false; break;
-                case SDLK_SPACE: paused = !paused; accumulated = 0; break;
-                case SDLK_n: paused = true; accumulated = 0; world.step(); dirty = true; break;
+                case SDLK_SPACE: paused = !paused; playback.clearFraction(); steps = 0; break;
+                case SDLK_n: paused = true; playback.clearFraction(); steps = 0; world.step(); dirty = true; break;
+                case SDLK_MINUS: case SDLK_KP_MINUS: playback.adjustSpeed(-1); break;
+                case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS: playback.adjustSpeed(1); break;
                 case SDLK_r:
                     populateDemo(world);
                     camera = Camera{};
-                    accumulated = 0;
+                    playback.clearFraction();
+                    steps = 0;
                     dirty = true;
                     break;
                 case SDLK_0: case SDLK_KP_0: camera = Camera{}; break;
@@ -263,7 +302,9 @@ int run(bool smoke) {
             }
             if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
                 const int x = event.button.x, y = event.button.y;
-                if (contains(layout.sand, x, y)) brush = Material::Sand;
+                if (contains(layout.speedDown, x, y)) playback.adjustSpeed(-1);
+                else if (contains(layout.speedUp, x, y)) playback.adjustSpeed(1);
+                else if (contains(layout.sand, x, y)) brush = Material::Sand;
                 else if (contains(layout.water, x, y)) brush = Material::Water;
                 else if (contains(layout.view, x, y)) {
                     painting = true;
@@ -286,11 +327,11 @@ int run(bool smoke) {
         if (painting && (buttons & SDL_BUTTON_LMASK) && contains(layout.view, mouseX, mouseY)) {
             if (deposit(world, camera.pixel(layout.view, mouseX, mouseY), brush)) dirty = true;
         }
-        if (smoke) accumulated = tick;
-        while (!paused && accumulated >= tick) {
+        for (int i = 0; i < steps; ++i) {
             world.step();
-            accumulated -= tick;
             dirty = true;
+            // Keep controls responsive when a busy scene cannot sustain the selected speed.
+            if ((SDL_GetPerformanceCounter() - start) / frequency >= tick) break;
         }
         if (dirty) {
             drawWorld(texture.get(), world, palette);
@@ -300,7 +341,7 @@ int run(bool smoke) {
         ink(renderer.get(), 0x172322);
         SDL_RenderClear(renderer.get());
         if (SDL_RenderCopy(renderer.get(), texture.get(), &camera.area, &layout.view) < 0) throw sdlError("Affichage");
-        drawControls(renderer.get(), layout, paused, brush, camera.zoom);
+        drawControls(renderer.get(), layout, paused, brush, camera.zoom, playback);
         if (contains(layout.view, mouseX, mouseY)) {
             const int radius = std::max(3, brushRadius * layout.view.w / camera.area.w);
             SDL_Rect cursor{mouseX - radius, mouseY - radius, radius*2 + 1, radius*2 + 1};

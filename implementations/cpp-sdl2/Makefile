@@ -23,18 +23,18 @@ all: linux
 linux: $(LINUX_APP)
 windows: $(WINDOWS_APP)
 
-$(LINUX_APP): $(APP) $(HEADERS)
+$(LINUX_APP): $(APP) $(HEADERS) playback.hpp
 	mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(PROJECT_FLAGS) $(SDL_CFLAGS) $(APP) $(LDFLAGS) $(SDL_LIBS) -o $@
 
-$(WINDOWS_APP): $(APP) $(HEADERS)
+$(WINDOWS_APP): $(APP) $(HEADERS) playback.hpp
 	@test -x "$(WIN_CXX)" || { echo "Set LLVM_MINGW to the extracted llvm-mingw directory"; exit 1; }
 	@test -f "$(WIN_SDL)/lib/libSDL2.a" || { echo "Set SDL2_MINGW to the extracted SDL2 MinGW SDK directory"; exit 1; }
 	mkdir -p $(@D)
 	"$(WIN_CXX)" $(CPPFLAGS) $(CXXFLAGS) $(PROJECT_FLAGS) -I"$(WIN_SDL)/include/SDL2" $(APP) \
 		-static -s -mwindows -L"$(WIN_SDL)/lib" $(WIN_LIBS) -o $@
 
-build/tests: tests.cpp $(COMMON) $(HEADERS)
+build/tests: tests.cpp $(COMMON) $(HEADERS) playback.hpp
 	mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(PROJECT_FLAGS) tests.cpp $(COMMON) $(LDFLAGS) -o $@
 
