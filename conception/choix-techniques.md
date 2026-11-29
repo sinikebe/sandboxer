@@ -1,0 +1,162 @@
+# Choix techniques
+
+Les choix portent sur la première démo et sur les briques que de futurs jeux pourront réutiliser. [Définition du besoin](besoin.md)
+
+Chaque section accueille les options, les expériences et les arguments. Une fois la décision prise, inscris son intitulé seul sous « Choix technique retenu » et consigne sa justification dans la discussion.
+
+## Plateforme d’exécution
+
+Définit où la démo se lance et quels environnements serviront à l’évaluer.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Une application native donne accès aux API et aux outils de profilage du système cible. Il faut préparer une distribution adaptée aux systèmes pris en charge.
+- Une démo web se lance depuis un navigateur. Les capacités graphiques et les performances doivent être vérifiées sur les navigateurs et le matériel visés.
+
+## Langage et chaîne d’outils
+
+Détermine comment développer, compiler et profiler le simulateur.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Un langage compilé vers du code natif ou WebAssembly permet de travailler directement sur la disposition des cellules en mémoire. Comparer la sûreté mémoire, les outils de profilage et la facilité d’intégration.
+- Un langage pris en charge par un moteur de jeu peut réduire le travail d’intégration et de rendu. Mesurer le coût des boucles sur la grille dans cet environnement.
+
+## Représentation du monde
+
+Définit comment stocker et consulter l’état de chaque pixel de la simulation.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Une grille dense en mémoire contiguë simplifie l’accès aux voisins et favorise les parcours séquentiels.
+- Une grille découpée en blocs permet d’écarter du calcul les zones stables si leur réactivation est fiable. Elle ajoute du suivi et des échanges aux frontières des blocs.
+- Évaluer si un identifiant de matériau suffit par cellule ou si les règles demandent des données supplémentaires, comme une quantité d’eau ou une vitesse.
+
+## Modèle de simulation des matériaux
+
+Définit la chute du sable, l’écoulement de l’eau et leur interaction avec l’air et les bords de la scène.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Des règles locales de déplacement et d’échange entre pixels voisins donnent des comportements granulaires simples. Évaluer comment l’eau s’étale et comment le sable se dépose dans le creux.
+- Un modèle avec une quantité d’eau par cellule peut donner un écoulement plus progressif. Il ajoute de l’état et des calculs par mise à jour. Son intérêt dépend des comportements à montrer.
+
+## Mise à jour de la grille
+
+Définit quelles cellules sont lues et écrites pendant un pas, et comment départager deux déplacements qui visent la même cellule.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Une mise à jour sur place limite le stockage supplémentaire. L’ordre du parcours peut créer un biais ou déplacer un même pixel plusieurs fois pendant un pas.
+- Deux tampons permettent de lire un état commun à tout le pas. Il faut résoudre les conflits d’écriture et mesurer le coût du tampon supplémentaire.
+
+## Exécution du calcul
+
+Définit comment répartir le travail de simulation sur le matériel disponible.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Un calcul sur CPU, sur un seul fil d’exécution, fournit une base de comparaison. Le parallélisme CPU peut répartir les cellules par blocs si les écritures aux frontières sont coordonnées.
+- Un calcul sur GPU peut traiter un grand nombre de cellules en parallèle. Comparer le coût des passes de calcul, de la synchronisation et des transferts nécessaires au rendu ou à la lecture de l’état.
+
+## Cadence de simulation
+
+Définit quand faire avancer le monde par rapport à l’affichage.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Un pas fixe indépendant du rendu facilite la comparaison des résultats pour un même nombre de pas. Il faut définir comment rattraper un retard quand une image prend plus de temps.
+- Une mise à jour par image simplifie la boucle de la démo. La vitesse de la simulation varie alors avec la cadence d’affichage si chaque mise à jour représente le même temps simulé.
+
+## Initialisation de la scène
+
+Construit la couche de sable et le creux rempli d’eau dans un état de départ reproductible.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Une génération à partir de paramètres permet d’ajuster la forme du creux et la quantité d’eau avec peu de données.
+- Une carte de matériaux, par exemple une image indexée, permet de dessiner et de relire précisément une scène. Elle demande une convention pour associer ses valeurs aux matériaux.
+
+## Rendu 2D
+
+Affiche les matériaux de la grille en gardant leurs déplacements lisibles à l’échelle du pixel.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Convertir la grille en texture à chaque image facilite la lecture des couleurs de matériaux. Mesurer le coût de la conversion et de l’envoi de la texture.
+- Exploiter une grille de matériaux déjà sur le GPU peut éviter une copie vers le CPU lorsque la simulation s’y exécute. Évaluer les API disponibles sur la plateforme cible.
+
+## Intégration dans des jeux
+
+Définit comment la démo et de futurs jeux lancent la simulation, la font avancer et accèdent à l’état du monde.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Un module interne isolé dans le même projet permet de vérifier les points d’intégration avec la démo tout en laissant l’interface évoluer.
+- Une bibliothèque intégrable dès le départ rend cette interface utilisable par un autre projet. Elle demande de choisir plus tôt le format de distribution et les modalités d’accès à la grille, dont le coût d’éventuelles copies.
+
+## Validation des règles
+
+Vérifie que les optimisations préservent les comportements définis à l’échelle du pixel.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Utiliser de petites scènes aux états attendus pour isoler une chute, un écoulement ou un conflit de déplacement. Ajouter les invariants pertinents une fois les règles définies.
+- Comparer les variantes optimisées à une implémentation de référence sur les mêmes scènes. Définir quand une comparaison pixel à pixel est pertinente selon les règles d’ordre de mise à jour et d’aléa retenues.
+
+## Mesure des performances
+
+Permet de comparer les options sur des scénarios et du matériel identiques.
+
+### Choix technique retenu
+
+À définir
+
+### Options et justification
+
+- Un banc de mesure sans rendu isole le temps par pas de simulation et le coût mémoire. Selon le mode de calcul, choisir des mesures CPU ou GPU adaptées.
+- Une mesure dans la démo rend compte aussi du rendu, des transferts et de la cadence affichée. Comparer une scène peu active et une scène où une grande partie des pixels évoluent.
