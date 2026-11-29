@@ -30,6 +30,7 @@ Il n'y a que des échanges : le nombre de pixels de chaque matériau ne change j
 - `c/image.c` : écrit l'état après N pas en image PPM.
 - `c/wasm.c` : exportations WebAssembly pour la page web.
 - `web/index.html` + `web/sim.wasm` : simulation WebGPU en direct, banc de mesure GPU et CPU, validation contre la référence.
+- `windows/sandboxer_claude.c` : même chose en programme Windows natif (Direct3D 11).
 
 ## Reproduire
 
@@ -43,6 +44,19 @@ make wasm       # régénère ../web/sim.wasm (clang avec la cible wasm32)
 ```
 
 Page web : servir `web/` en HTTP (par exemple `python3 -m http.server` dans `web/`) et l'ouvrir dans un navigateur avec WebGPU (Chrome ou Edge récents). Le bouton « Lancer la mesure » donne les temps GPU et CPU (Wasm) et vérifie l'égalité pixel à pixel. L'ancre `#mesure` lance la mesure au chargement.
+
+## Version Windows
+
+`windows/sandboxer_claude.c` : programme natif Windows (Direct3D 11). Au lancement, il mesure le temps par pas sur GPU (requêtes d'horodatage) et sur CPU (1 fil et un fil par cœur logique), vérifie que le GPU donne la même empreinte que la référence C, écrit tout dans la console et dans `resultats-sandboxer.txt` à côté de l'exe, puis affiche la simulation en direct.
+
+Touches : Espace pause, R réinitialiser, 1 scène du besoin, 2 scène active, Haut/Bas pas par image, M matériau du pinceau, B relancer la mesure, Échap quitter. Clic gauche : pinceau.
+
+```sh
+cd prototypes/claude/windows
+make            # x86_64-w64-mingw32-gcc, produit sandboxer-claude.exe
+```
+
+Les shaders HLSL sont compilés au lancement par `d3dcompiler_47.dll`, présent sur Windows 10 et 11. L'exe n'a pas pu être exécuté dans le conteneur de développement (pas de Windows ni de GPU) : la première exécution réelle se fera sur la machine de test.
 
 ## Scènes
 
