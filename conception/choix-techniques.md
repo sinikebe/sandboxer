@@ -40,9 +40,11 @@ Définit comment stocker et consulter l’état de chaque pixel de la simulation
 
 ### Options et justification
 
+L’identifiant de matériau renvoie à une définition commune qui peut contenir des propriétés telles que la densité relative. Chaque pixel peut aussi porter un état local propre à son matériau. Par exemple, une future règle d’évaporation pourrait lire la température d’un pixel d’eau et l’humidité des pixels d’air voisins.
+
 - Une grille dense en mémoire contiguë simplifie l’accès aux voisins et favorise les parcours séquentiels.
 - Une grille découpée en blocs permet d’écarter du calcul les zones stables si leur réactivation est fiable. Elle ajoute du suivi et des échanges aux frontières des blocs.
-- Évaluer si un identifiant de matériau suffit par cellule ou si les règles demandent des données supplémentaires, comme une vitesse.
+- Une structure par pixel regroupe l’identifiant et les valeurs locales au même endroit. Des tableaux séparés permettent aux règles qui utilisent seulement les identifiants de parcourir moins de données.
 
 ## Modèle de simulation des matériaux
 

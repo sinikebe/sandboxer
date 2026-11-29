@@ -4,6 +4,8 @@
 
 Sandboxer doit fournir une simulation au pixel près que des jeux pourront réutiliser plus tard. La première étape est de montrer cette simulation dans une scène de démonstration simple.
 
+La simulation doit pouvoir associer un état local au matériau qui occupe chaque pixel. Une interaction peut ainsi dépendre de l’état du pixel et de celui de ses voisins.
+
 ## Scène de démonstration
 
 La scène représente un monde 2D vu de côté. Une couche de sable forme le sol. Dans un coin, un creux dans le sable contient de l’eau. L’air occupe le reste de la scène, avec un comportement simple.
@@ -12,7 +14,7 @@ Pour cette première démo, on part sur une scène de 1920 × 1080 pixels.
 
 La démonstration doit permettre d’observer comment la répartition du sable et de l’eau évolue pixel par pixel dans ce monde.
 
-Un grain de sable descend dans l’eau jusqu’à se déposer au fond. Quand le grain prend la place d’un pixel d’eau, ce pixel remonte d’une case. Le nombre total de pixels d’eau reste constant.
+Un grain de sable descend dans l’eau jusqu’à se déposer au fond. Quand le grain prend la place d’un pixel d’eau, ce pixel remonte d’une case. Ces échanges conservent le nombre total de pixels d’eau.
 
 ## Critère de validation proposé
 
