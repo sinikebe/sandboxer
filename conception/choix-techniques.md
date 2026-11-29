@@ -42,7 +42,7 @@ Définit comment stocker et consulter l’état de chaque pixel de la simulation
 
 - Une grille dense en mémoire contiguë simplifie l’accès aux voisins et favorise les parcours séquentiels.
 - Une grille découpée en blocs permet d’écarter du calcul les zones stables si leur réactivation est fiable. Elle ajoute du suivi et des échanges aux frontières des blocs.
-- Évaluer si un identifiant de matériau suffit par cellule ou si les règles demandent des données supplémentaires, comme une quantité d’eau ou une vitesse.
+- Évaluer si un identifiant de matériau suffit par cellule ou si les règles demandent des données supplémentaires, comme une vitesse.
 
 ## Modèle de simulation des matériaux
 
@@ -54,8 +54,8 @@ Définit la chute du sable, l’écoulement de l’eau et leur interaction avec 
 
 ### Options et justification
 
-- Des règles locales de déplacement et d’échange entre pixels voisins donnent des comportements granulaires simples. Évaluer comment l’eau s’étale et comment le sable se dépose dans le creux.
-- Un modèle avec une quantité d’eau par cellule peut donner un écoulement plus progressif. Il ajoute de l’état et des calculs par mise à jour. Son intérêt dépend des comportements à montrer.
+- Une densité relative par matériau permet de départager deux pixels superposés. Le sable étant plus dense que l’eau, un grain peut échanger sa place avec le pixel d’eau juste en dessous. Le pixel d’eau remonte dans la case libérée et le nombre de pixels d’eau reste constant.
+- Une table de règles par paire de matériaux permet de définir le même échange et de traiter des cas particuliers si la démo en demande. Comparer cette option à un ordre de densité simple lorsque les autres interactions seront définies.
 
 ## Mise à jour de la grille
 
