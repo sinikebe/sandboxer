@@ -1,6 +1,14 @@
 # Application de test unique et mise à jour automatique
 
-Conception, pas encore d’implémentation. Les points marqués **À décider** attendent le choix de Rodrigue ; la recommandation est indiquée à chaque fois.
+Conception, pas encore d’implémentation : ce document doit être relu avant de lancer quoi que ce soit. Les points marqués **À décider** attendent le choix de Rodrigue ; la recommandation est indiquée à chaque fois.
+
+## Décisions prises
+
+Décisions de Rodrigue du 30/11/2026 :
+
+- **Tout va sur la branche `conception`** pour l’instant, puisqu’on est encore en recherche. Pas de branche d’intégration.
+- **Chaque push sur `conception` construit une nouvelle version** de l’application.
+- **L’application affiche sa version et le hash de son commit, l’historique des commits, et un lien vers une note de mise à jour.** Cette note explique, pour chaque commit, en langage simple, ce qui a changé et à quoi s’attendre. Voir [Version, historique et notes de mise à jour](#version-historique-et-notes-de-mise-à-jour).
 
 ## Besoin
 
@@ -126,7 +134,7 @@ Fonctions utiles pour les tests, à ajouter :
 
 Les moteurs vivent sur deux branches (`conception` pour `prototypes/`, `prototype/vases-et-margolus` pour `implementations/`). L’application les compile ensemble, donc ils doivent être dans un même arbre.
 
-**À décider.** Options : fusionner `implementations/` dans `conception` ; ou créer une branche dédiée (par exemple `application`) qui suit les deux. **Recommandation : une branche d’intégration** qui reçoit les deux arbres, pour ne pas mélanger la conception et le code livrable ; `conception` garde les documents.
+**Décidé : tout va sur `conception`.** Le dossier `implementations/` de `prototype/vases-et-margolus` est fusionné dans `conception`, à côté de `prototypes/`. L’application et son workflow vivent aussi sur `conception`. On pourra séparer plus tard, quand la recherche sera terminée.
 
 ### Construction : un seul CMake
 
@@ -148,12 +156,13 @@ Chaque release contient :
 | `sandboxer-android.apk` | application Android (ARM64 et x86-64) |
 | `sandboxer-linux-x86_64.AppImage` | application Linux (si retenue) |
 | `manifeste.json` | numéro de build, commit, liste des moteurs et leurs commits, SHA-256 de chaque fichier |
+| `historique.json` | commits de `conception` avec leur note en langage simple (voir plus bas) |
 
-**Quand publier — À décider :**
+**Décidé : chaque push sur `conception` publie une version.** Le workflow se déclenche sur tout push vers `conception`, construit, teste et publie une release étiquetée `build-<numéro>`. Un seul canal : la dernière release est toujours la version proposée.
 
-- à chaque push sur la branche d’intégration (dernière version toujours disponible ; recommandé pour une application de test) ;
-- seulement sur une étiquette `v…` posée à la main (versions choisies, moins de bruit) ;
-- les deux : un canal « développement » à chaque push (pré-release) et un canal « stable » sur étiquette, avec un réglage dans l’application.
+- Plusieurs personnes et agents poussent sur `conception`. Le workflow utilise un groupe de concurrence : si deux pushs arrivent coup sur coup, seule la construction du plus récent va au bout, et ses notes couvrent tous les commits depuis la release précédente.
+- Un push qui ne touche que des documents produit quand même une version, avec les mêmes moteurs. Son historique et sa note le disent. **À décider :** garder ce comportement (recommandé, simple et conforme à « chaque push ») ou ignorer les pushs qui ne modifient que `conception/*.md`.
+- Si la construction ou les tests échouent, aucune release n’est publiée et l’application continue de proposer la précédente.
 
 Une fois les releases en place, les binaires n’ont plus besoin d’être commités dans `dist/` et `bin/` ; ces dossiers pourront être retirés.
 
@@ -162,6 +171,43 @@ Une fois les releases en place, les binaires n’ont plus besoin d’être commi
 - Numéro de build entier et croissant : le numéro d’exécution du workflow. Il sert à comparer les versions et devient le `versionCode` Android, qui doit de toute façon être un entier croissant.
 - Nom affiché : `0.<build> (<commit court>)`, par exemple `0.42 (1d35558)`.
 - Chaque moteur affiche le commit de son dossier source, pour savoir quelle version d’un moteur a produit une mesure.
+
+### Version, historique et notes de mise à jour
+
+L’application affiche, dans un écran « À propos / Mises à jour » toujours accessible :
+
+1. **Sa version et le hash de son commit**, par exemple `0.42 (1d35558)`. Le hash est un lien vers le commit sur GitHub. Ces deux informations sont aussi visibles en permanence dans un coin de l’écran, pour qu’une capture ou une mesure dise toujours de quelle version elle vient.
+2. **L’historique des commits** : la liste des commits de `conception` jusqu’à la version installée, du plus récent au plus ancien. Chaque ligne donne le numéro de build qui l’a publié, le hash court, la date, l’auteur, le titre, et la note en langage simple dépliable.
+3. **Le lien vers la note de mise à jour** de la version : la page de la release GitHub, qui reprend les notes de tous les commits qu’elle contient.
+
+Quand une nouvelle version existe, le bandeau de mise à jour montre **ce qui changera** : les notes des commits entre la version installée et la nouvelle, avant que Rodrigue ne clique sur « Mettre à jour ».
+
+**Contenu d’une note.** Pour chaque commit, deux rubriques courtes, écrites pour un testeur et non pour un développeur :
+
+- **Ce qui change** : ce qui est différent pour la personne qui teste (nouveau moteur, comportement de l’eau, nouvelle scène, correction).
+- **À quoi s’attendre** : ce qu’il faut regarder ou essayer, et les limites connues (par exemple « l’eau se met à niveau en quelques secondes dans la scène barrage ; le sable peut encore flotter au bord droit »).
+
+Exemple :
+
+> **Build 43 · a1b2c3d · Margolus + pression**
+> Ce qui change : l’eau ne reste plus en escalier dans le creux, elle se met à niveau.
+> À quoi s’attendre : dans la scène « besoin », la surface devient plate en 2 à 3 secondes. Environ 15 % plus lent que Margolus seul.
+
+**Où écrire la note — à valider.** Recommandation : dans le message de commit lui-même, sous le titre, avec deux lignes repérables :
+
+```
+Prototype Claude : Margolus + passe de pression
+
+Ce qui change : l’eau ne reste plus en escalier dans le creux, elle se met à niveau.
+À quoi s’attendre : dans la scène « besoin », la surface devient plate en 2 à 3 s.
+Environ 15 % plus lent que Margolus seul.
+```
+
+La note voyage avec le commit, ne crée pas de conflit entre contributeurs, et chaque auteur, humain ou agent, l’écrit au moment où il sait ce qu’il a changé. La règle serait ajoutée à `AGENTS.md` pour que tous les agents la suivent. L’autre option, un fichier `conception/notes-de-version.md` complété à chaque commit, se lit plus facilement dans le dépôt mais provoque des conflits quand plusieurs personnes poussent en même temps.
+
+Si un commit n’a pas de note, l’historique affiche son titre et la mention « pas de note ». Le workflow peut avertir sans bloquer.
+
+**Comment l’application obtient l’historique.** Le workflow le calcule avec `git log` au moment de la construction et l’écrit dans `historique.json` (hash, date, auteur, titre, note, numéro de build qui l’a publié). Ce fichier est intégré au binaire, ce qui permet d’afficher l’historique hors ligne, et publié dans la release pour que l’application installée puisse lire les notes d’une version plus récente avant de la télécharger. La page de la release reprend les mêmes notes en Markdown. L’historique affiché peut se limiter aux 200 derniers commits.
 
 ## Mise à jour automatique
 
@@ -206,20 +252,21 @@ Contraintes :
 
 ## Étapes proposées
 
-1. Branche d’intégration avec les deux arbres, interface `SbxMoteur`, adaptateurs des six moteurs, coquille SDL2 commune, scènes communes. Application Windows et Linux construite à la main.
-2. Workflow GitHub Actions et releases avec manifeste.
-3. Mise à jour automatique Windows.
-4. Application Android unique, signée par la clé retenue, avec mise à jour.
-5. Mode « Mesurer » et rapport à copier.
-6. Chemin GPU de Claude Margolus (Direct3D 11), puis éventuellement Linux AppImage et web.
+1. Fusion de `implementations/` dans `conception`, interface `SbxMoteur`, adaptateurs des six moteurs, coquille SDL2 commune, scènes communes. Application Windows et Linux construite à la main.
+2. Workflow GitHub Actions déclenché à chaque push sur `conception`, releases avec manifeste et historique ; convention des notes dans les messages de commit, ajoutée à `AGENTS.md`.
+3. Écran « À propos / Mises à jour » : version, hash, historique, lien vers la note.
+4. Mise à jour automatique Windows.
+5. Application Android unique, signée par la clé retenue, avec mise à jour.
+6. Mode « Mesurer » et rapport à copier.
+7. Chemin GPU de Claude Margolus (Direct3D 11), puis éventuellement Linux AppImage et web.
 
 ## Questions ouvertes
 
 1. Architecture : A, une application avec tous les moteurs (recommandé), B ou C ?
 2. Coquille : SDL2 commune (recommandé) ou coquilles natives par plateforme ?
 3. Claude Margolus GPU dans la version 1, ou CPU d’abord (recommandé) ?
-4. Où regrouper le code : branche d’intégration (recommandé) ou dans `conception` ?
-5. Publication : à chaque push (recommandé), sur étiquette, ou deux canaux ?
+4. Notes de mise à jour : dans le message de commit (recommandé) ou dans un fichier `conception/notes-de-version.md` ?
+5. Pushs qui ne touchent que des documents : publier une version quand même (recommandé) ou les ignorer ?
 6. Plateformes de la version 1 : Windows et Android (recommandé), plus Linux, plus web ?
 7. Moteurs livrés : les six au départ, en marquant C++ pixels et LBM comme expérimentaux, ou en retirer dès maintenant ? L’interface permet les deux.
 8. Clé de signature Android : clé de test publique ou clé secrète en CI ?
