@@ -1,0 +1,64 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def sdl = rootProject.file("vendor/SDL2-2.32.10")
+if (!new File(sdl, "CMakeLists.txt").isFile()) {
+    throw new GradleException("Depuis implementations/android, exécuter ./prepare-sdl.sh avant de construire le projet.")
+}
+
+android {
+    namespace 'org.sandboxer.demo'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName "0.1"
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        externalNativeBuild.cmake {
+            arguments "-DSANDBOXER_SDL_DIR=${sdl.absolutePath}", "-DANDROID_STL=c++_static"
+            targets 'main', 'SDL2'
+        }
+    }
+
+    flavorDimensions += 'simulation'
+    productFlavors {
+        pixels {
+            dimension 'simulation'
+            applicationId 'org.sandboxer.pixel'
+            resValue 'string', 'app_name', 'Sandboxer — Sable et eau'
+            manifestPlaceholders = [simulation: 'cpp-sdl2']
+            externalNativeBuild.cmake.arguments '-DSIMULATION=cpp-sdl2'
+        }
+        vases {
+            dimension 'simulation'
+            applicationId 'org.sandboxer.vases'
+            resValue 'string', 'app_name', 'Sandboxer — Vases communicants'
+            manifestPlaceholders = [simulation: 'vases-communicants']
+            externalNativeBuild.cmake.arguments '-DSIMULATION=vases-communicants'
+        }
+        margolus {
+            dimension 'simulation'
+            applicationId 'org.sandboxer.margolus'
+            resValue 'string', 'app_name', 'Sandboxer — Margolus'
+            manifestPlaceholders = [simulation: 'margolus-etat']
+            externalNativeBuild.cmake.arguments '-DSIMULATION=margolus-etat'
+        }
+    }
+
+    buildTypes {
+        demo {
+            initWith release
+            signingConfig signingConfigs.debug
+        }
+    }
+    externalNativeBuild.cmake {
+        path file('src/main/cpp/CMakeLists.txt')
+        version '3.22.1'
+    }
+    sourceSets.main.java.srcDir new File(sdl, 'android-project/app/src/main/java')
+}
