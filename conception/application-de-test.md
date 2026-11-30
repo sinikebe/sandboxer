@@ -1,6 +1,6 @@
 # Application de test unique et mise à jour automatique
 
-Conception, pas encore d’implémentation : ce document doit être relu avant de lancer quoi que ce soit. Les points marqués **À décider** attendent le choix de Rodrigue ; la recommandation est indiquée à chaque fois.
+Conception, pas encore d’implémentation : ce document doit être relu avant de lancer quoi que ce soit.
 
 ## Décisions prises
 
@@ -11,7 +11,12 @@ Décisions de Rodrigue du 30/11/2026 :
 - **L’application affiche sa version et le hash de son commit, l’historique des commits, et un lien vers une note de mise à jour.** Cette note explique, pour chaque commit, en langage simple, ce qui a changé et à quoi s’attendre. Voir [Version, historique et notes de mise à jour](#version-historique-et-notes-de-mise-à-jour).
 - **La note de chaque commit s’écrit dans le message de commit**, sous le titre, avec les rubriques « Ce qui change » et « À quoi s’attendre ».
 - **Un push qui ne modifie que des documents publie quand même une version.**
-- **Le lanceur permet de choisir n’importe quelle version publiée**, pour comparer deux versions entre elles. Voir [Choisir et comparer des versions](#choisir-et-comparer-des-versions).
+- **Un sélecteur de version sur toutes les plateformes** permet de passer à n’importe quelle version publiée. Pour retester une ancienne version, Rodrigue change simplement de version ; pas de lancement côte à côte ni d’application de comparaison. Voir [Choisir une version](#choisir-une-version).
+- **Les mises à jour se cherchent à la demande**, avec un bouton « Rechercher une mise à jour », pas au démarrage.
+- **Toutes les scènes sont des scènes communes** : aucune scène propre à un moteur.
+- **Un réglage fixe le nombre d’anciennes versions gardées** sur l’appareil, pour ne pas les retélécharger. Au-delà, la version utilisée le moins récemment est supprimée, quel que soit son numéro.
+- **La version 1 vise toutes les plateformes** : Windows, Android, Linux et web. Voir [Linux et web](#linux-et-web).
+- **Les six moteurs sont livrés**, y compris C++ pixels et LBM.
 
 Décisions issues de la relecture du 30/11/2026 ([remarques](application-de-test-remarques.md), à la révision `1e04f8f`), intégrées dans les sections concernées :
 
@@ -26,7 +31,7 @@ Décisions issues de la relecture du 30/11/2026 ([remarques](application-de-test
 
 Tester facilement toutes les implémentations du simulateur. Aujourd’hui, chaque moteur produit son propre exécutable Windows, son archive Linux et son APK, répartis sur deux branches et dans les dossiers `dist/` ou `bin/`. On veut à la place :
 
-- un seul binaire par plateforme (Windows, Android, plus tard Linux et le web) qui contient toutes les implémentations ;
+- un seul binaire par plateforme (Windows, Android, Linux et web) qui contient toutes les implémentations ;
 - une mise à jour simple : l’application voit qu’une nouvelle version existe et se remplace elle-même ;
 - une liste de moteurs variable : on doit pouvoir ajouter ou retirer un moteur (par exemple « C++ pixels » ou LBM) sans toucher au reste.
 
@@ -64,7 +69,7 @@ Le dépôt est public et n’a encore ni release GitHub ni intégration continue
 - Pour : presque rien à changer dans les moteurs.
 - Contre : on garde N binaires ; sur Android chaque APK demande sa propre installation et sa propre confirmation, ce qui ne règle pas le problème.
 
-**Décidé : A.** Le gain de B ne compense pas sa complexité pour une application de test ; C ne répond pas au besoin. Sous Windows et Linux, l’application de chaque build est lancée par un petit lanceur fixe qui permet de garder plusieurs versions (voir [Choisir et comparer des versions](#choisir-et-comparer-des-versions)) ; chaque version reste un seul binaire qui contient tous les moteurs.
+**Décidé : A.** Le gain de B ne compense pas sa complexité pour une application de test ; C ne répond pas au besoin. Sous Windows et Linux, l’application de chaque build est lancée par un petit lanceur fixe qui permet de garder plusieurs versions (voir [Choisir une version](#choisir-une-version)) ; chaque version reste un seul binaire qui contient tous les moteurs.
 
 ### Vue d’ensemble (option A)
 
@@ -82,7 +87,7 @@ flowchart LR
     REG --> M5["Claude pression"]
     REG --> M6["Claude LBM"]
   end
-  CI["GitHub Actions<br/>construit Windows, Android, Linux"] --> REL["GitHub Releases<br/>sinikebe/sandboxer"]
+  CI["GitHub Actions<br/>construit Windows, Android, Linux, web"] --> REL["GitHub Releases<br/>sinikebe/sandboxer"]
   MAJ -- "vérifie, télécharge" --> REL
 ```
 
@@ -97,7 +102,6 @@ typedef struct SbxMoteur {
     const char *nom;         /* affiché dans le sélecteur */
     const char *version;     /* commit exact compilé, identique pour tous les moteurs d’un build */
     unsigned capacites;      /* SBX_ETAT_LOCAL, SBX_GPU, SBX_EMPREINTE... */
-    const char *const *scenes;   /* scènes propres au moteur, en plus des scènes communes */
 
     void *(*creer)(int largeur, int hauteur, const SbxScene *scene);
     void  (*detruire)(void *monde);
@@ -117,11 +121,11 @@ Points à noter :
 - Le monde passe par un pointeur opaque. Les moteurs Claude, écrits avec un état global, recevront un petit adaptateur ; un seul monde actif à la fois suffit au départ.
 - Les matériaux du pinceau sont communs (air, eau, sable, roche). Un moteur qui ne gère pas un matériau l’ignore (LBM : sable seulement).
 - **Scènes communes** : voir [Scènes communes](#scènes-communes) ci-dessous.
-- **Registre** : chaque dossier de moteur exporte un seul symbole `SbxMoteur`. La liste des moteurs compilés tient dans un fichier (`moteurs.cmake`). Retirer LBM ou C++ pixels revient à retirer une ligne ; leur code peut rester dans le dépôt sans être livré. Un moteur peut aussi être marqué « expérimental » dans le sélecteur.
+- **Registre** : chaque dossier de moteur exporte un seul symbole `SbxMoteur`. La liste des moteurs compilés tient dans un fichier (`moteurs.cmake`). **Décidé : les six moteurs sont livrés.** Retirer plus tard LBM ou C++ pixels reviendra à retirer une ligne ; leur code pourra rester dans le dépôt sans être livré.
 
 ### Scènes communes
 
-Une scène commune est décrite par un **contrat de scène** que chaque moteur charge : dimensions, image des matériaux (air, eau, sable, roche), état initial de chaque matériau (température, humidité quand le moteur les gère), graine de l’aléa et options. Les scènes « besoin », « nuage actif », « barrage » et les scènes du banc deviennent ainsi identiques pour tous, ce qui rend les comparaisons directes. Les scènes propres à un moteur restent possibles.
+Une scène commune est décrite par un **contrat de scène** que chaque moteur charge : dimensions, image des matériaux (air, eau, sable, roche), état initial de chaque matériau (température, humidité quand le moteur les gère), graine de l’aléa et options. Les scènes « besoin », « nuage actif », « barrage » et les scènes du banc deviennent ainsi identiques pour tous, ce qui rend les comparaisons directes. **Décidé : toutes les scènes sont communes.** Les scènes que certains prototypes définissent aujourd’hui pour eux seuls (par exemple « Scène » dans vases communicants et Margolus avec état) deviennent des scènes communes, disponibles pour tous les moteurs qui savent les charger.
 
 Chaque moteur déclare ce qu’il sait charger. **Avant le lancement, l’application signale les incompatibilités** au lieu de laisser le moteur déformer la scène en silence. Exemple vérifié dans le code : le chargeur LBM actuel ne connaît que l’air, l’eau et le sable, et transforme la roche intérieure en air ([`lbm_charge`](../prototypes/claude-lbm/lbm.h#L95)). Un tube en U perdrait ses parois ; l’application doit l’annoncer (« LBM : la roche intérieure devient de l’air ») ou refuser la scène pour ce moteur.
 
@@ -169,7 +173,8 @@ Un `CMakeLists.txt` racine pour l’application, déjà le format utilisé par l
 
 - Windows : clang llvm-mingw en compilation croisée depuis Linux (comme aujourd’hui) ou MSVC sur un exécuteur Windows ; exécutable statique unique.
 - Android : Gradle + NDK + SDL2, d’après le projet `implementations/android`. L’intégration continue a accès au NDK, ce qui lève la limite du conteneur cloud qui a obligé `claude-android` à se construire sans NDK ni OpenMP.
-- Linux : binaire ou AppImage.
+- Linux : AppImage pour l’application et pour le lanceur.
+- Web : Emscripten et le portage SDL2 pour Emscripten, avec les mêmes sources que les autres plateformes.
 
 ### Intégration continue et releases
 
@@ -181,7 +186,9 @@ Chaque release contient :
 |---|---|
 | `sandboxer-windows-x86_64.exe` | application Windows |
 | `sandboxer-android.apk` | application Android (ARM64 et x86-64) |
-| `sandboxer-linux-x86_64.AppImage` | application Linux (si retenue) |
+| `sandboxer-linux-x86_64.AppImage` | application Linux |
+| `sandboxer-lanceur-windows-x86_64.exe`, `sandboxer-lanceur-linux-x86_64.AppImage` | lanceurs |
+| `sandboxer-web.zip` | version web (HTML, JavaScript, WebAssembly) |
 | `manifeste.json` | numéro de build, commit, liste des moteurs et leurs commits, SHA-256 de chaque fichier |
 | `historique.json` | commits de `conception` avec leur note en langage simple (voir plus bas) |
 
@@ -205,7 +212,7 @@ Une fois les releases en place, les binaires n’ont plus besoin d’être commi
 
 ### Versions
 
-- Numéro de build entier et croissant : le numéro d’exécution du workflow. Il sert à comparer les versions et devient le `versionCode` Android, qui doit de toute façon être un entier croissant.
+- Numéro de build entier et croissant : le numéro d’exécution du workflow. Il sert à ordonner les versions. Sur Android, il n’est pas utilisé comme `versionCode` (voir [Android](#android-une-seule-application-qui-change-de-version)).
 - Nom affiché : `0.<build> (<commit court>)`, par exemple `0.42 (1d35558)`.
 - **Un moteur est identifié par le commit exact compilé**, le même pour tous les moteurs d’un build, et non par le dernier commit de son seul dossier. Ce dernier peut rester identique alors qu’une dépendance partagée change le comportement : `margolus-etat` inclut `prototypes/claude/c/sim.h` (`world.cpp`, ligne 3 sur `prototype/vases-et-margolus`), tout comme [`claude-pression`](../prototypes/claude-pression/c/pression.h#L43). Un rapport de mesure cite donc le numéro de build et le commit compilé.
 
@@ -217,7 +224,7 @@ L’application affiche, dans un écran « À propos / Mises à jour » toujours
 2. **L’historique des commits** : la liste des commits de `conception` jusqu’à la version installée, du plus récent au plus ancien. Chaque ligne donne le numéro du premier build publié qui l’inclut, le hash court, la date, l’auteur, le titre, et la note en langage simple dépliable.
 3. **Le lien vers la note de mise à jour** de la version : la page de la release GitHub, qui reprend les notes de tous les commits qu’elle contient.
 
-Quand une nouvelle version existe, le bandeau de mise à jour montre **ce qui changera** : les notes des commits entre le commit installé et celui de la version proposée, y compris ceux des builds qui ont échoué entre les deux, avant que Rodrigue ne clique sur « Mettre à jour ».
+Quand « Rechercher une mise à jour » trouve une version plus récente, l’écran montre **ce qui changera** : les notes des commits entre le commit installé et celui de la version proposée, y compris ceux des builds qui ont échoué entre les deux, avant que Rodrigue ne clique sur « Mettre à jour ».
 
 **Contenu d’une note.** Pour chaque commit, deux rubriques courtes, écrites pour un testeur et non pour un développeur :
 
@@ -250,25 +257,30 @@ Si un commit n’a pas de note, l’historique affiche son titre et la mention �
 
 **Comment l’application obtient l’historique.** Le workflow le calcule au moment de la construction : `git log` fournit les commits et leurs notes, et les tags `build-<numéro>` des releases effectivement publiées permettent d’associer chaque commit au premier build publié qui l’inclut. Il l’écrit dans `historique.json` (hash, date, auteur, titre, note, premier build publié qui l’inclut). Ce fichier est intégré au binaire, ce qui permet d’afficher l’historique hors ligne, et publié dans la release pour que l’application installée puisse lire les notes d’une version plus récente avant de la télécharger. La page de la release reprend les mêmes notes en Markdown. L’historique affiché peut se limiter aux 200 derniers commits.
 
-## Choisir et comparer des versions
+## Choisir une version
 
-Besoin exprimé par Rodrigue le 30/11/2026 : depuis le lanceur, choisir une version publiée, pas seulement la dernière, pour comparer deux versions.
+Besoin exprimé par Rodrigue le 30/11/2026 : choisir n’importe quelle version publiée, pas seulement la dernière. **Décidé :** un sélecteur de version sur toutes les plateformes. Pour retester une ancienne version, on passe à cette version, on teste, puis on revient à la dernière ; il n’y a pas de lancement côte à côte ni d’application de comparaison.
 
 ### Ce que voit l’utilisateur
 
-L’écran « Versions » liste toutes les releases publiées, de la plus récente à la plus ancienne. Chaque ligne donne le numéro de build, le hash court, la date, les notes des commits qu’elle contient, et un état : installée, à télécharger, en cours d’utilisation. Trois actions :
+L’écran « Versions » liste les releases publiées, de la plus récente à la plus ancienne. Chaque ligne donne le numéro de build, le hash court, la date, les notes des commits qu’elle contient, et un état : en cours d’utilisation, présente sur l’appareil, à télécharger. Une seule action : **utiliser cette version**. Si elle est absente, elle est téléchargée et vérifiée contre le SHA-256 de son manifeste, puis lancée (Windows, Linux) ou installée (Android).
 
-- **Lancer** une version installée.
-- **Télécharger** une version absente (vérifiée contre le SHA-256 de son manifeste).
-- **Comparer** : choisir deux versions et les lancer côte à côte, sur la même scène, avec la même graine et les mêmes options, pour voir la différence à l’œil et comparer les temps par pas.
+La liste vient de l’API GitHub (`/repos/sinikebe/sandboxer/releases`, page par page) et n’est chargée qu’à l’ouverture de l’écran ou sur « Rechercher une mise à jour ». Hors ligne, seules les versions présentes sur l’appareil apparaissent. Choisir une ancienne version ne change pas le canal : « Rechercher une mise à jour » proposera toujours la release publiée de plus grand numéro.
 
-La liste vient de l’API GitHub (`/repos/sinikebe/sandboxer/releases`, page par page). Hors ligne, seules les versions déjà installées apparaissent. Comme la release « dernière » est toujours celle proposée par la mise à jour automatique, choisir une ancienne version ne change pas le canal : c’est un choix ponctuel.
+Toutes les releases restent publiées sur GitHub, ce qui rend chaque build retrouvable.
 
-Toutes les releases restent publiées sur GitHub, ce qui rend chaque build retrouvable. Côté appareil, le lanceur garde les versions téléchargées jusqu’à ce qu’on les supprime. **À décider :** suppression manuelle seulement (recommandé au départ) ou nettoyage automatique au-delà de N versions, sans jamais supprimer une version marquée « à garder ».
+### Anciennes versions gardées sur l’appareil
 
-### Windows et Linux : un lanceur fixe et des versions côte à côte
+**Décidé :** un réglage « Anciennes versions à garder » (par exemple 5 par défaut) évite de retélécharger les versions qu’on vient d’utiliser.
 
-Ce besoin change l’architecture de l’option A : un seul exécutable qui se remplace ne permet pas de garder plusieurs versions. On sépare donc deux fichiers :
+- Chaque version présente enregistre sa **date de dernière utilisation**, mise à jour à chaque lancement (Windows, Linux) ou à chaque passage à cette version (Android). Le web n’est pas concerné : rien n’y est téléchargé à l’avance.
+- Après chaque téléchargement ou changement de version, si le nombre d’anciennes versions dépasse le réglage, on supprime celle **utilisée le moins récemment**, quel que soit son numéro de build. Une version ancienne qu’on reteste souvent reste donc sur l’appareil.
+- Ne comptent pas dans la limite et ne sont jamais supprimées : la version en cours d’utilisation et la version de repli tant que la nouvelle n’a pas confirmé son démarrage (voir [Windows](#windows)).
+- Le réglage à 0 ne garde que la version en cours.
+
+### Windows et Linux : un lanceur fixe et un dossier par version
+
+Un seul exécutable qui se remplace ne permet pas de garder plusieurs versions. On sépare donc deux fichiers :
 
 ```
 Sandboxer\
@@ -279,33 +291,27 @@ Sandboxer\
     actuelle.txt                 numéro de la version lancée par défaut
 ```
 
-- Le **lanceur** est petit et stable : interface de choix, téléchargement, vérification, lancement. Il ne contient aucun moteur.
-- Chaque **version** est l’application complète d’un build, dans son propre dossier, jamais modifiée après téléchargement. Ses réglages et rapports vont dans son dossier, pour que deux versions ne se gênent pas.
-- **Comparer** revient à lancer deux processus, un par version, dans deux fenêtres placées côte à côte. Le lanceur leur passe la même scène, la même graine et les mêmes options en ligne de commande (`--scene besoin --graine 1 --moteur claude-pression`). Chaque fenêtre affiche son numéro de build et son hash en titre.
-- **Mise à jour** : télécharger la nouvelle version dans un nouveau dossier, puis changer `actuelle.txt`. Aucun fichier en cours d’utilisation n’est remplacé. Le détail, y compris la reprise après interruption, est dans [Windows](#windows).
+- Le **lanceur** est petit et stable : écran « Versions », téléchargement, vérification, lancement. Il ne contient aucun moteur. L’application propose aussi « Changer de version », qui rouvre le lanceur.
+- Chaque **version** est l’application complète d’un build, dans son propre dossier, jamais modifiée après téléchargement. Ses réglages et rapports vont dans son dossier, pour que deux versions ne se gênent pas. Le dossier contient aussi la date de dernière utilisation.
+- **Changer de version** : réécrire `actuelle.txt` puis lancer la version choisie. Aucun fichier en cours d’utilisation n’est remplacé. Le détail, y compris la reprise après interruption, est dans [Windows](#windows).
 - Le lanceur fait partie de chaque release (`sandboxer-lanceur-windows-x86_64.exe`) avec un numéro de version à part ; il ne se met à jour que si ce numéro change.
 
 Même organisation sous Linux, avec un lanceur et des binaires par version.
 
-### Android : une seule installation par identifiant
+### Android : une seule application qui change de version
 
-Android n’installe qu’une version d’une application à la fois pour un identifiant donné, et refuse d’installer une version plus ancienne par-dessus une plus récente (le `versionCode` doit croître) sans désinstaller d’abord. Il n’y a donc pas de copie directe du modèle Windows. Options :
+Android n’installe qu’une version d’une application à la fois pour un identifiant donné. Le sélecteur fait donc remplacer l’application installée par la version choisie, plus ancienne ou plus récente.
 
-- **Option 1 : un emplacement principal et un emplacement de comparaison.** Chaque release publie deux APK identiques à l’identifiant près : `fr.sandboxer.application` (« Sandboxer ») et `fr.sandboxer.application.comparaison` (« Sandboxer – comparaison »). Les deux peuvent être installés en même temps, avec deux icônes. L’emplacement principal suit la dernière version ; l’emplacement de comparaison reçoit la version choisie dans l’écran « Versions ». Pour y mettre une version plus ancienne que celle qu’il contient, l’application demande d’abord sa désinstallation (un toucher), puis l’installation (un toucher). Les deux versions tournent l’une après l’autre ou en écran partagé Android, ce qui permet la comparaison à l’œil et des rapports de mesure séparés.
-- **Option 2 : choisir la version de l’unique application.** Passer à une version plus récente est une mise à jour normale ; revenir en arrière demande de désinstaller puis de réinstaller. Simple, mais une seule version présente à la fois : on compare en lisant deux rapports successifs.
-- **Option 3 : un lanceur Android et des versions chargées comme bibliothèques natives.** L’APK ne contient que le lanceur et la partie Java de SDL2 ; chaque version est un fichier `.so` (coquille et moteurs) téléchargé dans le dossier privé de l’application et chargé au lancement, une version par processus. C’est le seul moyen d’avoir de nombreuses versions sans réinstaller, mais la partie Java doit rester compatible avec toutes les versions, et ce mode de chargement est fragile hors de ce qu’Android prévoit (et interdit par le Play Store).
+Difficulté : Android refuse d’installer un APK dont le `versionCode` est **plus petit** que celui de la version installée, sauf à désinstaller d’abord, ce qui effacerait aussi les réglages et les APK gardés par l’application. Il accepte en revanche un `versionCode` **égal**. Proposition :
 
-**À décider. Recommandation : option 1**, qui couvre la comparaison de deux versions sans complexité nouvelle ; l’option 3 seulement si l’on doit souvent comparer plus de deux versions sur téléphone. Les deux emplacements sont signés par la même clé privée.
-
-### Comparer de façon juste
-
-Pour que deux versions soient comparables, la scène (selon le contrat de scène), la graine, les options et le nombre de fils sont transmis à l’identique, le protocole du [banc de mesure](#banc-de-mesure) est le même, et chaque rapport porte le numéro de build et le commit compilé. Le rapport de comparaison met les deux colonnes côte à côte et signale si l’empreinte de la scène après N pas diffère, ce qui distingue un changement de comportement d’un simple changement de vitesse.
+- **Tous les APK portent le même `versionCode`** (par exemple 1). Le numéro de build et le hash sont dans `versionName` et dans l’application. Passer à n’importe quelle version, plus ancienne ou plus récente, est alors une simple mise à jour pour Android : un toucher de confirmation, sans désinstallation, et les données de l’application sont conservées.
+- Les APK des anciennes versions sont gardés dans le dossier privé de l’application, selon le réglage « Anciennes versions à garder ». Ce dossier survit aux changements de version puisque l’application n’est jamais désinstallée.
+- Les réglages sont communs à toutes les versions sur Android : une version doit ignorer les réglages qu’elle ne connaît pas, et utiliser une valeur par défaut pour ceux qui manquent.
+- **À vérifier sur un appareil** dès la première étape Android : installer un build plus ancien par-dessus un plus récent avec le même `versionCode`. Si un appareil le refuse, le repli est de désinstaller puis de réinstaller la version choisie, en gardant les APK dans le dossier Téléchargements pour qu’ils survivent à la désinstallation.
 
 ## Mise à jour automatique
 
-Règle commune : au démarrage, le lanceur (ou l’application sur Android) interroge en arrière-plan la liste des releases (`https://api.github.com/repos/sinikebe/sandboxer/releases`) et retient la release publiée de plus grand numéro de build, sans se fier au drapeau « latest » de GitHub. Si ce numéro est plus grand que celui de la version par défaut, un bandeau propose « Version 0.43 disponible : mettre à jour ». Rien ne s’installe sans clic. Hors ligne, l’application démarre normalement. Le fichier téléchargé est vérifié contre le SHA-256 du manifeste avant toute installation.
-
-**À décider :** vérifier automatiquement au démarrage (recommandé) ou seulement sur un bouton « Rechercher une mise à jour ».
+**Décidé : la recherche se fait à la demande.** Aucune requête réseau au démarrage. Sur le bouton « Rechercher une mise à jour » (dans le lanceur, dans l’écran « Versions » et dans « À propos / Mises à jour »), le lanceur, ou l’application sur Android, lit la liste des releases (`https://api.github.com/repos/sinikebe/sandboxer/releases`) et retient la release publiée de plus grand numéro de build, sans se fier au drapeau « latest » de GitHub. Si ce numéro est plus grand que celui de la version utilisée, il propose « Version 0.43 disponible : mettre à jour » avec les notes des commits concernés. Rien ne s’installe sans clic. Le fichier téléchargé est vérifié contre le SHA-256 du manifeste avant toute installation. Mettre à jour revient à choisir la dernière version dans le sélecteur.
 
 ### Windows
 
@@ -336,9 +342,9 @@ Contraintes :
 
 Android interdit à une application de se remplacer en silence hors Play Store. Le mieux possible :
 
-1. Télécharger l’APK avec `HttpURLConnection` dans le cache de l’application et vérifier le SHA-256.
+1. Télécharger l’APK avec `HttpURLConnection` dans le dossier privé de l’application (où sont aussi gardées les anciennes versions) et vérifier le SHA-256.
 2. Le confier à l’installeur système (`PackageInstaller`, ou `ACTION_VIEW` via un `FileProvider`). Permission `REQUEST_INSTALL_PACKAGES` déclarée.
-3. La première fois, Android demande d’autoriser « Installer des applis inconnues » pour Sandboxer. Ensuite, chaque mise à jour demande une confirmation d’un toucher.
+3. La première fois, Android demande d’autoriser « Installer des applis inconnues » pour Sandboxer. Ensuite, chaque mise à jour ou changement de version demande une confirmation d’un toucher.
 
 Contraintes :
 
@@ -349,10 +355,12 @@ Contraintes :
 
 ### Linux et web
 
-- Linux : même organisation que Windows (lanceur fixe et dossiers de versions). Le remplacement du lanceur est plus simple, car on peut renommer un fichier par-dessus un exécutable en cours d’exécution en une seule opération.
-- Web : une page publiée sur GitHub Pages est à jour par nature. Elle demanderait de compiler les moteurs C++ en WebAssembly (Emscripten) ; Claude Margolus a déjà une version WebGPU et une référence WebAssembly. À garder pour plus tard.
+**Décidé : la version 1 vise aussi Linux et le web.**
 
-**À décider :** plateformes de la version 1. **Recommandation : Windows et Android**, Linux ensuite (le coût est faible, la coquille SDL2 le gère déjà), web plus tard.
+- **Linux** : même organisation que Windows (lanceur fixe et dossiers de versions, AppImage). Le remplacement du lanceur est plus simple, car on peut renommer un fichier par-dessus un exécutable en cours d’exécution en une seule opération.
+- **Web** : l’application est compilée en WebAssembly avec Emscripten, depuis les mêmes sources et la même coquille SDL2 ; les six moteurs y sont, sur CPU comme ailleurs (la page WebGPU actuelle de Claude Margolus reste un prototype séparé). Elle est publiée sur GitHub Pages et n’a pas besoin de mécanisme de mise à jour : recharger la page donne la dernière version.
+- **Sélecteur de version sur le web** : chaque build est publié dans son propre chemin (`/builds/43/`), et la racine redirige vers le plus grand numéro. L’écran « Versions » change simplement d’adresse. Une page GitHub Pages est remplacée en entier à chaque déploiement : le workflow reconstruit donc le site à partir des `sandboxer-web.zip` des releases. Le site est limité à 1 Go ; si l’on approche de la limite, il ne garde que les N derniers builds et les plus anciens restent téléchargeables depuis leur release.
+- **Fils de calcul sur le web** : les fils WebAssembly exigent `SharedArrayBuffer`, donc une page isolée (en-têtes COOP et COEP), que GitHub Pages ne permet pas de configurer. Deux possibilités : un petit service worker qui ajoute ces en-têtes (solution courante, à vérifier sur les navigateurs visés), ou des moteurs sur un seul fil dans la version web. Le rapport du banc indique le nombre de fils réellement utilisé, ce qui évite de comparer des mesures web et natives sans le savoir.
 
 ## Vérifications
 
@@ -360,18 +368,21 @@ Scénarios à tester avant de considérer chaque partie comme terminée :
 
 - **Publication** : deux pushs rapprochés, dont un qui ne touche que des documents ; trois pushs pendant une construction ; un build en échec suivi d’un build réussi (ses notes doivent inclure les commits du build en échec) ; la relance d’un ancien workflow (la release existante et le canal ne bougent pas).
 - **Mise à jour Windows** : parcours complet ; interruption pendant le téléchargement ; interruption pendant le changement d’`actuelle.txt` ; nouvelle version qui plante au démarrage (retour à la version de repli) ; mise à jour du lanceur.
-- **Android** : installer deux releases successives sur le même appareil et vérifier que la seconde se met en place sans désinstallation.
+- **Android** : installer deux releases successives sur le même appareil et vérifier que la seconde se met en place sans désinstallation ; puis revenir à la plus ancienne (même `versionCode`) et vérifier qu’elle s’installe sans désinstallation et que les APK gardés sont toujours là.
+- **Versions gardées** : avec le réglage à 2, utiliser successivement quatre versions puis relancer la plus ancienne ; vérifier que la version supprimée est bien la moins récemment utilisée, et que la version en cours et la version de repli ne sont jamais supprimées.
 - **Moteurs** : sur le même appareil, chaque moteur adapté à l’interface commune retrouve les temps du banc et l’empreinte de son prototype d’origine.
+- **Web** : la racine du site ouvre le plus grand build ; une ancienne version s’ouvre depuis le sélecteur ; le nombre de fils affiché par le banc correspond à ce que le navigateur permet.
 - **Scènes** : une scène incompatible avec un moteur (tube en U avec LBM) est signalée avant le lancement.
 
 ## Étapes proposées
 
-1. Fusion de `implementations/` dans `conception`, interface `SbxMoteur`, contrat de scène et scènes communes, adaptateurs des six moteurs, coquille SDL2 commune, **banc de mesure minimal** pour vérifier qu’aucun moteur ne régresse pendant le passage à l’interface. Application Windows et Linux construite à la main.
+1. Fusion de `implementations/` dans `conception`, interface `SbxMoteur`, contrat de scène et scènes communes, adaptateurs des six moteurs, coquille SDL2 commune, **banc de mesure minimal** pour vérifier qu’aucun moteur ne régresse pendant le passage à l’interface. Application Windows, Linux et web construite à la main.
 2. Workflow GitHub Actions déclenché à chaque push sur `conception` : constructions en parallèle, releases complètes en brouillon puis publiées, tag sur le commit compilé, manifeste et historique ; convention des notes dans les messages de commit, ajoutée à `AGENTS.md`.
 3. Écran « À propos / Mises à jour » : version, hash, historique, lien vers la note.
-4. Lanceur Windows fixe : écran « Versions », versions côte à côte, mise à jour par nouveau dossier avec témoin de démarrage et repli, mise à jour du lanceur par l’application, comparaison de deux versions.
-5. Application Android unique, signée par la clé privée, avec mise à jour et choix de version (emplacement de comparaison selon l’option retenue).
-6. Chemin GPU de Claude Margolus (Direct3D 11), puis éventuellement Linux AppImage et web.
+4. Lanceur Windows fixe : écran « Versions », un dossier par version, recherche de mise à jour à la demande, témoin de démarrage et repli, anciennes versions gardées selon le réglage, mise à jour du lanceur par l’application.
+5. Application Android unique, signée par la clé privée, avec sélecteur de version (même `versionCode` pour tous les APK, à vérifier sur appareil), recherche à la demande et anciennes versions gardées.
+6. Lanceur Linux (AppImage) et site web avec un chemin par build et le sélecteur de version.
+7. Chemin GPU de Claude Margolus (Direct3D 11), après la version 1.
 
 ## Questions réglées
 
@@ -379,12 +390,13 @@ Scénarios à tester avant de considérer chaque partie comme terminée :
 2. Coquille : **SDL2 commune**.
 3. Claude Margolus : **CPU d’abord**, GPU ensuite.
 4. Clé de signature Android : **clé privée dans les secrets de l’intégration continue**, sauvegardée hors de GitHub.
+5. Vérification des mises à jour : **à la demande**.
+6. Scènes : **toutes communes**, aucune scène propre à un moteur.
+7. Choix de version : **un sélecteur sur toutes les plateformes**, sans lancement côte à côte ni application de comparaison Android.
+8. Anciennes versions : **un réglage du nombre gardé**, en supprimant la moins récemment utilisée.
+9. Plateformes de la version 1 : **toutes**, Windows, Android, Linux et web.
+10. Moteurs livrés : **les six**.
 
 ## Questions ouvertes
 
-1. Plateformes de la version 1 : Windows et Android (recommandé), plus Linux, plus web ?
-2. Moteurs livrés : les six au départ, en marquant C++ pixels et LBM comme expérimentaux, ou en retirer dès maintenant ? L’interface permet les deux.
-3. Vérification des mises à jour : automatique au démarrage (recommandé) ou à la demande ?
-4. Scènes propres à un moteur : les garder en plus des scènes communes (recommandé), ou n’utiliser que les scènes communes ?
-5. Version Android : emplacement de comparaison (recommandé), une seule installation, ou versions chargées comme bibliothèques ?
-6. Versions conservées sur l’appareil : suppression manuelle (recommandé) ou nettoyage automatique au-delà de N ?
+Aucune question de conception ne reste ouverte. Restent des points à vérifier pendant la réalisation : l’installation d’un APK plus ancien avec le même `versionCode`, la file d’attente de GitHub Actions, et les fils de calcul sur le web.
