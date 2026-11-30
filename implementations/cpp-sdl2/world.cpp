@@ -81,7 +81,7 @@ void World::exchange(int x, int y, int source, int dx, int dy) {
 
 void World::update(int x, int y, int source) {
     const auto material = materials_[source];
-    if (material == Material::Air || moved_[source] == stamp_) {
+    if (material == Material::Air || material == Material::Rock || moved_[source] == stamp_) {
         return;
     }
     if (y + 1 < height_) {
@@ -95,6 +95,8 @@ void World::update(int x, int y, int source) {
             if (x + dx < 0 || x + dx >= width_) {
                 continue;
             }
+            // Two touching wall corners seal a diagonal gap.
+            if (materials_[below] == Material::Rock && materials_[source + dx] == Material::Rock) continue;
             if (materials_[below + dx] < material && moved_[below + dx] != stamp_) {
                 exchange(x, y, source, dx, 1);
                 return;
@@ -135,6 +137,16 @@ void World::levelRow(int y) {
             surfaceActivity_[y] = SurfaceActivity::Flowing;
         }
     }
+}
+
+bool World::copyLastMoveMask(std::vector<std::uint8_t>& mask) const {
+    mask.resize(moved_.size());
+    bool any = false;
+    for (std::size_t i = 0; i < mask.size(); ++i) {
+        mask[i] = stamp_ != 0 && moved_[i] == stamp_;
+        any |= mask[i] != 0;
+    }
+    return any;
 }
 
 void World::step() {

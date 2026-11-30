@@ -6,7 +6,7 @@
 namespace sandboxer {
 
 // The order of the IDs also gives the relative density in this prototype.
-enum class Material : std::uint8_t { Air, Water, Sand };
+enum class Material : std::uint8_t { Air, Water, Sand, Rock };
 
 struct State {
     std::int16_t temperature = 0;
@@ -22,6 +22,8 @@ public:
     State state(int x, int y) const;
     void set(int x, int y, Material material, State state = {});
     void step();
+    // A subsequent solver can reserve cells already exchanged by gravity.
+    bool copyLastMoveMask(std::vector<std::uint8_t>& mask) const;
     const std::vector<Material>& cells() const { return materials_; }
 
 private:
