@@ -1,6 +1,7 @@
 package org.sandboxer.collection;
 
 import android.content.Intent;
+import android.view.KeyEvent;
 import android.view.MenuItem;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
@@ -8,6 +9,16 @@ import android.widget.PopupMenu;
 import org.sandboxer.demo.SandboxerActivity;
 
 public abstract class CollectionActivity extends SandboxerActivity {
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event);
+        // SDL's focused surface consumes legacy Back key events as game input.
+        if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled() && !isFinishing()) {
+            superOnBackPressed();
+        }
+        return true;
+    }
+
     @Override
     protected final String[] getArguments() {
         return new String[]{simulationId()};
