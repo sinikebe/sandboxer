@@ -302,7 +302,7 @@ Environ 15 % plus lent que Margolus seul.
 
 La note voyage avec le commit, ne crée pas de conflit entre contributeurs, et chaque auteur, humain ou agent, l’écrit au moment où il sait ce qu’il a changé. Un fichier `conception/notes-de-version.md` a été écarté, car il provoquerait des conflits quand plusieurs personnes poussent en même temps.
 
-**Règle à ajouter à `AGENTS.md`** une fois ce document validé (pas encore ajoutée) :
+**Règle ajoutée à `AGENTS.md`** le 30/11/2026 :
 
 > Chaque commit porte une note de mise à jour dans son message, sous le titre et une ligne vide. Elle comprend deux rubriques en langage simple, écrites pour la personne qui teste l’application : « Ce qui change : » (ce qui est différent à l’écran ou dans le comportement) et « À quoi s’attendre : » (ce qu’il faut regarder ou essayer, et les limites connues). Pour un commit sans effet sur l’application, par exemple un document, écrire « Ce qui change : rien dans l’application » et résumer le document en une phrase.
 
