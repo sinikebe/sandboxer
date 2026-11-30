@@ -18,6 +18,7 @@ Décisions de Rodrigue du 30/11/2026 :
 - **La version 1 vise toutes les plateformes** : Windows, Android, Linux et web. Voir [Linux et web](#linux-et-web).
 - **Les six moteurs sont livrés**, y compris C++ pixels et LBM.
 - **Chaque branche publie ses versions, et le sélecteur montre les versions de toutes les branches.** Quand une branche est supprimée (par exemple `conception` après sa fusion dans `dev`), ses versions publiées et leur historique sont supprimés aussi. `main` et `dev` sont permanentes et gardent chacune leurs 10 dernières versions. Voir [Versions par branche](#versions-par-branche).
+- **Modèle de branches** : `main` deviendra la branche par défaut ; `dev` contient le code juste avant `main` ; les branches de fonctionnalité contiennent les fonctionnalités en cours de développement. Les fusions vers `dev` se font sans squash. Voir [Modèle de branches](#modèle-de-branches).
 
 Décisions issues de la relecture du 30/11/2026 ([remarques](application-de-test-remarques.md), à la révision `1e04f8f`), intégrées dans les sections concernées :
 
@@ -215,6 +216,20 @@ Une fois les releases en place, les binaires n’ont plus besoin d’être commi
 
 **Décidé (30/11/2026) :** toutes les branches publient des versions, le sélecteur les montre toutes, une branche supprimée emporte ses versions, et `main` et `dev` gardent leurs 10 dernières versions.
 
+#### Modèle de branches
+
+Décidé par Rodrigue le 30/11/2026 :
+
+| Branche | Rôle | Versions gardées |
+|---|---|---|
+| `main` | branche par défaut du dépôt (à venir) ; code publié | 10 dernières |
+| `dev` | code juste avant `main`, où l’on fusionne les fonctionnalités terminées | 10 dernières |
+| branches de fonctionnalité | fonctionnalités en cours de développement | toutes, jusqu’à la suppression de la branche |
+
+- Une fonctionnalité terminée est fusionnée dans `dev` **sans squash**, pour que ses commits et leurs notes restent dans l’historique de `dev`, puis la branche est supprimée avec ses versions. `dev` passe ensuite dans `main`.
+- `conception` est aujourd’hui la branche par défaut et contient tout le travail de recherche. Le passage au modèle se fera plus tard, dans cet ordre : créer `main` et `dev`, y placer les workflows, faire de `main` la branche par défaut sur GitHub, puis seulement fusionner et supprimer `conception`. Ce changement n’est pas fait pour l’instant.
+- Le workflow de suppression de branche s’exécute depuis la branche par défaut : il devra donc être présent sur `main` avant la première suppression d’une branche de fonctionnalité.
+
 **Branches concernées.** Le workflow se déclenche sur un push vers n’importe quelle branche. Cela inclut les branches de travail des agents (par exemple `claude/…`). Si elles deviennent trop nombreuses, une liste de motifs exclus dans le workflow suffira à les écarter, sans rien changer d’autre.
 
 **Numéro de build.** On garde le numéro d’exécution du workflow (`run_number`), commun à toutes les branches. Il est unique, croît toujours, et suffit à ordonner les versions à l’intérieur d’une branche, même s’il saute des numéros (les builds des autres branches). Un compteur propre à chaque branche demanderait un état partagé entre exécutions parallèles, source de collisions ; il n’apporte rien au tri. Une version est identifiée par sa branche et son numéro : `dev · 57`.
@@ -238,11 +253,11 @@ Le préfixe `branche/<identifiant>/` permet de lister ou supprimer toutes les ve
 
 Garde-fous :
 
-- L’événement `delete` exécute le workflow tel qu’il existe sur la **branche par défaut** du dépôt. Aujourd’hui c’est `conception` ; GitHub interdit de supprimer la branche par défaut, donc avant de supprimer `conception` il faudra faire de `dev` (ou `main`) la branche par défaut, avec ce workflow.
+- L’événement `delete` exécute le workflow tel qu’il existe sur la **branche par défaut** du dépôt. Aujourd’hui c’est `conception` ; ce sera `main` (voir le modèle de branches ci-dessus). GitHub interdit de supprimer la branche par défaut, ce qui est une raison de plus de changer de branche par défaut avant de supprimer `conception`.
 - Un événement peut être manqué (workflow en panne, branche supprimée pendant une indisponibilité). Une **tâche quotidienne de rapprochement** supprime toute release dont la branche n’existe plus, et toute release de `main` ou `dev` au-delà de la limite.
 - Les branches `main` et `dev` ne sont jamais concernées par ce nettoyage ; une règle de protection GitHub empêche aussi de les supprimer par erreur.
 
-**Ce que devient l’historique d’une branche fusionnée.** Les releases de `conception` disparaissent, mais ses commits et leurs notes restent dans l’historique de `dev` si la fusion garde les commits (fusion classique ou rebase). Une fusion « squash » les réduirait à un seul commit ; il faudrait alors que le message de ce commit reprenne les notes. **Recommandation : fusionner sans squash**, pour que l’historique affiché par les versions de `dev` contienne toutes les notes de `conception`.
+**Ce que devient l’historique d’une branche fusionnée.** Les releases de `conception` disparaissent, mais ses commits et leurs notes restent dans l’historique de `dev` si la fusion garde les commits (fusion classique ou rebase). Une fusion « squash » les réduirait à un seul commit. **Décidé : les fusions vers `dev` se font sans squash**, pour que l’historique affiché par les versions de `dev` contienne toutes les notes des branches fusionnées. On pourra l’imposer dans les réglages GitHub de `dev` (désactiver le squash pour les pull requests).
 
 **Limite de `main` et `dev`.** Après chaque publication sur `main` ou `dev`, le workflow garde les **10 releases de plus grand numéro** de cette branche et supprime les autres (release, tag, version web). La limite est un paramètre du workflow, par branche. Les autres branches gardent toutes leurs versions tant qu’elles existent.
 
@@ -408,7 +423,7 @@ Contraintes :
 
   | Adresse | Contenu |
   |---|---|
-  | `/` | redirige vers la dernière version de `main`, sinon de `dev`, sinon de la branche par défaut |
+  | `/` | redirige vers la dernière version de `main` ; tant que `main` n’a pas de version, vers `dev`, sinon vers la branche par défaut |
   | `/<identifiant>/` | redirige vers la dernière version de cette branche, par exemple `/dev/` |
   | `/<identifiant>/<numéro>/` | une version précise, par exemple `/dev/57/` |
   | `/versions.json` | liste des branches et de leurs versions, avec titres et notes |
@@ -454,7 +469,8 @@ Scénarios à tester avant de considérer chaque partie comme terminée :
 9. Plateformes de la version 1 : **toutes**, Windows, Android, Linux et web.
 10. Moteurs livrés : **les six**.
 11. Versions par branche : **toutes les branches publient**, une branche supprimée emporte ses versions, **10 versions gardées sur `main` et `dev`**.
+12. Modèle de branches : **`main` par défaut, `dev` juste avant `main`, branches de fonctionnalité**, fusions vers `dev` **sans squash**.
 
 ## Questions ouvertes
 
-Aucune question de conception ne reste ouverte. Une recommandation attend confirmation : fusionner les branches dans `dev` sans squash, pour garder les notes de chaque commit. Restent des points à vérifier pendant la réalisation : l’installation d’un APK plus ancien avec le même `versionCode`, la file d’attente de GitHub Actions, et les fils de calcul sur le web.
+Aucune question de conception ne reste ouverte. Restent des points à vérifier pendant la réalisation : l’installation d’un APK plus ancien avec le même `versionCode`, la file d’attente de GitHub Actions, et les fils de calcul sur le web.
