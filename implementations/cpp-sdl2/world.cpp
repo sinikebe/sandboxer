@@ -1,0 +1,188 @@
+#include "world.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
+namespace sandboxer {
+namespace {
+
+int checkedArea(int width, int height) {
+    if (width <= 0 || height <= 0 ||
+        width > (std::numeric_limits<int>::max() - 2) / height) {
+        throw std::invalid_argument("invalid world dimensions");
+    }
+    return width * height;
+}
+
+// Repeatable left/right tie-breaker, independent of traversal direction.
+int preferredSide(int index, std::uint32_t tick) {
+    std::uint32_t bits = static_cast<std::uint32_t>(index) + tick * 0x9e3779b9u;
+    bits ^= bits >> 16;
+    bits *= 0x85ebca6bu;
+    return (bits >> 31) ? 1 : -1;
+}
+
+} // namespace
+
+World::World(int width, int height)
+    : width_(width), height_(height),
+      materials_(checkedArea(width, height), Material::Air),
+      temperatures_(materials_.size()), humidity_(materials_.size()),
+      moved_(materials_.size()), active_(height, Span{width, -1}),
+      pending_(active_), surfaceActivity_(height, SurfaceActivity::Resting) {}
+
+int World::index(int x, int y) const {
+    if (x < 0 || x >= width_ || y < 0 || y >= height_) {
+        throw std::out_of_range("cell outside world");
+    }
+    return y * width_ + x;
+}
+
+Material World::at(int x, int y) const {
+    return materials_[index(x, y)];
+}
+
+State World::state(int x, int y) const {
+    const auto cell = index(x, y);
+    return {temperatures_[cell], humidity_[cell]};
+}
+
+void World::set(int x, int y, Material material, State state) {
+    const auto cell = index(x, y);
+    materials_[cell] = material;
+    temperatures_[cell] = state.temperature;
+    humidity_[cell] = state.humidity;
+    wake(x, y, x, y);
+}
+
+void World::wake(int minX, int minY, int maxX, int maxY) {
+    // A change can enable a move at either endpoint or any immediate neighbour.
+    const int left = std::max(0, minX - 1);
+    const int right = std::min(width_ - 1, maxX + 1);
+    const int top = std::max(0, minY - 1);
+    const int bottom = std::min(height_ - 1, maxY + 1);
+    for (int row = top; row <= bottom; ++row) {
+        surfaceActivity_[row] = std::max(surfaceActivity_[row], SurfaceActivity::Changed);
+        auto& span = pending_[row];
+        span.first = std::min(span.first, left);
+        span.last = std::max(span.last, right);
+    }
+}
+
+void World::exchange(int x, int y, int source, int dx, int dy) {
+    const int target = source + dy * width_ + dx;
+    std::swap(materials_[source], materials_[target]);
+    std::swap(temperatures_[source], temperatures_[target]);
+    std::swap(humidity_[source], humidity_[target]);
+    moved_[source] = moved_[target] = stamp_;
+    wake(std::min(x, x + dx), y, std::max(x, x + dx), y + dy);
+}
+
+void World::update(int x, int y, int source) {
+    const auto material = materials_[source];
+    if (material == Material::Air || material == Material::Rock || moved_[source] == stamp_) {
+        return;
+    }
+    if (y + 1 < height_) {
+        const int below = source + width_;
+        if (materials_[below] < material && moved_[below] != stamp_) {
+            exchange(x, y, source, 0, 1);
+            return;
+        }
+        const int side = preferredSide(source, tick_);
+        for (int dx : {side, -side}) {
+            if (x + dx < 0 || x + dx >= width_) {
+                continue;
+            }
+            // Two touching wall corners seal a diagonal gap.
+            if (materials_[below] == Material::Rock && materials_[source + dx] == Material::Rock) continue;
+            if (materials_[below + dx] < material && moved_[below + dx] != stamp_) {
+                exchange(x, y, source, dx, 1);
+                return;
+            }
+        }
+    }
+}
+
+// Follow a free surface horizontally only when it leads to a lower cell.
+// Walk one pixel toward the nearest drop. Flat water remains at rest.
+void World::levelRow(int y) {
+    const int row = y * width_;
+    for (int x = 0; x < width_; ++x) {
+        const int source = row + x;
+        if (materials_[source] != Material::Water || moved_[source] == stamp_) continue;
+        if (materials_[source + width_] == Material::Air) continue;
+        if (y > 0 && materials_[source - width_] != Material::Air) continue;
+
+        const int first = preferredSide(source, tick_);
+        int bestDirection = 0;
+        int bestDistance = width_;
+        for (int direction : {first, -first}) {
+            for (int distance = 1; distance < bestDistance; ++distance) {
+                const int next = x + distance * direction;
+                if (next < 0 || next >= width_) break;
+                const int terrace = row + next;
+                if (materials_[terrace] != Material::Air || moved_[terrace] == stamp_) break;
+                const int drop = terrace + width_;
+                if (materials_[drop] == Material::Air && moved_[drop] != stamp_) {
+                    bestDirection = direction;
+                    bestDistance = distance;
+                    break;
+                }
+            }
+        }
+        if (bestDirection != 0) {
+            exchange(x, y, source, bestDirection, bestDistance == 1 ? 1 : 0);
+            surfaceActivity_[y] = SurfaceActivity::Flowing;
+        }
+    }
+}
+
+bool World::copyLastMoveMask(std::vector<std::uint8_t>& mask) const {
+    mask.resize(moved_.size());
+    bool any = false;
+    for (std::size_t i = 0; i < mask.size(); ++i) {
+        mask[i] = stamp_ != 0 && moved_[i] == stamp_;
+        any |= mask[i] != 0;
+    }
+    return any;
+}
+
+void World::step() {
+    ++tick_;
+    if (++stamp_ == 0) {
+        std::fill(moved_.begin(), moved_.end(), 0);
+        ++stamp_;
+    }
+    active_.swap(pending_);
+    std::fill(pending_.begin(), pending_.end(), Span{width_, -1});
+    // Recheck flowing terraces each tick. Stagger newly disturbed rows across
+    // four ticks to amortise scans, and leave stable rows asleep.
+    for (int y = 0; y < height_ - 1; ++y) {
+        const auto activity = surfaceActivity_[y];
+        if (activity == SurfaceActivity::Flowing ||
+            (activity == SurfaceActivity::Changed && y % 4 == static_cast<int>(tick_ % 4))) {
+            surfaceActivity_[y] = SurfaceActivity::Resting;
+            levelRow(y);
+        }
+    }
+    for (int y = height_ - 1; y >= 0; --y) {
+        const auto span = active_[y];
+        if (span.first > span.last) {
+            continue;
+        }
+        const int row = y * width_;
+        if ((tick_ + y) % 2 == 0) {
+            for (int x = span.first; x <= span.last; ++x) {
+                update(x, y, row + x);
+            }
+        } else {
+            for (int x = span.last; x >= span.first; --x) {
+                update(x, y, row + x);
+            }
+        }
+    }
+}
+
+} // namespace sandboxer

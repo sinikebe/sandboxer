@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <activity android:name="org.sandboxer.demo.SandboxerActivity" tools:node="remove" />
+        <activity
+            android:name="org.sandboxer.collection.PixelsActivity"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:exported="false"
+            android:process=":pixels"
+            android:screenOrientation="sensorLandscape">
+            <meta-data android:name="org.sandboxer.variant" android:value="cpp-sdl2" />
+        </activity>
+        <activity
+            android:name="org.sandboxer.collection.VasesActivity"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:exported="false"
+            android:process=":vases"
+            android:screenOrientation="sensorLandscape">
+            <meta-data android:name="org.sandboxer.variant" android:value="vases-communicants" />
+        </activity>
+        <activity
+            android:name="org.sandboxer.collection.MargolusActivity"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:exported="false"
+            android:process=":margolus"
+            android:screenOrientation="sensorLandscape">
+            <meta-data android:name="org.sandboxer.variant" android:value="margolus-etat" />
+        </activity>
+        <activity-alias
+            android:name="org.sandboxer.collection.LauncherActivity"
+            android:targetActivity="org.sandboxer.collection.PixelsActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+</manifest>
