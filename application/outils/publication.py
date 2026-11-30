@@ -79,6 +79,19 @@ def historique(branche: str, build: str, sortie_json: str, sortie_notes: str):
             f.write((c["note"] or "_Pas de note._") + "\n\n")
 
 
+def historique_texte(entree_json: str, sortie: str):
+    """Version texte de historique.json intégrée au binaire : une ligne par
+    commit, champs séparés par des tabulations, retours à la ligne de la note
+    remplacés par \\n."""
+    with open(entree_json, encoding="utf-8") as f:
+        h = json.load(f)
+    with open(sortie, "w", encoding="utf-8") as f:
+        f.write(f"{h['branche']}\t{h['identifiant']}\t{h['build']}\n")
+        for c in h["commits"]:
+            champs = [str(c["build"]), c["hash"], c["date"][:10], c["auteur"], c["titre"], c["note"]]
+            f.write("\t".join(x.replace("\t", " ").replace("\n", "\\n") for x in champs) + "\n")
+
+
 def manifeste(sortie: str, branche: str, build: str, commit: str, fichiers):
     import os
     entrees = []
@@ -97,6 +110,8 @@ if __name__ == "__main__":
         print(identifiant(args[0]))
     elif cmd == "historique":
         historique(*args[:4])
+    elif cmd == "historique-texte":
+        historique_texte(args[0], args[1])
     elif cmd == "manifeste":
         manifeste(args[0], args[1], args[2], args[3], args[4:])
     else:

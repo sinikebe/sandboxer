@@ -30,7 +30,33 @@ endif()
 if(NOT SBX_BUILD)
   set(SBX_BUILD "local")
 endif()
+set(SBX_DEPOT "sinikebe/sandboxer" CACHE STRING "Dépôt GitHub des releases")
 configure_file(moteurs/version.h.in ${CMAKE_BINARY_DIR}/genere/version.h @ONLY)
+
+# ---- Historique des commits intégré au binaire (écran « À propos ») ----
+set(SBX_HISTORIQUE "" CACHE FILEPATH "historique.tsv à intégrer (sinon calculé avec git)")
+set(fichier_historique "${SBX_HISTORIQUE}")
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(NOT fichier_historique AND Python3_FOUND AND GIT_FOUND)
+  execute_process(
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/outils/publication.py historique "${SBX_BRANCHE}" "${SBX_BUILD}"
+            ${CMAKE_BINARY_DIR}/genere/historique.json ${CMAKE_BINARY_DIR}/genere/notes.md
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} RESULT_VARIABLE res ERROR_QUIET OUTPUT_QUIET)
+  execute_process(
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/outils/publication.py historique-texte
+            ${CMAKE_BINARY_DIR}/genere/historique.json ${CMAKE_BINARY_DIR}/genere/historique.tsv
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} RESULT_VARIABLE res2 ERROR_QUIET OUTPUT_QUIET)
+  if(res EQUAL 0 AND res2 EQUAL 0)
+    set(fichier_historique ${CMAKE_BINARY_DIR}/genere/historique.tsv)
+  endif()
+endif()
+set(SBX_HISTORIQUE_OCTETS "0")
+if(fichier_historique AND EXISTS "${fichier_historique}")
+  file(READ "${fichier_historique}" hex HEX)
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," SBX_HISTORIQUE_OCTETS "${hex}")
+  string(APPEND SBX_HISTORIQUE_OCTETS "0")
+endif()
+configure_file(moteurs/historique.c.in ${CMAKE_BINARY_DIR}/genere/historique.c @ONLY)
 
 # ---- Registre des moteurs (moteurs.cmake) ----
 include(moteurs.cmake)
@@ -57,7 +83,7 @@ set(SBX_SOURCES_IMPLEMENTATIONS
 add_library(sbx_moteurs STATIC
     ${SBX_SOURCES_MOTEURS} ${SBX_SOURCES_IMPLEMENTATIONS}
     moteurs/scenes.cpp moteurs/banc.cpp moteurs/fils.c
-    ${CMAKE_BINARY_DIR}/genere/registre.c)
+    ${CMAKE_BINARY_DIR}/genere/registre.c ${CMAKE_BINARY_DIR}/genere/historique.c)
 target_include_directories(sbx_moteurs PUBLIC moteurs ${CMAKE_BINARY_DIR}/genere)
 if(MSVC)
   target_compile_options(sbx_moteurs PRIVATE /O2)

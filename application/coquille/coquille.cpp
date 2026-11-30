@@ -6,6 +6,7 @@
 #include <SDL.h>
 
 #include "banc.hpp"
+#include "version.h"
 #include "scenes.hpp"
 #include "../../implementations/cpp-sdl2/playback.hpp"
 
@@ -24,6 +25,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+extern "C" const char sbx_historique[];
 
 namespace {
 
@@ -61,7 +64,11 @@ const std::uint8_t* glyphe(char c) {
     static constexpr std::uint8_t plus[] = {8, 8, 62, 8, 8}, moins[] = {8, 8, 8, 8, 8},
         point[] = {0, 0, 96, 0, 0}, pourcent[] = {99, 19, 8, 100, 99}, deuxPoints[] = {0, 0, 54, 0, 0},
         barre[] = {64, 48, 8, 6, 1}, ouvre[] = {0, 28, 34, 65, 0}, ferme[] = {0, 65, 34, 28, 0},
-        virgule[] = {0, 128, 96, 0, 0}, apostrophe[] = {0, 0, 7, 0, 0}, milieu[] = {0, 0, 8, 0, 0};
+        virgule[] = {0, 128, 96, 0, 0}, apostrophe[] = {0, 0, 7, 0, 0}, milieu[] = {0, 0, 8, 0, 0},
+        exclamation[] = {0, 0, 95, 0, 0}, question[] = {2, 1, 81, 9, 6}, guillemet[] = {0, 7, 0, 7, 0},
+        egal[] = {20, 20, 20, 20, 20}, souligne[] = {64, 64, 64, 64, 64}, pointVirgule[] = {0, 128, 102, 0, 0},
+        diese[] = {20, 127, 20, 127, 20}, inferieur[] = {8, 20, 34, 65, 0}, superieur[] = {0, 65, 34, 20, 8},
+        crochetO[] = {0, 127, 65, 65, 0}, crochetF[] = {0, 65, 65, 127, 0}, et[] = {54, 73, 85, 34, 80};
     if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
     if (c >= 'A' && c <= 'Z') return lettres[c - 'A'];
     if (c >= '0' && c <= '9') return chiffres[c - '0'];
@@ -69,11 +76,93 @@ const std::uint8_t* glyphe(char c) {
     case '+': return plus; case '-': return moins; case '.': return point; case '%': return pourcent;
     case ':': return deuxPoints; case '/': return barre; case '(': return ouvre; case ')': return ferme;
     case ',': return virgule; case '\'': return apostrophe; case '*': return milieu;
+    case '!': return exclamation; case '?': return question; case '"': return guillemet; case '=': return egal;
+    case '_': return souligne; case ';': return pointVirgule; case '#': return diese; case '<': return inferieur;
+    case '>': return superieur; case '[': return crochetO; case ']': return crochetF; case '&': return et;
     default: return nullptr;
     }
 }
 
 int largeurTexte(const std::string& t, int echelle) { return int(t.size()) * 6 * echelle; }
+
+// La police n'a pas d'accents : les lettres accentuées perdent leur accent.
+std::string ascii(const std::string& t) {
+    std::string r;
+    for (std::size_t i = 0; i < t.size();) {
+        unsigned char c = static_cast<unsigned char>(t[i]);
+        unsigned cp = c;
+        int n = 1;
+        if (c >= 0xF0) { cp = c & 7; n = 4; } else if (c >= 0xE0) { cp = c & 15; n = 3; } else if (c >= 0xC0) { cp = c & 31; n = 2; }
+        for (int k = 1; k < n && i + k < t.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(t[i + k]) & 63);
+        i += std::size_t(n);
+        if (cp < 0x80) { r += char(cp); continue; }
+        static const char* latin = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+        if (cp >= 0xC0 && cp <= 0xFF) { r += latin[cp - 0xC0]; if (cp == 0xC6 || cp == 0xE6) r += 'E'; continue; }
+        if (cp == 0x152 || cp == 0x153) { r += "OE"; continue; }
+        if (cp == 0xAB || cp == 0xBB || cp == 0x201C || cp == 0x201D) { r += '"'; continue; }
+        if (cp == 0x2019 || cp == 0x2018) { r += '\''; continue; }
+        if (cp == 0xB7) { r += '*'; continue; }
+        if (cp == 0x2013 || cp == 0x2014) { r += '-'; continue; }
+        if (cp == 0xA0 || cp == 0x202F) { r += ' '; continue; }
+        if (cp == 0x2026) { r += "..."; continue; }
+    }
+    return r;
+}
+
+// Coupe un texte en lignes d'au plus `colonnes` caractères.
+std::vector<std::string> couper(const std::string& t, int colonnes) {
+    std::vector<std::string> lignes;
+    std::string ligne, mot;
+    auto pousserMot = [&]() {
+        if (mot.empty()) return;
+        if (!ligne.empty() && int(ligne.size() + 1 + mot.size()) > colonnes) { lignes.push_back(ligne); ligne.clear(); }
+        ligne += (ligne.empty() ? "" : " ") + mot;
+        mot.clear();
+    };
+    for (char c : t) {
+        if (c == '\n') { pousserMot(); lignes.push_back(ligne); ligne.clear(); }
+        else if (c == ' ') pousserMot();
+        else mot += c;
+    }
+    pousserMot();
+    if (!ligne.empty()) lignes.push_back(ligne);
+    return lignes;
+}
+
+struct CommitHistorique { std::string build, hash, date, auteur, titre, note; };
+struct Historique { std::string branche, identifiant, build; std::vector<CommitHistorique> commits; };
+
+Historique lireHistorique() {
+    Historique h;
+    std::vector<std::string> lignes;
+    std::string l;
+    for (const char* p = sbx_historique; *p; ++p) { if (*p == '\n') { lignes.push_back(l); l.clear(); } else l += *p; }
+    auto champs = [](const std::string& x) {
+        std::vector<std::string> c; std::string f;
+        for (char ch : x) { if (ch == '\t') { c.push_back(f); f.clear(); } else f += ch; }
+        c.push_back(f);
+        return c;
+    };
+    for (std::size_t i = 0; i < lignes.size(); ++i) {
+        const auto c = champs(lignes[i]);
+        if (i == 0) { if (c.size() >= 3) { h.branche = c[0]; h.identifiant = c[1]; h.build = c[2]; } continue; }
+        if (c.size() < 6) continue;
+        std::string note;
+        for (std::size_t k = 0; k < c[5].size(); ++k) {
+            if (c[5][k] == '\\' && k + 1 < c[5].size() && c[5][k + 1] == 'n') { note += '\n'; ++k; } else note += c[5][k];
+        }
+        h.commits.push_back({c[0], c[1], c[2], c[3], c[4], note});
+    }
+    return h;
+}
+
+void ouvrirLien(const std::string& url) {
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    SDL_OpenURL(url.c_str());
+#else
+    std::printf("%s\n", url.c_str());
+#endif
+}
 
 void texte(SDL_Renderer* r, int x, int y, const std::string& t, std::uint32_t couleur, int echelle = 1) {
     std::vector<SDL_Rect> points;
@@ -177,8 +266,10 @@ const SbxMoteur* trouverMoteur(const std::string& id) {
 // ---- Application ----
 class Coquille {
 public:
-    Coquille(int moteur, int scene, int taille, bool fumee)
+    Coquille(int moteur, int scene, int taille, bool fumee, bool aPropos = false)
         : moteur_(moteur), scene_(scene), taille_(taille), fumee_(fumee), camera_(1, 1) {
+        aPropos_ = aPropos;
+        deplie_ = aPropos ? 0 : -1;
         fenetre_.reset(SDL_CreateWindow("Sandboxer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 760,
                                         SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI));
         if (!fenetre_) throw erreurSdl("Fenêtre");
@@ -280,6 +371,20 @@ private:
     Uint32 messageFin_ = 0;
     std::unique_ptr<sbx::Banc> banc_;
 
+    // Écran « À propos / Mises à jour »
+    bool aPropos_ = false;
+    Historique historique_ = lireHistorique();
+    int defilement_ = 0, deplie_ = -1;
+    Bouton aProposB_, lienCommit_, lienNote_, fermer_;
+    std::vector<std::pair<SDL_Rect, int>> lignesCommits_;
+    void dessinerAPropos();
+    bool cliquerAPropos(int x, int y);
+    std::string urlNote() const {
+        const auto v = sbx::infoVersion();
+        if (v.build.empty() || v.build.find_first_not_of("0123456789") != std::string::npos) return {};
+        return std::string("https://github.com/") + SBX_DEPOT + "/releases/tag/branche/" + historique_.identifiant + "/build-" + v.build;
+    }
+
     // Disposition courante
     int echelle_ = 1, largeurFenetre_ = 0, hauteurFenetre_ = 0;
     SDL_Rect vue_{};
@@ -311,6 +416,8 @@ void Coquille::disposer(int w, int h) {
     bouton(eau_, "2 EAU"); placer(eau_);
     bouton(taille_b_, std::string("TAILLE ") + tailles[taille_].libelle); placer(taille_b_);
     bouton(mesurer_, "MESURER"); placer(mesurer_);
+    bouton(aProposB_, "A PROPOS"); placer(aProposB_);
+    aProposB_.choisi = aPropos_;
     sable_.choisi = pinceau_ == SBX_SABLE; eau_.choisi = pinceau_ == SBX_EAU;
     sable_.actif = moteur().materiaux_pinceau & SBX_BIT(SBX_SABLE);
     eau_.actif = moteur().materiaux_pinceau & SBX_BIT(SBX_EAU);
@@ -352,6 +459,8 @@ void Coquille::disposer(int w, int h) {
 
 void Coquille::cliquer(int x, int y) {
     if (banc_) return;
+    if (dans(aProposB_.r, x, y)) { aPropos_ = !aPropos_; defilement_ = 0; return; }
+    if (aPropos_) { cliquerAPropos(x, y); return; }
     auto touche = [&](const Bouton& b) { return b.r.w > 0 && dans(b.r, x, y); };
     if (touche(pause_)) { enPause_ = !enPause_; lecture_.clearFraction(); }
     else if (touche(pasAPas_)) { enPause_ = true; if (monde_) { moteur().avancer(monde_, 1); ++pas_; sale_ = true; } }
@@ -381,9 +490,10 @@ void Coquille::dessiner(int sx, int sy) {
         dessinerGrille(texture_.get(), materiaux_, largeur(), hauteur(), *palette_);
         sale_ = false;
     }
-    if (SDL_RenderCopy(r, texture_.get(), &camera_.zone, &vue_) < 0) throw erreurSdl("Affichage");
+    if (aPropos_) dessinerAPropos();
+    else if (SDL_RenderCopy(r, texture_.get(), &camera_.zone, &vue_) < 0) throw erreurSdl("Affichage");
 
-    for (auto* b : {&pause_, &pasAPas_, &ralentir_, &accelerer_, &sable_, &eau_, &taille_b_, &mesurer_})
+    for (auto* b : {&pause_, &pasAPas_, &ralentir_, &accelerer_, &sable_, &eau_, &taille_b_, &mesurer_, &aProposB_})
         dessinerBouton(r, *b, e, b == &sable_ ? 0xe3b77a : b == &eau_ ? 0x71c6cc : 0x8ea89d);
     for (auto& b : moteurs_) dessinerBouton(r, b, e, 0xe5bc80);
     for (auto& b : scenes_) dessinerBouton(r, b, e);
@@ -406,7 +516,7 @@ void Coquille::dessiner(int sx, int sy) {
     // Inspection du pixel sous le curseur
     const int hl = 7 * e + 8;
     std::string inspection = "DEPOSER : CLIC   PAUSE : ESPACE   UN PAS : N   SCENE : R   ZOOM : MOLETTE   VUE : 0";
-    if (monde_ && dans(vue_, sx, sy) && moteur().inspecter) {
+    if (monde_ && !aPropos_ && dans(vue_, sx, sy) && moteur().inspecter) {
         const auto p = camera_.pixel(vue_, sx, sy);
         SbxPixel px{};
         if (moteur().inspecter(monde_, p.x, p.y, &px)) {
@@ -440,13 +550,73 @@ void Coquille::dessiner(int sx, int sy) {
         texte(r, fond.x + 12, fond.y + (40 - 7 * e) / 2, m, 0xf2e9ce, e);
     }
 
-    if (dans(vue_, sx, sy) && !banc_) {
+    if (dans(vue_, sx, sy) && !banc_ && !aPropos_) {
         const int rayon = std::max(3, pinceauRayon_ * vue_.w / camera_.zone.w);
         SDL_Rect curseur{sx - rayon, sy - rayon, rayon * 2 + 1, rayon * 2 + 1};
         encre(r, 0x384944);
         SDL_RenderDrawRect(r, &curseur);
     }
     SDL_RenderPresent(r);
+}
+
+void Coquille::dessinerAPropos() {
+    SDL_Renderer* r = rendu_.get();
+    const int e = echelle_;
+    const int hl = 7 * e + 6;
+    SDL_Rect fond = {12, vue_.y, largeurFenetre_ - 24, hauteurFenetre_ - vue_.y - 2 * (7 * e + 8) - 6};
+    encre(r, 0x1d2b29);
+    SDL_RenderFillRect(r, &fond);
+    const auto v = sbx::infoVersion();
+    int y = fond.y + 10;
+    texte(r, fond.x + 12, y, "VERSION " + v.branche + " * " + v.build + " (" + v.commit + ")  " + v.plateforme, 0xf2e9ce, e);
+    y += hl + 8;
+    int x = fond.x + 12;
+    auto bouton = [&](Bouton& b, const std::string& lib) {
+        b.libelle = lib; b.r = {x, y, 20 + largeurTexte(lib, e), 14 + 7 * e}; x += b.r.w + 6;
+        dessinerBouton(r, b, e);
+    };
+    bouton(lienCommit_, "VOIR LE COMMIT");
+    lienNote_.actif = !urlNote().empty();
+    bouton(lienNote_, lienNote_.actif ? "NOTE DE MISE A JOUR" : "NOTE : PAS DE RELEASE (BUILD LOCAL)");
+    bouton(fermer_, "FERMER");
+    y += 14 + 7 * e + 12;
+    texte(r, fond.x + 12, y, "HISTORIQUE DES COMMITS (CLIC : NOTE, MOLETTE : DEFILER)", 0xa6b9b3, e);
+    y += hl + 4;
+    lignesCommits_.clear();
+    const int colonnes = std::max(20, (fond.w - 48) / (6 * e));
+    const int bas = fond.y + fond.h - 6;
+    if (historique_.commits.empty()) texte(r, fond.x + 12, y, "HISTORIQUE NON DISPONIBLE DANS CE BUILD", 0xe58a6f, e);
+    for (int i = defilement_; i < int(historique_.commits.size()) && y + hl <= bas; ++i) {
+        const auto& c = historique_.commits[std::size_t(i)];
+        const std::string tete = "BUILD " + c.build + "  " + c.hash.substr(0, 7) + "  " + c.date + "  " + ascii(c.titre);
+        const auto lignesTete = couper(tete, colonnes);
+        const SDL_Rect zone{fond.x + 6, y - 2, fond.w - 12, hl * int(lignesTete.size())};
+        if (i == deplie_) { encre(r, 0x2a3a37); SDL_RenderFillRect(r, &zone); }
+        lignesCommits_.push_back({zone, i});
+        for (const auto& l : lignesTete) { if (y + hl > bas) break; texte(r, fond.x + 12, y, l, c.hash.compare(0, 7, v.commit) == 0 ? 0xe5bc80 : 0xe6eded, e); y += hl; }
+        if (i == deplie_) {
+            const auto note = c.note.empty() ? std::string("PAS DE NOTE.") : ascii(c.note);
+            for (const auto& l : couper(note, colonnes - 4)) {
+                if (y + hl > bas) break;
+                texte(r, fond.x + 36, y, l, 0xbac9c5, e);
+                y += hl;
+            }
+            y += 4;
+        }
+    }
+}
+
+bool Coquille::cliquerAPropos(int x, int y) {
+    if (dans(fermer_.r, x, y)) { aPropos_ = false; return true; }
+    if (dans(lienCommit_.r, x, y)) {
+        const auto v = sbx::infoVersion();
+        ouvrirLien(std::string("https://github.com/") + SBX_DEPOT + "/commit/" + v.commit);
+        return true;
+    }
+    if (dans(lienNote_.r, x, y) && lienNote_.actif) { ouvrirLien(urlNote()); return true; }
+    for (const auto& [zone, i] : lignesCommits_)
+        if (dans(zone, x, y)) { deplie_ = deplie_ == i ? -1 : i; return true; }
+    return false;
 }
 
 bool Coquille::image() {
@@ -458,7 +628,7 @@ bool Coquille::image() {
     disposer(w, h);
     const auto debut = SDL_GetPerformanceCounter();
     const double frequence = double(SDL_GetPerformanceFrequency());
-    int pasDus = enPause_ || banc_ ? 0 : lecture_.stepsDue(fumee_ ? tick : (debut - precedent_) / frequence);
+    int pasDus = enPause_ || banc_ || aPropos_ ? 0 : lecture_.stepsDue(fumee_ ? tick : (debut - precedent_) / frequence);
     precedent_ = debut;
 
     SDL_Event ev;
@@ -494,7 +664,8 @@ bool Coquille::image() {
             const auto p = pointeur(mx, my);
             int d = ev.wheel.y;
             if (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) d = -d;
-            if (d && dans(vue_, p.x, p.y)) camera_.agrandir(d > 0 ? camera_.zoom * 2 : camera_.zoom / 2, vue_, p.x, p.y);
+            if (aPropos_) defilement_ = std::max(0, defilement_ - d * 3);
+            else if (d && dans(vue_, p.x, p.y)) camera_.agrandir(d > 0 ? camera_.zoom * 2 : camera_.zoom / 2, vue_, p.x, p.y);
         }
     }
 
@@ -544,11 +715,12 @@ void imageWeb(void* c) {
 
 int main(int argc, char** argv) {
     int moteur = 0, scene = 0, taille = 2;
-    bool fumee = false;
+    bool fumee = false, aPropos = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
         if (a == "--smoke-test" || a == "--fumee") fumee = true;
+        else if (a == "--a-propos") aPropos = true;
         else if (a == "--moteur" && v) {
             if (!trouverMoteur(v)) { std::fprintf(stderr, "Moteur inconnu : %s\n", v); return 2; }
             for (int k = 0; k < sbx_nb_moteurs; ++k) if (!std::strcmp(sbx_moteurs[k]->id, v)) moteur = k;
@@ -568,7 +740,7 @@ int main(int argc, char** argv) {
             std::printf("%s %s %s %s\n", ver.branche.c_str(), ver.build.c_str(), ver.commit.c_str(), ver.plateforme.c_str());
             return 0;
         } else {
-            std::fprintf(stderr, "Usage : %s [--moteur id] [--scene id] [--taille 960X540] [--fils N] [--smoke-test] [--version]\n", argv[0]);
+            std::fprintf(stderr, "Usage : %s [--moteur id] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--smoke-test] [--version]\n", argv[0]);
             return 2;
         }
     }
@@ -579,10 +751,10 @@ int main(int argc, char** argv) {
     }
     try {
 #ifdef __EMSCRIPTEN__
-        auto* c = new Coquille(moteur, scene, taille, fumee);
+        auto* c = new Coquille(moteur, scene, taille, fumee, aPropos);
         emscripten_set_main_loop_arg(imageWeb, c, 0, 1);
 #else
-        Coquille c(moteur, scene, taille, fumee);
+        Coquille c(moteur, scene, taille, fumee, aPropos);
         while (c.image()) {}
 #endif
     } catch (const std::exception& e) {

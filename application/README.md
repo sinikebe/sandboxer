@@ -25,6 +25,7 @@ Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](mot
 - Deuxième rangée : moteur. Troisième rangée : scène, et le mode propre au moteur s’il en a un.
 - Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M, 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
+- « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
 - « Mesurer » lance le banc sur toutes les combinaisons moteur × scène du banc et copie le rapport dans le presse-papiers.
 
 Ligne de commande : `sandboxer [--moteur id] [--scene id] [--taille 960X540] [--fils N] [--version] [--smoke-test]`.
