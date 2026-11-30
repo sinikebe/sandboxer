@@ -237,10 +237,12 @@ Toutes les releases restent publiées sur GitHub, ce qui rend chaque build retro
 Ce besoin change l’architecture de l’option A : un seul exécutable qui se remplace ne permet pas de garder plusieurs versions. On sépare donc deux fichiers :
 
 ```
-Sandboxer  sandboxer.exe            lanceur : liste, télécharge, lance ; change très rarement
-  versions    build-42\sandboxer-app.exe   application complète (tous les moteurs) du build 42
+Sandboxer\
+  sandboxer.exe                  lanceur : liste, télécharge, lance ; change très rarement
+  versions\
+    build-42\sandboxer-app.exe   application complète (tous les moteurs) du build 42
     build-43\sandboxer-app.exe
-    actuelle.txt           numéro de la version lancée par défaut
+    actuelle.txt                 numéro de la version lancée par défaut
 ```
 
 - Le **lanceur** est petit et stable : interface de choix, téléchargement, vérification, lancement. Il ne contient aucun moteur.
