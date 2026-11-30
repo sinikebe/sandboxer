@@ -1,0 +1,128 @@
+scène cpp-demo : eau initiale h=308.7
+  après   300 pas
+    C++                 0.152 ms/pas (dont pression 0.000) | eau h= 311.5 rug= 0.14 | dénivelé  26 px (1 nappes) | déplacés 0
+    Margolus            0.629 ms/pas (dont pression 0.000) | eau h= 311.5 rug= 0.19 | dénivelé  26 px (1 nappes) | déplacés 0
+    Marg+pression k=1   0.822 ms/pas (dont pression 0.197) | eau h= 311.4 rug= 0.45 | dénivelé   1 px (1 nappes) | déplacés 1821
+    Marg+pression k=4   0.695 ms/pas (dont pression 0.067) | eau h= 311.4 rug= 0.45 | dénivelé   1 px (1 nappes) | déplacés 1701
+    M+P k=4, 4 fils     0.465 ms/pas (dont pression 0.087) | eau h= 311.4 rug= 0.45 | dénivelé   1 px (1 nappes) | déplacés 1701
+  après  1000 pas
+    C++                 0.073 ms/pas (dont pression 0.000) | eau h= 311.5 rug= 0.10 | dénivelé  18 px (1 nappes) | déplacés 0
+    Margolus            0.632 ms/pas (dont pression 0.000) | eau h= 311.5 rug= 0.23 | dénivelé  16 px (1 nappes) | déplacés 0
+    Marg+pression k=1   0.798 ms/pas (dont pression 0.169) | eau h= 311.4 rug= 0.50 | dénivelé   1 px (1 nappes) | déplacés 1821
+    Marg+pression k=4   0.691 ms/pas (dont pression 0.052) | eau h= 311.4 rug= 0.50 | dénivelé   1 px (1 nappes) | déplacés 1701
+    M+P k=4, 4 fils     0.516 ms/pas (dont pression 0.081) | eau h= 311.4 rug= 0.50 | dénivelé   1 px (1 nappes) | déplacés 1701
+  après  3000 pas
+    C++                 0.047 ms/pas (dont pression 0.000) | eau h= 311.4 rug= 0.07 | dénivelé  10 px (1 nappes) | déplacés 0
+    Margolus            0.656 ms/pas (dont pression 0.000) | eau h= 311.4 rug= 0.28 | dénivelé   9 px (1 nappes) | déplacés 0
+    Marg+pression k=1   0.819 ms/pas (dont pression 0.165) | eau h= 311.4 rug= 0.49 | dénivelé   1 px (1 nappes) | déplacés 1821
+    Marg+pression k=4   0.709 ms/pas (dont pression 0.049) | eau h= 311.4 rug= 0.48 | dénivelé   1 px (1 nappes) | déplacés 1701
+    M+P k=4, 4 fils     0.521 ms/pas (dont pression 0.078) | eau h= 311.4 rug= 0.48 | dénivelé   1 px (1 nappes) | déplacés 1701
+  après 10000 pas
+    C++                 0.034 ms/pas (dont pression 0.000) | eau h= 311.4 rug= 0.04 | dénivelé   6 px (1 nappes) | déplacés 0
+    Margolus            0.689 ms/pas (dont pression 0.000) | eau h= 311.4 rug= 0.37 | dénivelé   5 px (1 nappes) | déplacés 0
+    Marg+pression k=1   0.854 ms/pas (dont pression 0.169) | eau h= 311.4 rug= 0.50 | dénivelé   1 px (1 nappes) | déplacés 1821
+    Marg+pression k=4   0.739 ms/pas (dont pression 0.049) | eau h= 311.4 rug= 0.46 | dénivelé   1 px (1 nappes) | déplacés 1701
+    M+P k=4, 4 fils     0.518 ms/pas (dont pression 0.078) | eau h= 311.4 rug= 0.46 | dénivelé   1 px (1 nappes) | déplacés 1701
+  après 20000 pas
+    C++                 0.029 ms/pas (dont pression 0.000) | eau h= 311.4 rug= 0.02 | dénivelé   4 px (1 nappes) | déplacés 0
+    Margolus            0.695 ms/pas (dont pression 0.000) | eau h= 311.4 rug= 0.33 | dénivelé   3 px (1 nappes) | déplacés 0
+    Marg+pression k=1   0.861 ms/pas (dont pression 0.170) | eau h= 311.4 rug= 0.53 | dénivelé   1 px (1 nappes) | déplacés 1821
+    Marg+pression k=4   0.745 ms/pas (dont pression 0.049) | eau h= 311.4 rug= 0.50 | dénivelé   1 px (1 nappes) | déplacés 1701
+    M+P k=4, 4 fils     0.501 ms/pas (dont pression 0.076) | eau h= 311.4 rug= 0.50 | dénivelé   1 px (1 nappes) | déplacés 1701
+  mise à niveau (dénivelé <= 2 / <= 1, contrôlé tous les 100 pas) :  C++ -1 / -1 ;  Margolus -1 / -1 ;  Marg+pression k=1 100 / 200 ;  Marg+pression k=4 200 / 200 ;  M+P k=4, 4 fils 200 / 200 ;
+scène claude-active : eau initiale h=680.1
+  après   300 pas
+    C++                 8.745 ms/pas (dont pression 0.000) | eau h= 633.3 rug= 2.54 | dénivelé 167 px (11 nappes) | déplacés 0
+    Margolus            1.232 ms/pas (dont pression 0.000) | eau h= 645.8 rug= 5.33 | dénivelé 214 px (2 nappes) | déplacés 0
+    Marg+pression k=1   6.309 ms/pas (dont pression 5.171) | eau h= 635.0 rug= 2.61 | dénivelé 157 px (1 nappes) | déplacés 1471597
+    Marg+pression k=4   2.972 ms/pas (dont pression 1.740) | eau h= 639.9 rug= 4.00 | dénivelé 181 px (1 nappes) | déplacés 557175
+    M+P k=4, 4 fils     1.688 ms/pas (dont pression 0.963) | eau h= 639.9 rug= 4.00 | dénivelé 181 px (1 nappes) | déplacés 557175
+  après  1000 pas
+    C++                 4.513 ms/pas (dont pression 0.000) | eau h= 634.2 rug= 0.87 | dénivelé 362 px (1 nappes) | déplacés 0
+    Margolus            0.949 ms/pas (dont pression 0.000) | eau h= 622.9 rug= 1.53 | dénivelé 327 px (2 nappes) | déplacés 0
+    Marg+pression k=1   2.923 ms/pas (dont pression 2.073) | eau h= 565.8 rug= 0.14 | dénivelé   1 px (1 nappes) | déplacés 1656000
+    Marg+pression k=4   1.602 ms/pas (dont pression 0.701) | eau h= 565.8 rug= 0.14 | dénivelé   1 px (1 nappes) | déplacés 769914
+    M+P k=4, 4 fils     1.012 ms/pas (dont pression 0.426) | eau h= 565.8 rug= 0.14 | dénivelé   1 px (1 nappes) | déplacés 769914
+  après  3000 pas
+    C++                 2.749 ms/pas (dont pression 0.000) | eau h= 631.1 rug= 0.63 | dénivelé 338 px (1 nappes) | déplacés 0
+    Margolus            0.841 ms/pas (dont pression 0.000) | eau h= 617.7 rug= 0.95 | dénivelé 325 px (1 nappes) | déplacés 0
+    Marg+pression k=1   1.658 ms/pas (dont pression 0.904) | eau h= 567.0 rug= 0.14 | dénivelé   1 px (1 nappes) | déplacés 1656000
+    Marg+pression k=4   1.081 ms/pas (dont pression 0.300) | eau h= 567.0 rug= 0.13 | dénivelé   1 px (1 nappes) | déplacés 769914
+    M+P k=4, 4 fils     0.694 ms/pas (dont pression 0.204) | eau h= 567.0 rug= 0.13 | dénivelé   1 px (1 nappes) | déplacés 769914
+  après 10000 pas
+    C++                 1.958 ms/pas (dont pression 0.000) | eau h= 624.6 rug= 0.50 | dénivelé 296 px (1 nappes) | déplacés 0
+    Margolus            0.750 ms/pas (dont pression 0.000) | eau h= 612.0 rug= 0.63 | dénivelé 303 px (1 nappes) | déplacés 0
+    Marg+pression k=1   1.167 ms/pas (dont pression 0.481) | eau h= 570.9 rug= 0.14 | dénivelé   1 px (1 nappes) | déplacés 1656000
+    Marg+pression k=4   0.856 ms/pas (dont pression 0.155) | eau h= 570.9 rug= 0.14 | dénivelé   1 px (1 nappes) | déplacés 769914
+    M+P k=4, 4 fils     0.552 ms/pas (dont pression 0.122) | eau h= 570.9 rug= 0.14 | dénivelé   1 px (1 nappes) | déplacés 769914
+  après 20000 pas
+    C++                 1.659 ms/pas (dont pression 0.000) | eau h= 617.8 rug= 0.46 | dénivelé 262 px (1 nappes) | déplacés 0
+    Margolus            0.708 ms/pas (dont pression 0.000) | eau h= 607.4 rug= 0.67 | dénivelé 269 px (1 nappes) | déplacés 0
+    Marg+pression k=1   1.045 ms/pas (dont pression 0.385) | eau h= 575.0 rug= 0.13 | dénivelé   1 px (1 nappes) | déplacés 1656000
+    Marg+pression k=4   0.793 ms/pas (dont pression 0.122) | eau h= 575.0 rug= 0.13 | dénivelé   1 px (1 nappes) | déplacés 769914
+    M+P k=4, 4 fils     0.515 ms/pas (dont pression 0.104) | eau h= 575.0 rug= 0.13 | dénivelé   1 px (1 nappes) | déplacés 769914
+  mise à niveau (dénivelé <= 2 / <= 1, contrôlé tous les 100 pas) :  C++ -1 / -1 ;  Margolus -1 / -1 ;  Marg+pression k=1 800 / 800 ;  Marg+pression k=4 900 / 900 ;  M+P k=4, 4 fils 900 / 900 ;
+scène pluie-20pc : eau initiale h=540.2
+  après   300 pas
+    C++                 9.782 ms/pas (dont pression 0.000) | eau h= 297.3 rug=17.61 | dénivelé  10 px (1 nappes) | déplacés 0
+    Margolus            3.218 ms/pas (dont pression 0.000) | eau h= 297.7 rug=10.18 | dénivelé  10 px (1 nappes) | déplacés 0
+    Marg+pression k=1   9.628 ms/pas (dont pression 6.339) | eau h= 297.7 rug=10.09 | dénivelé   2 px (1 nappes) | déplacés 47539
+    Marg+pression k=4   5.416 ms/pas (dont pression 2.138) | eau h= 297.7 rug=10.08 | dénivelé   4 px (1 nappes) | déplacés 26055
+    M+P k=4, 4 fils     2.175 ms/pas (dont pression 0.799) | eau h= 297.7 rug=10.08 | dénivelé   4 px (1 nappes) | déplacés 26055
+  après  1000 pas
+    C++                 5.758 ms/pas (dont pression 0.000) | eau h= 157.3 rug= 0.12 | dénivelé   8 px (1 nappes) | déplacés 0
+    Margolus            2.214 ms/pas (dont pression 0.000) | eau h= 157.3 rug= 0.36 | dénivelé   7 px (1 nappes) | déplacés 0
+    Marg+pression k=1   6.049 ms/pas (dont pression 3.836) | eau h= 157.2 rug= 0.49 | dénivelé   1 px (1 nappes) | déplacés 134739
+    Marg+pression k=4   3.508 ms/pas (dont pression 1.266) | eau h= 157.2 rug= 0.52 | dénivelé   1 px (1 nappes) | déplacés 71414
+    M+P k=4, 4 fils     1.672 ms/pas (dont pression 0.550) | eau h= 157.2 rug= 0.52 | dénivelé   1 px (1 nappes) | déplacés 71414
+  après  3000 pas
+    C++                 1.950 ms/pas (dont pression 0.000) | eau h= 157.3 rug= 0.03 | dénivelé   4 px (1 nappes) | déplacés 0
+    Margolus            1.159 ms/pas (dont pression 0.000) | eau h= 157.2 rug= 0.36 | dénivelé   4 px (1 nappes) | déplacés 0
+    Marg+pression k=1   2.594 ms/pas (dont pression 1.430) | eau h= 157.2 rug= 0.48 | dénivelé   1 px (1 nappes) | déplacés 134739
+    Marg+pression k=4   1.648 ms/pas (dont pression 0.468) | eau h= 157.2 rug= 0.48 | dénivelé   1 px (1 nappes) | déplacés 71414
+    M+P k=4, 4 fils     0.876 ms/pas (dont pression 0.239) | eau h= 157.2 rug= 0.48 | dénivelé   1 px (1 nappes) | déplacés 71414
+  après 10000 pas
+    C++                 0.606 ms/pas (dont pression 0.000) | eau h= 157.2 rug= 0.01 | dénivelé   3 px (1 nappes) | déplacés 0
+    Margolus            0.799 ms/pas (dont pression 0.000) | eau h= 157.2 rug= 0.36 | dénivelé   3 px (1 nappes) | déplacés 0
+    Marg+pression k=1   1.388 ms/pas (dont pression 0.589) | eau h= 157.2 rug= 0.50 | dénivelé   1 px (1 nappes) | déplacés 134739
+    Marg+pression k=4   0.995 ms/pas (dont pression 0.188) | eau h= 157.2 rug= 0.49 | dénivelé   1 px (1 nappes) | déplacés 71414
+    M+P k=4, 4 fils     0.581 ms/pas (dont pression 0.131) | eau h= 157.2 rug= 0.49 | dénivelé   1 px (1 nappes) | déplacés 71414
+  après 20000 pas
+    C++                 0.316 ms/pas (dont pression 0.000) | eau h= 157.2 rug= 0.01 | dénivelé   3 px (1 nappes) | déplacés 0
+    Margolus            0.723 ms/pas (dont pression 0.000) | eau h= 157.2 rug= 0.27 | dénivelé   3 px (1 nappes) | déplacés 0
+    Marg+pression k=1   1.133 ms/pas (dont pression 0.409) | eau h= 157.2 rug= 0.49 | dénivelé   1 px (1 nappes) | déplacés 134739
+    Marg+pression k=4   0.859 ms/pas (dont pression 0.129) | eau h= 157.2 rug= 0.49 | dénivelé   1 px (1 nappes) | déplacés 71414
+    M+P k=4, 4 fils     0.524 ms/pas (dont pression 0.108) | eau h= 157.2 rug= 0.49 | dénivelé   1 px (1 nappes) | déplacés 71414
+  mise à niveau (dénivelé <= 2 / <= 1, contrôlé tous les 100 pas) :  C++ -1 / -1 ;  Margolus -1 / -1 ;  Marg+pression k=1 100 / 100 ;  Marg+pression k=4 900 / 900 ;  M+P k=4, 4 fils 900 / 900 ;
+scène barrage : eau initiale h=429.5
+  après   300 pas
+    C++                 1.521 ms/pas (dont pression 0.000) | eau h= 384.6 rug= 1.75 | dénivelé 699 px (1 nappes) | déplacés 0
+    Margolus            0.742 ms/pas (dont pression 0.000) | eau h= 420.7 rug=15.67 | dénivelé 699 px (1 nappes) | déplacés 0
+    Marg+pression k=1   1.199 ms/pas (dont pression 0.530) | eau h= 297.1 rug= 3.11 | dénivelé 490 px (1 nappes) | déplacés 80789
+    Marg+pression k=4   0.861 ms/pas (dont pression 0.186) | eau h= 334.7 rug= 3.69 | dénivelé 538 px (1 nappes) | déplacés 62098
+    M+P k=4, 4 fils     0.606 ms/pas (dont pression 0.169) | eau h= 334.7 rug= 3.69 | dénivelé 538 px (1 nappes) | déplacés 62098
+  après  1000 pas
+    C++                 1.388 ms/pas (dont pression 0.000) | eau h= 294.3 rug= 1.19 | dénivelé 501 px (1 nappes) | déplacés 0
+    Margolus            0.717 ms/pas (dont pression 0.000) | eau h= 404.1 rug=11.79 | dénivelé 699 px (1 nappes) | déplacés 0
+    Marg+pression k=1   1.021 ms/pas (dont pression 0.383) | eau h= 186.0 rug= 0.50 | dénivelé 256 px (1 nappes) | déplacés 188801
+    Marg+pression k=4   0.794 ms/pas (dont pression 0.143) | eau h= 216.6 rug= 0.65 | dénivelé 320 px (1 nappes) | déplacés 162392
+    M+P k=4, 4 fils     0.582 ms/pas (dont pression 0.138) | eau h= 216.6 rug= 0.65 | dénivelé 320 px (1 nappes) | déplacés 162392
+  après  3000 pas
+    C++                 0.826 ms/pas (dont pression 0.000) | eau h= 271.1 rug= 0.87 | dénivelé 480 px (1 nappes) | déplacés 0
+    Margolus            0.687 ms/pas (dont pression 0.000) | eau h= 386.5 rug= 4.97 | dénivelé 699 px (1 nappes) | déplacés 0
+    Marg+pression k=1   0.933 ms/pas (dont pression 0.292) | eau h= 152.4 rug= 0.27 | dénivelé   1 px (1 nappes) | déplacés 286079
+    Marg+pression k=4   0.764 ms/pas (dont pression 0.112) | eau h= 152.4 rug= 0.28 | dénivelé   1 px (1 nappes) | déplacés 324176
+    M+P k=4, 4 fils     0.537 ms/pas (dont pression 0.123) | eau h= 152.4 rug= 0.28 | dénivelé   1 px (1 nappes) | déplacés 324176
+  après 10000 pas
+    C++                 0.600 ms/pas (dont pression 0.000) | eau h= 263.4 rug= 0.62 | dénivelé 475 px (1 nappes) | déplacés 0
+    Margolus            0.679 ms/pas (dont pression 0.000) | eau h= 356.1 rug= 2.10 | dénivelé 694 px (1 nappes) | déplacés 0
+    Marg+pression k=1   0.902 ms/pas (dont pression 0.247) | eau h= 152.4 rug= 0.28 | dénivelé   1 px (1 nappes) | déplacés 286079
+    Marg+pression k=4   0.743 ms/pas (dont pression 0.081) | eau h= 152.4 rug= 0.28 | dénivelé   1 px (1 nappes) | déplacés 324176
+    M+P k=4, 4 fils     0.505 ms/pas (dont pression 0.097) | eau h= 152.4 rug= 0.28 | dénivelé   1 px (1 nappes) | déplacés 324176
+  après 20000 pas
+    C++                 0.581 ms/pas (dont pression 0.000) | eau h= 257.8 rug= 0.58 | dénivelé 464 px (1 nappes) | déplacés 0
+    Margolus            0.688 ms/pas (dont pression 0.000) | eau h= 331.4 rug= 1.27 | dénivelé 669 px (1 nappes) | déplacés 0
+    Marg+pression k=1   0.909 ms/pas (dont pression 0.241) | eau h= 152.4 rug= 0.27 | dénivelé   1 px (1 nappes) | déplacés 286079
+    Marg+pression k=4   0.750 ms/pas (dont pression 0.075) | eau h= 152.4 rug= 0.27 | dénivelé   1 px (1 nappes) | déplacés 324176
+    M+P k=4, 4 fils     0.511 ms/pas (dont pression 0.093) | eau h= 152.4 rug= 0.27 | dénivelé   1 px (1 nappes) | déplacés 324176
+  mise à niveau (dénivelé <= 2 / <= 1, contrôlé tous les 100 pas) :  C++ -1 / -1 ;  Margolus -1 / -1 ;  Marg+pression k=1 1600 / 1600 ;  Marg+pression k=4 2200 / 2200 ;  M+P k=4, 4 fils 2200 / 2200 ;
