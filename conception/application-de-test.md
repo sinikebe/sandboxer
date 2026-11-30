@@ -17,6 +17,7 @@ Décisions de Rodrigue du 30/11/2026 :
 - **Un réglage fixe le nombre d’anciennes versions gardées** sur l’appareil, pour ne pas les retélécharger. Au-delà, la version utilisée le moins récemment est supprimée, quel que soit son numéro.
 - **La version 1 vise toutes les plateformes** : Windows, Android, Linux et web. Voir [Linux et web](#linux-et-web).
 - **Les six moteurs sont livrés**, y compris C++ pixels et LBM.
+- **Chaque branche publie ses versions, et le sélecteur montre les versions de toutes les branches.** Quand une branche est supprimée (par exemple `conception` après sa fusion dans `dev`), ses versions publiées et leur historique sont supprimés aussi. `main` et `dev` sont permanentes et gardent chacune leurs 10 dernières versions. Voir [Versions par branche](#versions-par-branche).
 
 Décisions issues de la relecture du 30/11/2026 ([remarques](application-de-test-remarques.md), à la révision `1e04f8f`), intégrées dans les sections concernées :
 
@@ -190,38 +191,75 @@ Chaque release contient :
 | `sandboxer-lanceur-windows-x86_64.exe`, `sandboxer-lanceur-linux-x86_64.AppImage` | lanceurs |
 | `sandboxer-web.zip` | version web (HTML, JavaScript, WebAssembly) |
 | `manifeste.json` | numéro de build, commit, liste des moteurs et leurs commits, SHA-256 de chaque fichier |
-| `historique.json` | commits de `conception` avec leur note en langage simple (voir plus bas) |
+| `historique.json` | commits menant au commit compilé, avec leur note en langage simple (voir plus bas) |
 
-**Décidé : chaque push sur `conception` publie une version.** Le workflow se déclenche sur tout push vers `conception`, construit, teste et publie une release étiquetée `build-<numéro>`. Un seul canal : la dernière release est toujours la version proposée.
+**Décidé : chaque push publie une version**, sur `conception` aujourd’hui et sur toute branche en général (voir [Versions par branche](#versions-par-branche)). Le workflow se déclenche sur tout push, construit, teste et publie une release étiquetée `branche/<identifiant>/build-<numéro>`. Chaque branche est un canal : la dernière release d’une branche est la version proposée à qui utilise cette branche.
 
-- **Décidé :** chaque push sur `conception` entre dans la file de compilation, y compris un push qui ne touche que des documents ; il produit alors une version avec les mêmes moteurs, et son historique et sa note le disent.
+- **Décidé :** chaque push entre dans la file de compilation, y compris un push qui ne touche que des documents ; il produit alors une version avec les mêmes moteurs, et son historique et sa note le disent.
 - **Chaque build qui passe les tests publie une release.** Si un build échoue, aucune release n’est publiée pour lui et la dernière release validée reste proposée. La release suivante reprend les notes de tous les commits depuis la dernière release publiée, y compris ceux du build en échec.
-- **Le tag pointe vers le commit réellement compilé** (`github.sha` du workflow), jamais vers la tête de `conception` au moment de la publication, qui peut avoir avancé entre-temps.
+- **Le tag pointe vers le commit réellement compilé** (`github.sha` du workflow), jamais vers la tête de la branche au moment de la publication, qui peut avoir avancé entre-temps.
 - **La release n’est visible qu’une fois complète** : le workflow la crée en brouillon, y dépose les binaires de toutes les plateformes prévues, le manifeste et l’historique, puis la publie. Une application ne voit donc jamais une release à moitié remplie.
-- **Le canal n’avance que par numéro de build croissant.** Si l’on relance un ancien workflow, la release déjà publiée pour ce numéro est conservée telle quelle et le numéro courant du canal ne recule pas.
+- **Le canal d’une branche n’avance que par numéro de build croissant.** Si l’on relance un ancien workflow, la release déjà publiée pour ce numéro est conservée telle quelle et le numéro courant du canal ne recule pas.
 
 **Point à vérifier : la file d’attente de GitHub Actions.** Un groupe de concurrence GitHub (`concurrency`) ne garde par défaut qu’une exécution en cours et **une seule en attente** : si un troisième push arrive pendant qu’une construction tourne, celle qui attendait est annulée. Sérialiser toute la construction avec un groupe de concurrence ne garantit donc pas une release par push. Proposition :
 
 - les constructions tournent en parallèle, sans groupe de concurrence ; chaque build porte le numéro d’exécution du workflow (`run_number`), unique et croissant ;
-- chaque build réussi publie sa propre release `build-<numéro>` ; si ce tag existe déjà (relance d’un ancien workflow, qui garde son `run_number`), il ne publie rien ;
-- le **canal ne dépend pas du drapeau « latest » de GitHub**, qu’une publication tardive pourrait faire reculer : l’application et le lanceur prennent comme dernière version la release publiée qui porte le plus grand numéro de build.
+- chaque build réussi publie sa propre release `branche/<identifiant>/build-<numéro>` ; si ce tag existe déjà (relance d’un ancien workflow, qui garde son `run_number`), il ne publie rien ;
+- le **canal ne dépend pas du drapeau « latest » de GitHub**, qu’une publication tardive pourrait faire reculer : l’application et le lanceur prennent comme dernière version d’une branche sa release publiée qui porte le plus grand numéro de build.
 
 Ainsi aucune publication n’a besoin d’attendre une autre, et le canal avance toujours dans le bon sens. À tester : deux pushs rapprochés dont un documentaire, un build en échec, la relance d’un build ancien (voir [Vérifications](#vérifications)).
 
 Une fois les releases en place, les binaires n’ont plus besoin d’être commités dans `dist/` et `bin/` ; ces dossiers pourront être retirés.
 
+### Versions par branche
+
+**Décidé (30/11/2026) :** toutes les branches publient des versions, le sélecteur les montre toutes, une branche supprimée emporte ses versions, et `main` et `dev` gardent leurs 10 dernières versions.
+
+**Branches concernées.** Le workflow se déclenche sur un push vers n’importe quelle branche. Cela inclut les branches de travail des agents (par exemple `claude/…`). Si elles deviennent trop nombreuses, une liste de motifs exclus dans le workflow suffira à les écarter, sans rien changer d’autre.
+
+**Numéro de build.** On garde le numéro d’exécution du workflow (`run_number`), commun à toutes les branches. Il est unique, croît toujours, et suffit à ordonner les versions à l’intérieur d’une branche, même s’il saute des numéros (les builds des autres branches). Un compteur propre à chaque branche demanderait un état partagé entre exécutions parallèles, source de collisions ; il n’apporte rien au tri. Une version est identifiée par sa branche et son numéro : `dev · 57`.
+
+**Nom de branche dans les tags et les chemins.** Les noms de branche peuvent contenir `/` (`prototype/vases-et-margolus`) ou des caractères accentués. On en dérive un **identifiant** : minuscules, accents retirés, tout caractère autre que `a-z`, `0-9`, `.` et `-` remplacé par `-` (`prototype/vases-et-margolus` → `prototype-vases-et-margolus`). Si deux branches donnaient le même identifiant, la plus récente reçoit en suffixe les 6 premiers caractères de l’empreinte de son nom. Le vrai nom de branche est écrit dans le manifeste et dans le titre de la release.
+
+**Tag et release.**
+
+| Élément | Forme | Exemple |
+|---|---|---|
+| Tag | `branche/<identifiant>/build-<numéro>` | `branche/dev/build-57` |
+| Titre de la release | `<branche> · <numéro> (<commit court>)` | `dev · 57 (a1b2c3d)` |
+| Manifeste | branche, identifiant, numéro, commit, moteurs, SHA-256 | |
+
+Le préfixe `branche/<identifiant>/` permet de lister ou supprimer toutes les versions d’une branche d’un seul coup (API `git/matching-refs/tags/branche/dev/`). Les releases des branches autres que `main` sont marquées « pré-release » sur GitHub, ce qui ne change rien pour l’application mais rend la page des releases lisible.
+
+**Suppression d’une branche.** Un workflow déclenché par l’événement `delete` (type branche) :
+
+1. supprime toutes les releases et tous les tags `branche/<identifiant>/…` de la branche ;
+2. reconstruit le site GitHub Pages sans ses versions web (voir plus bas).
+
+Garde-fous :
+
+- L’événement `delete` exécute le workflow tel qu’il existe sur la **branche par défaut** du dépôt. Aujourd’hui c’est `conception` ; GitHub interdit de supprimer la branche par défaut, donc avant de supprimer `conception` il faudra faire de `dev` (ou `main`) la branche par défaut, avec ce workflow.
+- Un événement peut être manqué (workflow en panne, branche supprimée pendant une indisponibilité). Une **tâche quotidienne de rapprochement** supprime toute release dont la branche n’existe plus, et toute release de `main` ou `dev` au-delà de la limite.
+- Les branches `main` et `dev` ne sont jamais concernées par ce nettoyage ; une règle de protection GitHub empêche aussi de les supprimer par erreur.
+
+**Ce que devient l’historique d’une branche fusionnée.** Les releases de `conception` disparaissent, mais ses commits et leurs notes restent dans l’historique de `dev` si la fusion garde les commits (fusion classique ou rebase). Une fusion « squash » les réduirait à un seul commit ; il faudrait alors que le message de ce commit reprenne les notes. **Recommandation : fusionner sans squash**, pour que l’historique affiché par les versions de `dev` contienne toutes les notes de `conception`.
+
+**Limite de `main` et `dev`.** Après chaque publication sur `main` ou `dev`, le workflow garde les **10 releases de plus grand numéro** de cette branche et supprime les autres (release, tag, version web). La limite est un paramètre du workflow, par branche. Les autres branches gardent toutes leurs versions tant qu’elles existent.
+
+**Versions encore présentes sur un appareil.** Si une version gardée sur un appareil a été supprimée en ligne (branche supprimée ou limite atteinte), le sélecteur l’affiche avec la mention « supprimée en ligne » ; elle reste utilisable jusqu’à ce que le réglage « Anciennes versions à garder » la retire, mais ne peut plus être retéléchargée.
+
 ### Versions
 
 - Numéro de build entier et croissant : le numéro d’exécution du workflow. Il sert à ordonner les versions. Sur Android, il n’est pas utilisé comme `versionCode` (voir [Android](#android-une-seule-application-qui-change-de-version)).
-- Nom affiché : `0.<build> (<commit court>)`, par exemple `0.42 (1d35558)`.
+- Nom affiché : `<branche> · <build> (<commit court>)`, par exemple `dev · 42 (1d35558)`.
 - **Un moteur est identifié par le commit exact compilé**, le même pour tous les moteurs d’un build, et non par le dernier commit de son seul dossier. Ce dernier peut rester identique alors qu’une dépendance partagée change le comportement : `margolus-etat` inclut `prototypes/claude/c/sim.h` (`world.cpp`, ligne 3 sur `prototype/vases-et-margolus`), tout comme [`claude-pression`](../prototypes/claude-pression/c/pression.h#L43). Un rapport de mesure cite donc le numéro de build et le commit compilé.
 
 ### Version, historique et notes de mise à jour
 
 L’application affiche, dans un écran « À propos / Mises à jour » toujours accessible :
 
-1. **Sa version et le hash de son commit**, par exemple `0.42 (1d35558)`. Le hash est un lien vers le commit sur GitHub. Ces deux informations sont aussi visibles en permanence dans un coin de l’écran, pour qu’une capture ou une mesure dise toujours de quelle version elle vient.
-2. **L’historique des commits** : la liste des commits de `conception` jusqu’à la version installée, du plus récent au plus ancien. Chaque ligne donne le numéro du premier build publié qui l’inclut, le hash court, la date, l’auteur, le titre, et la note en langage simple dépliable.
+1. **Sa version et le hash de son commit**, par exemple `dev · 42 (1d35558)`. Le hash est un lien vers le commit sur GitHub. Ces deux informations sont aussi visibles en permanence dans un coin de l’écran, pour qu’une capture ou une mesure dise toujours de quelle version elle vient.
+2. **L’historique des commits** : la liste des commits qui mènent au commit de la version installée (ceux de sa branche, y compris ceux des branches fusionnées), du plus récent au plus ancien. Chaque ligne donne le numéro du premier build publié qui l’inclut, le hash court, la date, l’auteur, le titre, et la note en langage simple dépliable.
 3. **Le lien vers la note de mise à jour** de la version : la page de la release GitHub, qui reprend les notes de tous les commits qu’elle contient.
 
 Quand « Rechercher une mise à jour » trouve une version plus récente, l’écran montre **ce qui changera** : les notes des commits entre le commit installé et celui de la version proposée, y compris ceux des builds qui ont échoué entre les deux, avant que Rodrigue ne clique sur « Mettre à jour ».
@@ -251,11 +289,11 @@ La note voyage avec le commit, ne crée pas de conflit entre contributeurs, et c
 
 **Règle à ajouter à `AGENTS.md`** une fois ce document validé (pas encore ajoutée) :
 
-> Chaque commit sur `conception` porte une note de mise à jour dans son message, sous le titre et une ligne vide. Elle comprend deux rubriques en langage simple, écrites pour la personne qui teste l’application : « Ce qui change : » (ce qui est différent à l’écran ou dans le comportement) et « À quoi s’attendre : » (ce qu’il faut regarder ou essayer, et les limites connues). Pour un commit sans effet sur l’application, par exemple un document, écrire « Ce qui change : rien dans l’application » et résumer le document en une phrase.
+> Chaque commit porte une note de mise à jour dans son message, sous le titre et une ligne vide. Elle comprend deux rubriques en langage simple, écrites pour la personne qui teste l’application : « Ce qui change : » (ce qui est différent à l’écran ou dans le comportement) et « À quoi s’attendre : » (ce qu’il faut regarder ou essayer, et les limites connues). Pour un commit sans effet sur l’application, par exemple un document, écrire « Ce qui change : rien dans l’application » et résumer le document en une phrase.
 
 Si un commit n’a pas de note, l’historique affiche son titre et la mention « pas de note ». Le workflow peut avertir sans bloquer.
 
-**Comment l’application obtient l’historique.** Le workflow le calcule au moment de la construction : `git log` fournit les commits et leurs notes, et les tags `build-<numéro>` des releases effectivement publiées permettent d’associer chaque commit au premier build publié qui l’inclut. Il l’écrit dans `historique.json` (hash, date, auteur, titre, note, premier build publié qui l’inclut). Ce fichier est intégré au binaire, ce qui permet d’afficher l’historique hors ligne, et publié dans la release pour que l’application installée puisse lire les notes d’une version plus récente avant de la télécharger. La page de la release reprend les mêmes notes en Markdown. L’historique affiché peut se limiter aux 200 derniers commits.
+**Comment l’application obtient l’historique.** Le workflow le calcule au moment de la construction : `git log` fournit les commits et leurs notes, et les tags `branche/<identifiant>/build-<numéro>` des releases effectivement publiées sur la même branche permettent d’associer chaque commit au premier build publié de cette branche qui l’inclut. Il l’écrit dans `historique.json` (hash, date, auteur, titre, note, premier build publié qui l’inclut). Ce fichier est intégré au binaire, ce qui permet d’afficher l’historique hors ligne, et publié dans la release pour que l’application installée puisse lire les notes d’une version plus récente avant de la télécharger. La page de la release reprend les mêmes notes en Markdown. L’historique affiché peut se limiter aux 200 derniers commits.
 
 ## Choisir une version
 
@@ -263,11 +301,17 @@ Besoin exprimé par Rodrigue le 30/11/2026 : choisir n’importe quelle version 
 
 ### Ce que voit l’utilisateur
 
-L’écran « Versions » liste les releases publiées, de la plus récente à la plus ancienne. Chaque ligne donne le numéro de build, le hash court, la date, les notes des commits qu’elle contient, et un état : en cours d’utilisation, présente sur l’appareil, à télécharger. Une seule action : **utiliser cette version**. Si elle est absente, elle est téléchargée et vérifiée contre le SHA-256 de son manifeste, puis lancée (Windows, Linux) ou installée (Android).
+L’écran « Versions » liste les releases publiées, **regroupées par branche** :
 
-La liste vient de l’API GitHub (`/repos/sinikebe/sandboxer/releases`, page par page) et n’est chargée qu’à l’ouverture de l’écran ou sur « Rechercher une mise à jour ». Hors ligne, seules les versions présentes sur l’appareil apparaissent. Choisir une ancienne version ne change pas le canal : « Rechercher une mise à jour » proposera toujours la release publiée de plus grand numéro.
+- `main` puis `dev` en tête, puis les autres branches par date de dernière version ;
+- la branche de la version en cours est dépliée, les autres sont repliées et montrent seulement leur dernière version et leur nombre de versions ;
+- dans chaque branche, les versions vont de la plus récente à la plus ancienne.
 
-Toutes les releases restent publiées sur GitHub, ce qui rend chaque build retrouvable.
+Chaque ligne donne le numéro de build, le hash court, la date, les notes des commits qu’elle contient, et un état : en cours d’utilisation, présente sur l’appareil, à télécharger. Une seule action : **utiliser cette version**. Si elle est absente, elle est téléchargée et vérifiée contre le SHA-256 de son manifeste, puis lancée (Windows, Linux) ou installée (Android).
+
+La liste vient de l’API GitHub (`/repos/sinikebe/sandboxer/releases`, page par page) et n’est chargée qu’à l’ouverture de l’écran ou sur « Rechercher une mise à jour ». Hors ligne, seules les versions présentes sur l’appareil apparaissent. « Rechercher une mise à jour » propose la release de plus grand numéro **de la branche de la version utilisée** : qui teste `dev` reste sur `dev`. Changer de branche se fait en choisissant une version d’une autre branche dans le sélecteur.
+
+Les releases restent publiées sur GitHub tant que leur branche existe, dans la limite de 10 pour `main` et `dev` (voir [Versions par branche](#versions-par-branche)).
 
 ### Anciennes versions gardées sur l’appareil
 
@@ -286,9 +330,10 @@ Un seul exécutable qui se remplace ne permet pas de garder plusieurs versions. 
 Sandboxer\
   sandboxer.exe                  lanceur : liste, télécharge, lance ; change très rarement
   versions\
-    build-42\sandboxer-app.exe   application complète (tous les moteurs) du build 42
-    build-43\sandboxer-app.exe
-    actuelle.txt                 numéro de la version lancée par défaut
+    dev-42\sandboxer-app.exe     application complète (tous les moteurs) du build 42 de dev
+    dev-57\sandboxer-app.exe
+    conception-61\sandboxer-app.exe
+    actuelle.txt                 version lancée par défaut (identifiant de branche et numéro)
 ```
 
 - Le **lanceur** est petit et stable : écran « Versions », téléchargement, vérification, lancement. Il ne contient aucun moteur. L’application propose aussi « Changer de version », qui rouvre le lanceur.
@@ -311,7 +356,7 @@ Difficulté : Android refuse d’installer un APK dont le `versionCode` est **pl
 
 ## Mise à jour automatique
 
-**Décidé : la recherche se fait à la demande.** Aucune requête réseau au démarrage. Sur le bouton « Rechercher une mise à jour » (dans le lanceur, dans l’écran « Versions » et dans « À propos / Mises à jour »), le lanceur, ou l’application sur Android, lit la liste des releases (`https://api.github.com/repos/sinikebe/sandboxer/releases`) et retient la release publiée de plus grand numéro de build, sans se fier au drapeau « latest » de GitHub. Si ce numéro est plus grand que celui de la version utilisée, il propose « Version 0.43 disponible : mettre à jour » avec les notes des commits concernés. Rien ne s’installe sans clic. Le fichier téléchargé est vérifié contre le SHA-256 du manifeste avant toute installation. Mettre à jour revient à choisir la dernière version dans le sélecteur.
+**Décidé : la recherche se fait à la demande.** Aucune requête réseau au démarrage. Sur le bouton « Rechercher une mise à jour » (dans le lanceur, dans l’écran « Versions » et dans « À propos / Mises à jour »), le lanceur, ou l’application sur Android, lit la liste des releases (`https://api.github.com/repos/sinikebe/sandboxer/releases`) et retient, pour la branche de la version utilisée, la release publiée de plus grand numéro de build, sans se fier au drapeau « latest » de GitHub. Si ce numéro est plus grand que celui de la version utilisée, il propose « dev · 58 disponible : mettre à jour » avec les notes des commits concernés. Rien ne s’installe sans clic. Le fichier téléchargé est vérifié contre le SHA-256 du manifeste avant toute installation. Mettre à jour revient à choisir la dernière version dans le sélecteur.
 
 ### Windows
 
@@ -319,7 +364,7 @@ Avec le lanceur fixe, deux mises à jour différentes existent : celle de l’ap
 
 **Mise à jour de l’application.** Aucun fichier en cours d’exécution n’est remplacé :
 
-1. Télécharger l’application avec WinHTTP (inclus dans Windows) dans `versions/build-43.part/`, vérifier le SHA-256 (API BCrypt de Windows), puis renommer le dossier en `versions/build-43/`. Un dossier `.part` restant après une interruption est simplement supprimé au démarrage suivant.
+1. Télécharger l’application avec WinHTTP (inclus dans Windows) dans `versions/dev-58.part/`, vérifier le SHA-256 (API BCrypt de Windows), puis renommer le dossier en `versions/dev-58/`. Un dossier `.part` restant après une interruption est simplement supprimé au démarrage suivant.
 2. Écrire le nouveau numéro dans `actuelle.txt.tmp`, puis remplacer `actuelle.txt` en une seule opération (`MoveFileEx` avec remplacement). Une interruption laisse soit l’ancien fichier, soit le nouveau, jamais un fichier vide.
 3. La version précédente reste dans son dossier et reste la **version de repli**.
 4. Au lancement d’une version qui n’a pas encore fait ses preuves, le lanceur attend que l’application écrive un fichier témoin `demarrage-ok` dans son dossier, une fois sa fenêtre ouverte et son premier pas de simulation effectué. Ce témoin, écrit par l’application elle-même, est plus fiable qu’un signal d’inactivité de la fenêtre (`WaitForInputIdle`), qui peut arriver avant que l’initialisation ait réussi.
@@ -359,7 +404,18 @@ Contraintes :
 
 - **Linux** : même organisation que Windows (lanceur fixe et dossiers de versions, AppImage). Le remplacement du lanceur est plus simple, car on peut renommer un fichier par-dessus un exécutable en cours d’exécution en une seule opération.
 - **Web** : l’application est compilée en WebAssembly avec Emscripten, depuis les mêmes sources et la même coquille SDL2 ; les six moteurs y sont, sur CPU comme ailleurs (la page WebGPU actuelle de Claude Margolus reste un prototype séparé). Elle est publiée sur GitHub Pages et n’a pas besoin de mécanisme de mise à jour : recharger la page donne la dernière version.
-- **Sélecteur de version sur le web** : chaque build est publié dans son propre chemin (`/builds/43/`), et la racine redirige vers le plus grand numéro. L’écran « Versions » change simplement d’adresse. Une page GitHub Pages est remplacée en entier à chaque déploiement : le workflow reconstruit donc le site à partir des `sandboxer-web.zip` des releases. Le site est limité à 1 Go ; si l’on approche de la limite, il ne garde que les N derniers builds et les plus anciens restent téléchargeables depuis leur release.
+- **Sélecteur de version sur le web** : chaque build est publié dans son propre chemin, rangé par branche :
+
+  | Adresse | Contenu |
+  |---|---|
+  | `/` | redirige vers la dernière version de `main`, sinon de `dev`, sinon de la branche par défaut |
+  | `/<identifiant>/` | redirige vers la dernière version de cette branche, par exemple `/dev/` |
+  | `/<identifiant>/<numéro>/` | une version précise, par exemple `/dev/57/` |
+  | `/versions.json` | liste des branches et de leurs versions, avec titres et notes |
+
+  L’écran « Versions » du web lit `versions.json` (ce qui évite la limite de requêtes de l’API GitHub) et change simplement d’adresse. Une adresse de branche (`/dev/`) donne un lien stable vers « le dernier dev ».
+- **Reconstruction du site** : une page GitHub Pages est remplacée en entier à chaque déploiement. Après chaque publication, suppression de branche ou application de la limite, le workflow reconstruit tout le site à partir des `sandboxer-web.zip` des releases existantes, puis le déploie. Comme chaque déploiement part de l’état complet des releases, il suffit que le dernier aboutisse : ici, un groupe de concurrence qui annule un déploiement en attente au profit du suivant est le bon comportement. Une version supprimée disparaît donc du site au déploiement suivant.
+- **Taille** : le site est limité à 1 Go. Avec quelques Mo par version web, la limite laisse plusieurs centaines de versions ; si l’on s’en approche, les plus anciennes versions des branches autres que `main` et `dev` perdent d’abord leur copie web (elles restent dans leur release).
 - **Fils de calcul sur le web** : les fils WebAssembly exigent `SharedArrayBuffer`, donc une page isolée (en-têtes COOP et COEP), que GitHub Pages ne permet pas de configurer. Deux possibilités : un petit service worker qui ajoute ces en-têtes (solution courante, à vérifier sur les navigateurs visés), ou des moteurs sur un seul fil dans la version web. Le rapport du banc indique le nombre de fils réellement utilisé, ce qui évite de comparer des mesures web et natives sans le savoir.
 
 ## Vérifications
@@ -371,13 +427,14 @@ Scénarios à tester avant de considérer chaque partie comme terminée :
 - **Android** : installer deux releases successives sur le même appareil et vérifier que la seconde se met en place sans désinstallation ; puis revenir à la plus ancienne (même `versionCode`) et vérifier qu’elle s’installe sans désinstallation et que les APK gardés sont toujours là.
 - **Versions gardées** : avec le réglage à 2, utiliser successivement quatre versions puis relancer la plus ancienne ; vérifier que la version supprimée est bien la moins récemment utilisée, et que la version en cours et la version de repli ne sont jamais supprimées.
 - **Moteurs** : sur le même appareil, chaque moteur adapté à l’interface commune retrouve les temps du banc et l’empreinte de son prototype d’origine.
-- **Web** : la racine du site ouvre le plus grand build ; une ancienne version s’ouvre depuis le sélecteur ; le nombre de fils affiché par le banc correspond à ce que le navigateur permet.
+- **Branches** : un push sur une nouvelle branche crée son groupe dans le sélecteur et son chemin web ; la suppression de la branche retire ses releases, ses tags et ses chemins web ; une onzième version sur `dev` supprime la plus ancienne de `dev` ; une version supprimée en ligne mais présente sur un appareil reste utilisable avec la mention « supprimée en ligne » ; la tâche quotidienne nettoie une branche supprimée sans événement.
+- **Web** : la racine du site ouvre la dernière version de `main` (ou de la branche qui la remplace) ; une ancienne version s’ouvre depuis le sélecteur ; le nombre de fils affiché par le banc correspond à ce que le navigateur permet.
 - **Scènes** : une scène incompatible avec un moteur (tube en U avec LBM) est signalée avant le lancement.
 
 ## Étapes proposées
 
 1. Fusion de `implementations/` dans `conception`, interface `SbxMoteur`, contrat de scène et scènes communes, adaptateurs des six moteurs, coquille SDL2 commune, **banc de mesure minimal** pour vérifier qu’aucun moteur ne régresse pendant le passage à l’interface. Application Windows, Linux et web construite à la main.
-2. Workflow GitHub Actions déclenché à chaque push sur `conception` : constructions en parallèle, releases complètes en brouillon puis publiées, tag sur le commit compilé, manifeste et historique ; convention des notes dans les messages de commit, ajoutée à `AGENTS.md`.
+2. Workflow GitHub Actions déclenché à chaque push sur toute branche (tags `branche/<identifiant>/build-<numéro>`), workflow de suppression de branche, limite de 10 sur `main` et `dev`, tâche quotidienne de rapprochement ; constructions en parallèle, releases complètes en brouillon puis publiées, tag sur le commit compilé, manifeste et historique ; convention des notes dans les messages de commit, ajoutée à `AGENTS.md`.
 3. Écran « À propos / Mises à jour » : version, hash, historique, lien vers la note.
 4. Lanceur Windows fixe : écran « Versions », un dossier par version, recherche de mise à jour à la demande, témoin de démarrage et repli, anciennes versions gardées selon le réglage, mise à jour du lanceur par l’application.
 5. Application Android unique, signée par la clé privée, avec sélecteur de version (même `versionCode` pour tous les APK, à vérifier sur appareil), recherche à la demande et anciennes versions gardées.
@@ -396,7 +453,8 @@ Scénarios à tester avant de considérer chaque partie comme terminée :
 8. Anciennes versions : **un réglage du nombre gardé**, en supprimant la moins récemment utilisée.
 9. Plateformes de la version 1 : **toutes**, Windows, Android, Linux et web.
 10. Moteurs livrés : **les six**.
+11. Versions par branche : **toutes les branches publient**, une branche supprimée emporte ses versions, **10 versions gardées sur `main` et `dev`**.
 
 ## Questions ouvertes
 
-Aucune question de conception ne reste ouverte. Restent des points à vérifier pendant la réalisation : l’installation d’un APK plus ancien avec le même `versionCode`, la file d’attente de GitHub Actions, et les fils de calcul sur le web.
+Aucune question de conception ne reste ouverte. Une recommandation attend confirmation : fusionner les branches dans `dev` sans squash, pour garder les notes de chaque commit. Restent des points à vérifier pendant la réalisation : l’installation d’un APK plus ancien avec le même `versionCode`, la file d’attente de GitHub Actions, et les fils de calcul sur le web.
