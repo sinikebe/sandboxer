@@ -25,8 +25,10 @@ def cleValide = cle != null && new File(cle).isFile()
 android {
     namespace 'fr.sandboxer.application'
     compileSdk 35
+    // Intégration continue : le NDK le plus récent de l'image (son dossier porte sa version).
     if (System.getenv('ANDROID_NDK_LATEST_HOME')) {
         ndkPath System.getenv('ANDROID_NDK_LATEST_HOME')
+        ndkVersion new File(System.getenv('ANDROID_NDK_LATEST_HOME')).name
     }
 
     defaultConfig {
