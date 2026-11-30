@@ -1,0 +1,109 @@
+cmake_minimum_required(VERSION 3.16)
+project(sandboxer C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+option(SBX_OPENMP "Fils de calcul OpenMP si disponibles" ON)
+option(SBX_COQUILLE "Construire la coquille SDL2" ON)
+option(SBX_SDL_STATIQUE "Lier SDL2 en statique (Windows)" OFF)
+
+# ---- Version : fournie par l'intégration continue, sinon lue dans git ----
+set(SBX_BUILD "" CACHE STRING "Numéro de build")
+set(SBX_BRANCHE "" CACHE STRING "Branche compilée")
+set(SBX_COMMIT "" CACHE STRING "Commit compilé")
+set(SBX_PLATEFORME "${CMAKE_SYSTEM_NAME}" CACHE STRING "Plateforme")
+find_package(Git QUIET)
+if(GIT_FOUND)
+  if(NOT SBX_COMMIT)
+    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short=7 HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                    OUTPUT_VARIABLE SBX_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  endif()
+  if(NOT SBX_BRANCHE)
+    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --abbrev-ref HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                    OUTPUT_VARIABLE SBX_BRANCHE OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  endif()
+endif()
+if(NOT SBX_BUILD)
+  set(SBX_BUILD "local")
+endif()
+configure_file(moteurs/version.h.in ${CMAKE_BINARY_DIR}/genere/version.h @ONLY)
+
+# ---- Registre des moteurs (moteurs.cmake) ----
+include(moteurs.cmake)
+set(SBX_SOURCES_MOTEURS "")
+set(SBX_DECLARATIONS "")
+set(SBX_TABLE "")
+list(LENGTH SBX_MOTEURS n)
+math(EXPR dernier "${n} - 1")
+foreach(i RANGE 0 ${dernier} 2)
+  math(EXPR j "${i} + 1")
+  list(GET SBX_MOTEURS ${i} id)
+  list(GET SBX_MOTEURS ${j} src)
+  list(APPEND SBX_SOURCES_MOTEURS ${src})
+  string(APPEND SBX_DECLARATIONS "extern const SbxMoteur sbx_moteur_${id};\n")
+  string(APPEND SBX_TABLE "    &sbx_moteur_${id},\n")
+endforeach()
+configure_file(moteurs/registre.c.in ${CMAKE_BINARY_DIR}/genere/registre.c @ONLY)
+
+set(SBX_SOURCES_IMPLEMENTATIONS
+    ../implementations/cpp-sdl2/world.cpp
+    ../implementations/margolus-etat/world.cpp
+    ../implementations/vases-communicants/world.cpp)
+
+add_library(sbx_moteurs STATIC
+    ${SBX_SOURCES_MOTEURS} ${SBX_SOURCES_IMPLEMENTATIONS}
+    moteurs/scenes.cpp moteurs/banc.cpp moteurs/fils.c
+    ${CMAKE_BINARY_DIR}/genere/registre.c)
+target_include_directories(sbx_moteurs PUBLIC moteurs ${CMAKE_BINARY_DIR}/genere)
+if(MSVC)
+  target_compile_options(sbx_moteurs PRIVATE /O2)
+else()
+  target_compile_options(sbx_moteurs PRIVATE -O3 -Wall -Wno-unknown-pragmas -Wno-unused-function)
+endif()
+
+if(SBX_OPENMP AND NOT EMSCRIPTEN)
+  find_package(OpenMP)
+  if(WIN32 AND NOT MSVC AND OpenMP_CXX_FOUND)
+    # FindOpenMP désigne libgomp.dll.a ; -fopenmp au lien avec -static prend libgomp.a.
+    target_compile_options(sbx_moteurs PUBLIC -fopenmp)
+    target_link_options(sbx_moteurs INTERFACE -fopenmp)
+  elseif(OpenMP_C_FOUND AND OpenMP_CXX_FOUND)
+    target_link_libraries(sbx_moteurs PUBLIC OpenMP::OpenMP_C OpenMP::OpenMP_CXX)
+  endif()
+endif()
+
+# Windows : un seul exécutable, sans DLL de MinGW ni de libgomp à côté.
+if(WIN32 AND NOT MSVC)
+  target_link_options(sbx_moteurs INTERFACE -static -static-libgcc -static-libstdc++ -s)
+endif()
+
+# ---- Banc en ligne de commande (sans SDL2) ----
+add_executable(sandboxer-banc banc_cli.cpp)
+target_link_libraries(sandboxer-banc PRIVATE sbx_moteurs)
+
+# ---- Coquille SDL2 ----
+if(SBX_COQUILLE)
+  add_executable(sandboxer coquille/coquille.cpp)
+  target_link_libraries(sandboxer PRIVATE sbx_moteurs)
+  if(EMSCRIPTEN)
+    target_compile_options(sandboxer PRIVATE -sUSE_SDL=2)
+    target_link_options(sandboxer PRIVATE -sUSE_SDL=2 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728)
+    set_target_properties(sandboxer PROPERTIES SUFFIX ".html")
+    target_link_options(sandboxer PRIVATE --shell-file ${CMAKE_SOURCE_DIR}/web/coquille.html)
+  else()
+    find_package(SDL2 REQUIRED)
+    # SDL_MAIN_HANDLED : la coquille garde son propre main, sans SDL2main.
+    if(TARGET SDL2::SDL2-static AND SBX_SDL_STATIQUE)
+      target_link_libraries(sandboxer PRIVATE SDL2::SDL2-static)
+    else()
+      target_link_libraries(sandboxer PRIVATE SDL2::SDL2)
+    endif()
+    if(WIN32)
+      set_target_properties(sandboxer PROPERTIES WIN32_EXECUTABLE ON)
+    endif()
+  endif()
+endif()

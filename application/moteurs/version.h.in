@@ -1,0 +1,5 @@
+#pragma once
+#define SBX_BUILD "@SBX_BUILD@"
+#define SBX_BRANCHE "@SBX_BRANCHE@"
+#define SBX_COMMIT "@SBX_COMMIT@"
+#define SBX_PLATEFORME "@SBX_PLATEFORME@"

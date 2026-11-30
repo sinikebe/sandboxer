@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sandboxer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #172322; color: #e6eded; font: 14px system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+  #etat { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="etat">Chargement de Sandboxer…</div>
+<canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+<script>
+  var etat = document.getElementById('etat');
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print: function (t) { console.log(t); },
+    printErr: function (t) { console.warn(t); },
+    setStatus: function (t) { etat.textContent = t || ''; etat.style.display = t ? 'flex' : 'none'; },
+    onRuntimeInitialized: function () { etat.style.display = 'none'; }
+  };
+  window.addEventListener('resize', function () {
+    var c = Module.canvas, r = window.devicePixelRatio || 1;
+    c.width = Math.floor(innerWidth * r); c.height = Math.floor(innerHeight * r);
+  });
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

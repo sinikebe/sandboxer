@@ -1,0 +1,59 @@
+// Banc de mesure commun : chaque moteur sur les mêmes scènes, même taille,
+// même graine, même protocole (échauffement puis pas mesurés un par un, hors
+// rendu). Le travail est découpé en tranches pour que la coquille reste
+// réactive pendant la mesure.
+#pragma once
+#include "scenes.hpp"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace sbx {
+
+struct ProtocoleBanc {
+    int largeur = 960, hauteur = 540;
+    int echauffement = 200, mesures = 1000;
+    std::uint32_t graine = 1;
+    std::vector<std::string> scenes{"chute", "nuage"};
+    std::vector<std::string> moteurs;  // vide : tous
+};
+
+struct ResultatBanc {
+    std::string moteur, scene, remarque;
+    bool ok = false;
+    double mediane = 0, p95 = 0, moyenne = 0;  // ms par pas
+    std::uint32_t empreinte = 0;
+};
+
+struct InfoVersion {
+    std::string build, branche, commit, plateforme;
+};
+InfoVersion infoVersion();
+
+class Banc {
+public:
+    explicit Banc(ProtocoleBanc protocole);
+    ~Banc();
+    // Avance la mesure pendant au plus `budget` secondes. Renvoie vrai à la fin.
+    bool travailler(double budget);
+    bool fini() const;
+    double progression() const;      // 0..1
+    std::string etape() const;       // "CLAUDE LBM / NUAGE DENSE"
+    const std::vector<ResultatBanc>& resultats() const { return resultats_; }
+    std::string rapport() const;
+
+private:
+    struct Tache { const SbxMoteur* moteur; const DefinitionScene* scene; };
+    void demarrer();
+    void terminer();
+    ProtocoleBanc p_;
+    std::vector<Tache> taches_;
+    std::vector<ResultatBanc> resultats_;
+    std::size_t courante_ = 0;
+    void* monde_ = nullptr;
+    int pas_ = 0;
+    std::vector<double> temps_;
+};
+
+} // namespace sbx
