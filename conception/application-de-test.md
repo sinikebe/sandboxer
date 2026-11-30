@@ -13,6 +13,15 @@ Décisions de Rodrigue du 30/11/2026 :
 - **Un push qui ne modifie que des documents publie quand même une version.**
 - **Le lanceur permet de choisir n’importe quelle version publiée**, pour comparer deux versions entre elles. Voir [Choisir et comparer des versions](#choisir-et-comparer-des-versions).
 
+Décisions issues de la relecture du 30/11/2026 ([remarques](application-de-test-remarques.md), à la révision `1e04f8f`), intégrées dans les sections concernées :
+
+- **La version 1 part de l’option A** : une application par plateforme qui contient tous les moteurs, une coquille SDL2 commune, et les moteurs sur CPU (le chemin GPU de Claude Margolus vient après).
+- **Publication fiable** : chaque push entre dans la file de compilation, chaque build qui passe les tests publie une release, le tag pointe vers le commit compilé, la release n’est visible qu’une fois complète, et le canal n’avance que par numéro de build croissant. Voir [Intégration continue et releases](#intégration-continue-et-releases).
+- **La mise à jour Windows survit à une interruption** et garde la version précédente jusqu’à ce que la nouvelle ait confirmé son démarrage. Voir [Windows](#windows).
+- **Android est signé par une clé privée** gardée dans les secrets de l’intégration continue, sauvegardée hors de GitHub. Voir [Android](#android).
+- **La version d’un moteur est le commit exact compilé**, pas le dernier commit de son dossier. Voir [Versions](#versions).
+- **Les scènes communes ont un contrat** (dimensions, matériaux, état initial) et l’application signale les incompatibilités. **Un banc de mesure minimal fait partie de la version 1.** Voir [Scènes communes](#scènes-communes) et [Banc de mesure](#banc-de-mesure).
+
 ## Besoin
 
 Tester facilement toutes les implémentations du simulateur. Aujourd’hui, chaque moteur produit son propre exécutable Windows, son archive Linux et son APK, répartis sur deux branches et dans les dossiers `dist/` ou `bin/`. On veut à la place :
@@ -55,7 +64,7 @@ Le dépôt est public et n’a encore ni release GitHub ni intégration continue
 - Pour : presque rien à changer dans les moteurs.
 - Contre : on garde N binaires ; sur Android chaque APK demande sa propre installation et sa propre confirmation, ce qui ne règle pas le problème.
 
-**À décider. Recommandation : A.** Le gain de B ne compense pas sa complexité pour une application de test ; C ne répond pas au besoin.
+**Décidé : A.** Le gain de B ne compense pas sa complexité pour une application de test ; C ne répond pas au besoin. Sous Windows et Linux, l’application de chaque build est lancée par un petit lanceur fixe qui permet de garder plusieurs versions (voir [Choisir et comparer des versions](#choisir-et-comparer-des-versions)) ; chaque version reste un seul binaire qui contient tous les moteurs.
 
 ### Vue d’ensemble (option A)
 
@@ -86,7 +95,7 @@ Une interface en C, pour que les moteurs C (Claude) et C++ s’y branchent sans 
 typedef struct SbxMoteur {
     const char *id;          /* "claude-margolus", "cpp-vases"... stable, sert aux réglages et aux rapports */
     const char *nom;         /* affiché dans le sélecteur */
-    const char *version;     /* commit source du moteur */
+    const char *version;     /* commit exact compilé, identique pour tous les moteurs d’un build */
     unsigned capacites;      /* SBX_ETAT_LOCAL, SBX_GPU, SBX_EMPREINTE... */
     const char *const *scenes;   /* scènes propres au moteur, en plus des scènes communes */
 
@@ -107,8 +116,14 @@ Points à noter :
 
 - Le monde passe par un pointeur opaque. Les moteurs Claude, écrits avec un état global, recevront un petit adaptateur ; un seul monde actif à la fois suffit au départ.
 - Les matériaux du pinceau sont communs (air, eau, sable, roche). Un moteur qui ne gère pas un matériau l’ignore (LBM : sable seulement).
-- **Scènes communes** : une scène est décrite par une image de matériaux (air, eau, sable, roche) que chaque moteur charge. Les scènes « besoin », « nuage actif » et « barrage » deviennent ainsi identiques pour tous, ce qui rend les comparaisons directes. Les scènes propres à un moteur restent possibles.
+- **Scènes communes** : voir [Scènes communes](#scènes-communes) ci-dessous.
 - **Registre** : chaque dossier de moteur exporte un seul symbole `SbxMoteur`. La liste des moteurs compilés tient dans un fichier (`moteurs.cmake`). Retirer LBM ou C++ pixels revient à retirer une ligne ; leur code peut rester dans le dépôt sans être livré. Un moteur peut aussi être marqué « expérimental » dans le sélecteur.
+
+### Scènes communes
+
+Une scène commune est décrite par un **contrat de scène** que chaque moteur charge : dimensions, image des matériaux (air, eau, sable, roche), état initial de chaque matériau (température, humidité quand le moteur les gère), graine de l’aléa et options. Les scènes « besoin », « nuage actif », « barrage » et les scènes du banc deviennent ainsi identiques pour tous, ce qui rend les comparaisons directes. Les scènes propres à un moteur restent possibles.
+
+Chaque moteur déclare ce qu’il sait charger. **Avant le lancement, l’application signale les incompatibilités** au lieu de laisser le moteur déformer la scène en silence. Exemple vérifié dans le code : le chargeur LBM actuel ne connaît que l’air, l’eau et le sable, et transforme la roche intérieure en air ([`lbm_charge`](../prototypes/claude-lbm/lbm.h#L95)). Un tube en U perdrait ses parois ; l’application doit l’annoncer (« LBM : la roche intérieure devient de l’air ») ou refuser la scène pour ce moteur.
 
 ### Moteurs GPU
 
@@ -117,19 +132,28 @@ Claude Margolus calcule sur le GPU sous Windows (Direct3D 11) et dans le navigat
 - **Option 1 : moteurs CPU d’abord.** La version 1 intègre la version CPU de Claude Margolus (`c/sim.h`, déjà utilisée sur Android). Le chemin GPU vient ensuite, comme capacité `SBX_GPU` : la coquille fournit au moteur le périphérique Direct3D 11 de son rendu (SDL2 le donne avec `SDL_RenderGetD3D11Device`) et le moteur dessine directement dans la texture affichée.
 - **Option 2 : GPU dès la version 1.** Plus fidèle aux mesures Windows déjà faites, mais retarde la première livraison.
 
-**À décider. Recommandation : option 1**, avec le chemin GPU comme deuxième étape.
+**Décidé : option 1** pour la version 1, avec le chemin GPU comme étape suivante.
 
 ## Coquille commune
 
-**Options :** une coquille SDL2 unique pour toutes les plateformes, ou garder des coquilles natives (Win32/Direct3D, Java/Android).
-
-**Recommandation : SDL2**, en partant de `implementations/demo/app.hpp`. Elle tourne déjà sous Windows, Linux et Android, avec contrôles tactiles, pinceau, lecture/pause, pas à pas, vitesse, zoom et inspection d’un pixel. Les coquilles Win32 et Java de Claude disparaissent ; leurs fonctions utiles (bouton « Mesurer », empreinte, compteur de ms par pas) passent dans la coquille commune.
+**Décidé : une coquille SDL2 unique** pour toutes les plateformes, plutôt que des coquilles natives (Win32/Direct3D, Java/Android). Elle part de `implementations/demo/app.hpp`. Elle tourne déjà sous Windows, Linux et Android, avec contrôles tactiles, pinceau, lecture/pause, pas à pas, vitesse, zoom et inspection d’un pixel. Les coquilles Win32 et Java de Claude disparaissent ; leurs fonctions utiles (bouton « Mesurer », empreinte, compteur de ms par pas) passent dans la coquille commune.
 
 Fonctions utiles pour les tests, à ajouter :
 
 - afficher en permanence le moteur, la version de l’application et le temps de calcul par pas ;
-- un mode « Mesurer » qui lance chaque moteur sur les scènes communes et produit un petit rapport texte à copier (appareil, moteur, scène, ms par pas, empreinte), pour renvoyer les chiffres sans recopier à la main ;
+- le banc de mesure décrit ci-dessous ;
 - plus tard, si utile : deux moteurs côte à côte sur la même scène.
+
+### Banc de mesure
+
+**Décidé : un banc minimal dès la version 1.** Il lance chaque moteur sur deux scènes communes : la petite chute de sable et le nuage dense. Pour chaque moteur, le rapport texte à copier indique :
+
+- la scène, ses dimensions, la graine, les options et le nombre de fils ;
+- la version mesurée (numéro de build et commit exact) et l’appareil ;
+- la **médiane et le 95e percentile du temps par pas**, mesurés hors rendu, sur le même appareil, avec un protocole d’échauffement et d’échantillonnage commun à tous les moteurs (par exemple 200 pas d’échauffement puis 1 000 pas mesurés) ;
+- l’empreinte de la grille après N pas, quand le moteur la fournit.
+
+Ces mesures servent aussi à **repérer une régression lors du passage à l’interface commune** : chaque moteur adapté doit retrouver, sur le même appareil, les temps et l’empreinte de son prototype d’origine. C’est pourquoi le banc vient dès la première étape et non à la fin.
 
 ## Construction et canal de mise à jour
 
@@ -163,9 +187,19 @@ Chaque release contient :
 
 **Décidé : chaque push sur `conception` publie une version.** Le workflow se déclenche sur tout push vers `conception`, construit, teste et publie une release étiquetée `build-<numéro>`. Un seul canal : la dernière release est toujours la version proposée.
 
-- Plusieurs personnes et agents poussent sur `conception`. Le workflow utilise un groupe de concurrence : si deux pushs arrivent coup sur coup, seule la construction du plus récent va au bout, et ses notes couvrent tous les commits depuis la release précédente.
-- **Décidé :** un push qui ne touche que des documents produit quand même une version, avec les mêmes moteurs. Son historique et sa note le disent.
-- Si la construction ou les tests échouent, aucune release n’est publiée et l’application continue de proposer la précédente.
+- **Décidé :** chaque push sur `conception` entre dans la file de compilation, y compris un push qui ne touche que des documents ; il produit alors une version avec les mêmes moteurs, et son historique et sa note le disent.
+- **Chaque build qui passe les tests publie une release.** Si un build échoue, aucune release n’est publiée pour lui et la dernière release validée reste proposée. La release suivante reprend les notes de tous les commits depuis la dernière release publiée, y compris ceux du build en échec.
+- **Le tag pointe vers le commit réellement compilé** (`github.sha` du workflow), jamais vers la tête de `conception` au moment de la publication, qui peut avoir avancé entre-temps.
+- **La release n’est visible qu’une fois complète** : le workflow la crée en brouillon, y dépose les binaires de toutes les plateformes prévues, le manifeste et l’historique, puis la publie. Une application ne voit donc jamais une release à moitié remplie.
+- **Le canal n’avance que par numéro de build croissant.** Si l’on relance un ancien workflow, la release déjà publiée pour ce numéro est conservée telle quelle et le numéro courant du canal ne recule pas.
+
+**Point à vérifier : la file d’attente de GitHub Actions.** Un groupe de concurrence GitHub (`concurrency`) ne garde par défaut qu’une exécution en cours et **une seule en attente** : si un troisième push arrive pendant qu’une construction tourne, celle qui attendait est annulée. Sérialiser toute la construction avec un groupe de concurrence ne garantit donc pas une release par push. Proposition :
+
+- les constructions tournent en parallèle, sans groupe de concurrence ; chaque build porte le numéro d’exécution du workflow (`run_number`), unique et croissant ;
+- chaque build réussi publie sa propre release `build-<numéro>` ; si ce tag existe déjà (relance d’un ancien workflow, qui garde son `run_number`), il ne publie rien ;
+- le **canal ne dépend pas du drapeau « latest » de GitHub**, qu’une publication tardive pourrait faire reculer : l’application et le lanceur prennent comme dernière version la release publiée qui porte le plus grand numéro de build.
+
+Ainsi aucune publication n’a besoin d’attendre une autre, et le canal avance toujours dans le bon sens. À tester : deux pushs rapprochés dont un documentaire, un build en échec, la relance d’un build ancien (voir [Vérifications](#vérifications)).
 
 Une fois les releases en place, les binaires n’ont plus besoin d’être commités dans `dist/` et `bin/` ; ces dossiers pourront être retirés.
 
@@ -173,17 +207,17 @@ Une fois les releases en place, les binaires n’ont plus besoin d’être commi
 
 - Numéro de build entier et croissant : le numéro d’exécution du workflow. Il sert à comparer les versions et devient le `versionCode` Android, qui doit de toute façon être un entier croissant.
 - Nom affiché : `0.<build> (<commit court>)`, par exemple `0.42 (1d35558)`.
-- Chaque moteur affiche le commit de son dossier source, pour savoir quelle version d’un moteur a produit une mesure.
+- **Un moteur est identifié par le commit exact compilé**, le même pour tous les moteurs d’un build, et non par le dernier commit de son seul dossier. Ce dernier peut rester identique alors qu’une dépendance partagée change le comportement : `margolus-etat` inclut `prototypes/claude/c/sim.h` (`world.cpp`, ligne 3 sur `prototype/vases-et-margolus`), tout comme [`claude-pression`](../prototypes/claude-pression/c/pression.h#L43). Un rapport de mesure cite donc le numéro de build et le commit compilé.
 
 ### Version, historique et notes de mise à jour
 
 L’application affiche, dans un écran « À propos / Mises à jour » toujours accessible :
 
 1. **Sa version et le hash de son commit**, par exemple `0.42 (1d35558)`. Le hash est un lien vers le commit sur GitHub. Ces deux informations sont aussi visibles en permanence dans un coin de l’écran, pour qu’une capture ou une mesure dise toujours de quelle version elle vient.
-2. **L’historique des commits** : la liste des commits de `conception` jusqu’à la version installée, du plus récent au plus ancien. Chaque ligne donne le numéro de build qui l’a publié, le hash court, la date, l’auteur, le titre, et la note en langage simple dépliable.
+2. **L’historique des commits** : la liste des commits de `conception` jusqu’à la version installée, du plus récent au plus ancien. Chaque ligne donne le numéro du premier build publié qui l’inclut, le hash court, la date, l’auteur, le titre, et la note en langage simple dépliable.
 3. **Le lien vers la note de mise à jour** de la version : la page de la release GitHub, qui reprend les notes de tous les commits qu’elle contient.
 
-Quand une nouvelle version existe, le bandeau de mise à jour montre **ce qui changera** : les notes des commits entre la version installée et la nouvelle, avant que Rodrigue ne clique sur « Mettre à jour ».
+Quand une nouvelle version existe, le bandeau de mise à jour montre **ce qui changera** : les notes des commits entre le commit installé et celui de la version proposée, y compris ceux des builds qui ont échoué entre les deux, avant que Rodrigue ne clique sur « Mettre à jour ».
 
 **Contenu d’une note.** Pour chaque commit, deux rubriques courtes, écrites pour un testeur et non pour un développeur :
 
@@ -214,7 +248,7 @@ La note voyage avec le commit, ne crée pas de conflit entre contributeurs, et c
 
 Si un commit n’a pas de note, l’historique affiche son titre et la mention « pas de note ». Le workflow peut avertir sans bloquer.
 
-**Comment l’application obtient l’historique.** Le workflow le calcule avec `git log` au moment de la construction et l’écrit dans `historique.json` (hash, date, auteur, titre, note, numéro de build qui l’a publié). Ce fichier est intégré au binaire, ce qui permet d’afficher l’historique hors ligne, et publié dans la release pour que l’application installée puisse lire les notes d’une version plus récente avant de la télécharger. La page de la release reprend les mêmes notes en Markdown. L’historique affiché peut se limiter aux 200 derniers commits.
+**Comment l’application obtient l’historique.** Le workflow le calcule au moment de la construction : `git log` fournit les commits et leurs notes, et les tags `build-<numéro>` des releases effectivement publiées permettent d’associer chaque commit au premier build publié qui l’inclut. Il l’écrit dans `historique.json` (hash, date, auteur, titre, note, premier build publié qui l’inclut). Ce fichier est intégré au binaire, ce qui permet d’afficher l’historique hors ligne, et publié dans la release pour que l’application installée puisse lire les notes d’une version plus récente avant de la télécharger. La page de la release reprend les mêmes notes en Markdown. L’historique affiché peut se limiter aux 200 derniers commits.
 
 ## Choisir et comparer des versions
 
@@ -248,8 +282,8 @@ Sandboxer\
 - Le **lanceur** est petit et stable : interface de choix, téléchargement, vérification, lancement. Il ne contient aucun moteur.
 - Chaque **version** est l’application complète d’un build, dans son propre dossier, jamais modifiée après téléchargement. Ses réglages et rapports vont dans son dossier, pour que deux versions ne se gênent pas.
 - **Comparer** revient à lancer deux processus, un par version, dans deux fenêtres placées côte à côte. Le lanceur leur passe la même scène, la même graine et les mêmes options en ligne de commande (`--scene besoin --graine 1 --moteur claude-pression`). Chaque fenêtre affiche son numéro de build et son hash en titre.
-- **Mise à jour** : télécharger la nouvelle version dans un nouveau dossier, puis réécrire `actuelle.txt`. Aucun fichier en cours d’utilisation n’est remplacé, donc une interruption laisse au pire l’ancienne version par défaut. La procédure par renommage décrite plus bas ne sert plus que pour le lanceur lui-même, mis à jour rarement.
-- Le lanceur fait partie de chaque release (`sandboxer-lanceur-windows-x86_64.exe`) avec un numéro de version à part ; il ne propose de se mettre à jour que si ce numéro change.
+- **Mise à jour** : télécharger la nouvelle version dans un nouveau dossier, puis changer `actuelle.txt`. Aucun fichier en cours d’utilisation n’est remplacé. Le détail, y compris la reprise après interruption, est dans [Windows](#windows).
+- Le lanceur fait partie de chaque release (`sandboxer-lanceur-windows-x86_64.exe`) avec un numéro de version à part ; il ne se met à jour que si ce numéro change.
 
 Même organisation sous Linux, avec un lanceur et des binaires par version.
 
@@ -261,32 +295,42 @@ Android n’installe qu’une version d’une application à la fois pour un ide
 - **Option 2 : choisir la version de l’unique application.** Passer à une version plus récente est une mise à jour normale ; revenir en arrière demande de désinstaller puis de réinstaller. Simple, mais une seule version présente à la fois : on compare en lisant deux rapports successifs.
 - **Option 3 : un lanceur Android et des versions chargées comme bibliothèques natives.** L’APK ne contient que le lanceur et la partie Java de SDL2 ; chaque version est un fichier `.so` (coquille et moteurs) téléchargé dans le dossier privé de l’application et chargé au lancement, une version par processus. C’est le seul moyen d’avoir de nombreuses versions sans réinstaller, mais la partie Java doit rester compatible avec toutes les versions, et ce mode de chargement est fragile hors de ce qu’Android prévoit (et interdit par le Play Store).
 
-**À décider. Recommandation : option 1**, qui couvre la comparaison de deux versions sans complexité nouvelle ; l’option 3 seulement si l’on doit souvent comparer plus de deux versions sur téléphone. Les deux emplacements sont signés par la même clé.
+**À décider. Recommandation : option 1**, qui couvre la comparaison de deux versions sans complexité nouvelle ; l’option 3 seulement si l’on doit souvent comparer plus de deux versions sur téléphone. Les deux emplacements sont signés par la même clé privée.
 
 ### Comparer de façon juste
 
-Pour que deux versions soient comparables, la scène, la graine, les options et le nombre de fils sont transmis à l’identique, et chaque rapport de mesure porte le numéro de build et le hash. Le rapport de comparaison met les deux colonnes côte à côte et signale si l’empreinte de la scène après N pas diffère, ce qui distingue un changement de comportement d’un simple changement de vitesse.
+Pour que deux versions soient comparables, la scène (selon le contrat de scène), la graine, les options et le nombre de fils sont transmis à l’identique, le protocole du [banc de mesure](#banc-de-mesure) est le même, et chaque rapport porte le numéro de build et le commit compilé. Le rapport de comparaison met les deux colonnes côte à côte et signale si l’empreinte de la scène après N pas diffère, ce qui distingue un changement de comportement d’un simple changement de vitesse.
 
 ## Mise à jour automatique
 
-Règle commune : au démarrage, l’application interroge en arrière-plan `https://api.github.com/repos/sinikebe/sandboxer/releases/latest` (ou le canal choisi). Si le numéro de build est plus grand, un bandeau propose « Version 0.43 disponible : mettre à jour ». Rien ne s’installe sans clic. Hors ligne, l’application démarre normalement. Le fichier téléchargé est vérifié contre le SHA-256 du manifeste avant toute installation.
+Règle commune : au démarrage, le lanceur (ou l’application sur Android) interroge en arrière-plan la liste des releases (`https://api.github.com/repos/sinikebe/sandboxer/releases`) et retient la release publiée de plus grand numéro de build, sans se fier au drapeau « latest » de GitHub. Si ce numéro est plus grand que celui de la version par défaut, un bandeau propose « Version 0.43 disponible : mettre à jour ». Rien ne s’installe sans clic. Hors ligne, l’application démarre normalement. Le fichier téléchargé est vérifié contre le SHA-256 du manifeste avant toute installation.
 
 **À décider :** vérifier automatiquement au démarrage (recommandé) ou seulement sur un bouton « Rechercher une mise à jour ».
 
 ### Windows
 
-Si le lanceur fixe de la section [Choisir et comparer des versions](#choisir-et-comparer-des-versions) est retenu, la mise à jour de l’application consiste à télécharger une nouvelle version dans son dossier, et la procédure ci-dessous ne concerne plus que le lanceur. Sans lanceur, l’application se met à jour elle-même, sans programme séparé :
+Avec le lanceur fixe, deux mises à jour différentes existent : celle de l’application (à chaque build) et celle du lanceur (rare).
 
-1. Télécharger l’exécutable avec WinHTTP (inclus dans Windows) dans `sandboxer.exe.new`, à côté de l’exécutable courant.
-2. Vérifier le SHA-256 (API BCrypt de Windows).
-3. Renommer l’exécutable en cours en `sandboxer.exe.old` : Windows autorise à renommer un exécutable en cours d’exécution, mais pas à l’écraser.
-4. Renommer `sandboxer.exe.new` en `sandboxer.exe`, relancer avec `--apres-mise-a-jour`, puis quitter.
-5. La nouvelle instance supprime `sandboxer.exe.old`. En cas d’échec au démarrage, l’ancienne version reste récupérable.
+**Mise à jour de l’application.** Aucun fichier en cours d’exécution n’est remplacé :
+
+1. Télécharger l’application avec WinHTTP (inclus dans Windows) dans `versions/build-43.part/`, vérifier le SHA-256 (API BCrypt de Windows), puis renommer le dossier en `versions/build-43/`. Un dossier `.part` restant après une interruption est simplement supprimé au démarrage suivant.
+2. Écrire le nouveau numéro dans `actuelle.txt.tmp`, puis remplacer `actuelle.txt` en une seule opération (`MoveFileEx` avec remplacement). Une interruption laisse soit l’ancien fichier, soit le nouveau, jamais un fichier vide.
+3. La version précédente reste dans son dossier et reste la **version de repli**.
+4. Au lancement d’une version qui n’a pas encore fait ses preuves, le lanceur attend que l’application écrive un fichier témoin `demarrage-ok` dans son dossier, une fois sa fenêtre ouverte et son premier pas de simulation effectué. Ce témoin, écrit par l’application elle-même, est plus fiable qu’un signal d’inactivité de la fenêtre (`WaitForInputIdle`), qui peut arriver avant que l’initialisation ait réussi.
+5. Si le processus se termine en erreur ou si le témoin n’arrive pas dans le délai prévu (par exemple 30 secondes), le lanceur remet la version de repli dans `actuelle.txt` et l’annonce. La version de repli n’est jamais supprimée automatiquement tant que la nouvelle n’a pas écrit son témoin.
+
+**Mise à jour du lanceur.** Le problème signalé en relecture : avec deux renommages successifs d’un exécutable en cours d’exécution, une interruption entre les deux fait disparaître `sandboxer.exe`, et aucun code de reprise ne peut alors s’exécuter puisque c’est ce fichier qu’on lance. On l’évite en ne remplaçant jamais le lanceur pendant qu’il tourne :
+
+1. Le lanceur télécharge et vérifie le nouveau lanceur sous `sandboxer.exe.new`, puis démarre l’application et se termine (il ne reste pas ouvert pendant l’utilisation).
+2. L’application, une fois son témoin écrit, voit `sandboxer.exe.new` et remplace `sandboxer.exe` en une seule opération (`MoveFileEx` avec remplacement, ou `ReplaceFile` en gardant une copie `sandboxer.exe.old`). Comme le lanceur ne tourne plus, Windows autorise ce remplacement direct, sans étape où le fichier manque.
+3. Au démarrage suivant, le nouveau lanceur supprime `sandboxer.exe.old`. Si le remplacement a échoué, `sandboxer.exe` est toujours l’ancien lanceur, qui réessaiera.
+
+Sans lanceur fixe (si l’on revenait à un exécutable unique), la procédure par renommage ne serait pas sûre pour les raisons ci-dessus et demanderait la même séparation.
 
 Contraintes :
 
 - Le dossier de l’exécutable doit être inscriptible : pas `Program Files`, mais un dossier personnel (Bureau, `Documents`, `%LOCALAPPDATA%\Sandboxer`).
-- Le premier téléchargement depuis le navigateur déclenche l’avertissement SmartScreen, car l’exécutable n’est pas signé. Les mises à jour suivantes, téléchargées par l’application elle-même, ne portent pas la marque « provenant d’Internet » et ne le déclenchent pas. Un antivirus peut toutefois se méfier d’un exécutable qui se remplace. Signer le code supprimerait ces avertissements mais coûte un certificat ; non nécessaire pour des tests personnels.
+- Le premier téléchargement du lanceur depuis le navigateur déclenche l’avertissement SmartScreen, car l’exécutable n’est pas signé. Les mises à jour suivantes, téléchargées par l’application elle-même, ne portent pas la marque « provenant d’Internet » et ne le déclenchent pas. Un antivirus peut toutefois se méfier d’un exécutable qui se remplace. Signer le code supprimerait ces avertissements mais coûte un certificat ; non nécessaire pour des tests personnels.
 
 ### Android
 
@@ -298,35 +342,49 @@ Android interdit à une application de se remplacer en silence hors Play Store. 
 
 Contraintes :
 
-- **Clé de signature stable.** Android refuse une mise à jour signée par une autre clé. Toutes les versions doivent être signées par la même clé, donc l’intégration continue en a besoin. **À décider :** une clé de test publique commitée dans le dépôt (simple, déjà le cas pour `claude-android` ; n’importe qui peut alors produire un APK accepté comme mise à jour, mais il faudrait encore que Rodrigue l’installe) ou une clé privée stockée en secret GitHub (recommandé dès qu’on distribue à d’autres personnes).
+- **Décidé : une clé privée, la même du premier APK de l’application unifiée à tous les suivants.** Android refuse une mise à jour signée par une autre clé, et changer de clé plus tard bloquerait la mise à jour des installations existantes. Une clé de test distribuée publiquement, comme celle de `claude-android`, permettrait à n’importe qui de signer des APK portant la même identité ; elle est écartée.
+- La chaîne de publication accède à la clé par les **secrets de l’intégration continue** (fichier de clés encodé en base64 et mots de passe).
+- **Sauvegarder la clé hors de GitHub** (gestionnaire de mots de passe ou support chiffré). Un secret GitHub ne peut pas être relu après enregistrement : sans copie, perdre l’accès au dépôt ou écraser le secret rendrait impossible toute mise à jour des installations existantes.
 - Nouvel identifiant d’application (par exemple `fr.sandboxer.application`) : elle s’installe à côté des APK actuels, qu’on désinstalle ensuite à la main.
 
 ### Linux et web
 
-- Linux : même principe que Windows avec une AppImage ; le remplacement est plus simple, car on peut renommer le nouveau fichier par-dessus celui en cours d’exécution sans étape « .old ».
+- Linux : même organisation que Windows (lanceur fixe et dossiers de versions). Le remplacement du lanceur est plus simple, car on peut renommer un fichier par-dessus un exécutable en cours d’exécution en une seule opération.
 - Web : une page publiée sur GitHub Pages est à jour par nature. Elle demanderait de compiler les moteurs C++ en WebAssembly (Emscripten) ; Claude Margolus a déjà une version WebGPU et une référence WebAssembly. À garder pour plus tard.
 
 **À décider :** plateformes de la version 1. **Recommandation : Windows et Android**, Linux ensuite (le coût est faible, la coquille SDL2 le gère déjà), web plus tard.
 
+## Vérifications
+
+Scénarios à tester avant de considérer chaque partie comme terminée :
+
+- **Publication** : deux pushs rapprochés, dont un qui ne touche que des documents ; trois pushs pendant une construction ; un build en échec suivi d’un build réussi (ses notes doivent inclure les commits du build en échec) ; la relance d’un ancien workflow (la release existante et le canal ne bougent pas).
+- **Mise à jour Windows** : parcours complet ; interruption pendant le téléchargement ; interruption pendant le changement d’`actuelle.txt` ; nouvelle version qui plante au démarrage (retour à la version de repli) ; mise à jour du lanceur.
+- **Android** : installer deux releases successives sur le même appareil et vérifier que la seconde se met en place sans désinstallation.
+- **Moteurs** : sur le même appareil, chaque moteur adapté à l’interface commune retrouve les temps du banc et l’empreinte de son prototype d’origine.
+- **Scènes** : une scène incompatible avec un moteur (tube en U avec LBM) est signalée avant le lancement.
+
 ## Étapes proposées
 
-1. Fusion de `implementations/` dans `conception`, interface `SbxMoteur`, adaptateurs des six moteurs, coquille SDL2 commune, scènes communes. Application Windows et Linux construite à la main.
-2. Workflow GitHub Actions déclenché à chaque push sur `conception`, releases avec manifeste et historique ; convention des notes dans les messages de commit, ajoutée à `AGENTS.md`.
+1. Fusion de `implementations/` dans `conception`, interface `SbxMoteur`, contrat de scène et scènes communes, adaptateurs des six moteurs, coquille SDL2 commune, **banc de mesure minimal** pour vérifier qu’aucun moteur ne régresse pendant le passage à l’interface. Application Windows et Linux construite à la main.
+2. Workflow GitHub Actions déclenché à chaque push sur `conception` : constructions en parallèle, releases complètes en brouillon puis publiées, tag sur le commit compilé, manifeste et historique ; convention des notes dans les messages de commit, ajoutée à `AGENTS.md`.
 3. Écran « À propos / Mises à jour » : version, hash, historique, lien vers la note.
-4. Lanceur Windows fixe : écran « Versions », versions côte à côte, mise à jour par nouveau dossier, comparaison de deux versions.
-5. Application Android unique, signée par la clé retenue, avec mise à jour et choix de version (emplacement de comparaison selon l’option retenue).
-6. Mode « Mesurer » et rapport à copier.
-7. Chemin GPU de Claude Margolus (Direct3D 11), puis éventuellement Linux AppImage et web.
+4. Lanceur Windows fixe : écran « Versions », versions côte à côte, mise à jour par nouveau dossier avec témoin de démarrage et repli, mise à jour du lanceur par l’application, comparaison de deux versions.
+5. Application Android unique, signée par la clé privée, avec mise à jour et choix de version (emplacement de comparaison selon l’option retenue).
+6. Chemin GPU de Claude Margolus (Direct3D 11), puis éventuellement Linux AppImage et web.
+
+## Questions réglées
+
+1. Architecture : **A**, une application avec tous les moteurs.
+2. Coquille : **SDL2 commune**.
+3. Claude Margolus : **CPU d’abord**, GPU ensuite.
+4. Clé de signature Android : **clé privée dans les secrets de l’intégration continue**, sauvegardée hors de GitHub.
 
 ## Questions ouvertes
 
-1. Architecture : A, une application avec tous les moteurs (recommandé), B ou C ?
-2. Coquille : SDL2 commune (recommandé) ou coquilles natives par plateforme ?
-3. Claude Margolus GPU dans la version 1, ou CPU d’abord (recommandé) ?
-4. Plateformes de la version 1 : Windows et Android (recommandé), plus Linux, plus web ?
-5. Moteurs livrés : les six au départ, en marquant C++ pixels et LBM comme expérimentaux, ou en retirer dès maintenant ? L’interface permet les deux.
-6. Clé de signature Android : clé de test publique ou clé secrète en CI ?
-7. Vérification des mises à jour : automatique au démarrage (recommandé) ou à la demande ?
-8. Scènes : imposer des scènes communes à tous les moteurs (recommandé pour comparer), en gardant les scènes propres à chacun ?
-9. Version Android : emplacement de comparaison (recommandé), une seule installation, ou versions chargées comme bibliothèques ?
-10. Versions conservées sur l’appareil : suppression manuelle (recommandé) ou nettoyage automatique au-delà de N ?
+1. Plateformes de la version 1 : Windows et Android (recommandé), plus Linux, plus web ?
+2. Moteurs livrés : les six au départ, en marquant C++ pixels et LBM comme expérimentaux, ou en retirer dès maintenant ? L’interface permet les deux.
+3. Vérification des mises à jour : automatique au démarrage (recommandé) ou à la demande ?
+4. Scènes propres à un moteur : les garder en plus des scènes communes (recommandé), ou n’utiliser que les scènes communes ?
+5. Version Android : emplacement de comparaison (recommandé), une seule installation, ou versions chargées comme bibliothèques ?
+6. Versions conservées sur l’appareil : suppression manuelle (recommandé) ou nettoyage automatique au-delà de N ?
