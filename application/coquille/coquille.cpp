@@ -5,10 +5,14 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 
+#include "interface.hpp"
 #include "banc.hpp"
 #include "version.h"
 #include "scenes.hpp"
 #include "../../implementations/cpp-sdl2/playback.hpp"
+#ifndef __EMSCRIPTEN__
+#include "../lanceur/systeme.hpp"
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -21,6 +25,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -30,103 +36,41 @@ extern "C" const char sbx_historique[];
 
 namespace {
 
+using namespace sbx::ui;
+
 constexpr double tick = 1.0 / sandboxer::Playback::baseStepsPerSecond;
+
+// Liens avec le lanceur, passés en ligne de commande quand il lance l'application.
+struct LienLanceur {
+    std::string donnees;   // dossier des réglages et rapports de cette version
+    std::string temoin;    // fichier à écrire une fois le démarrage réussi
+    std::string lanceur;   // chemin du lanceur, pour le rouvrir ou le remplacer
+} lien;
+
+#ifndef __EMSCRIPTEN__
+// Écrit le témoin de démarrage, puis met en place un nouveau lanceur
+// (« <lanceur>.new ») déposé par l'ancien, une fois celui-ci fermé.
+void confirmerDemarrage() {
+    if (!lien.temoin.empty()) {
+        std::ofstream(std::filesystem::u8path(lien.temoin)) << "ok\n";
+    }
+    if (lien.lanceur.empty()) return;
+    const auto cible = std::filesystem::u8path(lien.lanceur);
+    auto nouveau = cible;
+    nouveau += ".new";
+    std::error_code e;
+    if (!std::filesystem::exists(nouveau, e)) return;
+    std::thread([cible, nouveau] {
+        for (int essai = 0; essai < 40; ++essai) {   // le lanceur se ferme juste après le témoin
+            if (sbx::sys::remplacer(nouveau, cible)) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+    }).detach();
+}
+#endif
 
 std::runtime_error erreurSdl(const char* operation) {
     return std::runtime_error(std::string(operation) + " : " + SDL_GetError());
-}
-
-std::uint32_t rgb(int r, int g, int b) {
-    return 0xff000000u | (std::uint32_t(r) << 16) | (std::uint32_t(g) << 8) | std::uint32_t(b);
-}
-
-void encre(SDL_Renderer* r, std::uint32_t c) {
-    SDL_SetRenderDrawColor(r, (c >> 16) & 255, (c >> 8) & 255, c & 255, 255);
-}
-
-// ---- Police bitmap 5 × 7 (reprise de demo/app.hpp, avec quelques signes en plus) ----
-constexpr std::uint8_t lettres[][5] = {
-    {126,9,9,9,126},{127,73,73,73,54},{62,65,65,65,34},{127,65,65,34,28},
-    {127,73,73,73,65},{127,9,9,9,1},{62,65,73,73,122},{127,8,8,8,127},
-    {0,65,127,65,0},{32,64,65,63,1},{127,8,20,34,65},{127,64,64,64,64},
-    {127,2,12,2,127},{127,4,8,16,127},{62,65,65,65,62},{127,9,9,9,6},
-    {62,65,81,33,94},{127,9,25,41,70},{38,73,73,73,50},{1,1,127,1,1},
-    {63,64,64,64,63},{31,32,64,32,31},{63,64,56,64,63},{99,20,8,20,99},
-    {3,4,120,4,3},{97,81,73,69,67}
-};
-constexpr std::uint8_t chiffres[][5] = {
-    {62,81,73,69,62},{0,66,127,64,0},{98,81,73,73,70},{34,65,73,73,54},
-    {24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},
-    {54,73,73,73,54},{6,73,73,41,30}
-};
-
-const std::uint8_t* glyphe(char c) {
-    static constexpr std::uint8_t plus[] = {8, 8, 62, 8, 8}, moins[] = {8, 8, 8, 8, 8},
-        point[] = {0, 0, 96, 0, 0}, pourcent[] = {99, 19, 8, 100, 99}, deuxPoints[] = {0, 0, 54, 0, 0},
-        barre[] = {64, 48, 8, 6, 1}, ouvre[] = {0, 28, 34, 65, 0}, ferme[] = {0, 65, 34, 28, 0},
-        virgule[] = {0, 128, 96, 0, 0}, apostrophe[] = {0, 0, 7, 0, 0}, milieu[] = {0, 0, 8, 0, 0},
-        exclamation[] = {0, 0, 95, 0, 0}, question[] = {2, 1, 81, 9, 6}, guillemet[] = {0, 7, 0, 7, 0},
-        egal[] = {20, 20, 20, 20, 20}, souligne[] = {64, 64, 64, 64, 64}, pointVirgule[] = {0, 128, 102, 0, 0},
-        diese[] = {20, 127, 20, 127, 20}, inferieur[] = {8, 20, 34, 65, 0}, superieur[] = {0, 65, 34, 20, 8},
-        crochetO[] = {0, 127, 65, 65, 0}, crochetF[] = {0, 65, 65, 127, 0}, et[] = {54, 73, 85, 34, 80};
-    if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
-    if (c >= 'A' && c <= 'Z') return lettres[c - 'A'];
-    if (c >= '0' && c <= '9') return chiffres[c - '0'];
-    switch (c) {
-    case '+': return plus; case '-': return moins; case '.': return point; case '%': return pourcent;
-    case ':': return deuxPoints; case '/': return barre; case '(': return ouvre; case ')': return ferme;
-    case ',': return virgule; case '\'': return apostrophe; case '*': return milieu;
-    case '!': return exclamation; case '?': return question; case '"': return guillemet; case '=': return egal;
-    case '_': return souligne; case ';': return pointVirgule; case '#': return diese; case '<': return inferieur;
-    case '>': return superieur; case '[': return crochetO; case ']': return crochetF; case '&': return et;
-    default: return nullptr;
-    }
-}
-
-int largeurTexte(const std::string& t, int echelle) { return int(t.size()) * 6 * echelle; }
-
-// La police n'a pas d'accents : les lettres accentuées perdent leur accent.
-std::string ascii(const std::string& t) {
-    std::string r;
-    for (std::size_t i = 0; i < t.size();) {
-        unsigned char c = static_cast<unsigned char>(t[i]);
-        unsigned cp = c;
-        int n = 1;
-        if (c >= 0xF0) { cp = c & 7; n = 4; } else if (c >= 0xE0) { cp = c & 15; n = 3; } else if (c >= 0xC0) { cp = c & 31; n = 2; }
-        for (int k = 1; k < n && i + k < t.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(t[i + k]) & 63);
-        i += std::size_t(n);
-        if (cp < 0x80) { r += char(cp); continue; }
-        static const char* latin = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
-        if (cp >= 0xC0 && cp <= 0xFF) { r += latin[cp - 0xC0]; if (cp == 0xC6 || cp == 0xE6) r += 'E'; continue; }
-        if (cp == 0x152 || cp == 0x153) { r += "OE"; continue; }
-        if (cp == 0xAB || cp == 0xBB || cp == 0x201C || cp == 0x201D) { r += '"'; continue; }
-        if (cp == 0x2019 || cp == 0x2018) { r += '\''; continue; }
-        if (cp == 0xB7) { r += '*'; continue; }
-        if (cp == 0x2013 || cp == 0x2014) { r += '-'; continue; }
-        if (cp == 0xA0 || cp == 0x202F) { r += ' '; continue; }
-        if (cp == 0x2026) { r += "..."; continue; }
-    }
-    return r;
-}
-
-// Coupe un texte en lignes d'au plus `colonnes` caractères.
-std::vector<std::string> couper(const std::string& t, int colonnes) {
-    std::vector<std::string> lignes;
-    std::string ligne, mot;
-    auto pousserMot = [&]() {
-        if (mot.empty()) return;
-        if (!ligne.empty() && int(ligne.size() + 1 + mot.size()) > colonnes) { lignes.push_back(ligne); ligne.clear(); }
-        ligne += (ligne.empty() ? "" : " ") + mot;
-        mot.clear();
-    };
-    for (char c : t) {
-        if (c == '\n') { pousserMot(); lignes.push_back(ligne); ligne.clear(); }
-        else if (c == ' ') pousserMot();
-        else mot += c;
-    }
-    pousserMot();
-    if (!ligne.empty()) lignes.push_back(ligne);
-    return lignes;
 }
 
 struct CommitHistorique { std::string build, hash, date, auteur, titre, note; };
@@ -156,29 +100,6 @@ Historique lireHistorique() {
     return h;
 }
 
-void ouvrirLien(const std::string& url) {
-#if SDL_VERSION_ATLEAST(2, 0, 14)
-    SDL_OpenURL(url.c_str());
-#else
-    std::printf("%s\n", url.c_str());
-#endif
-}
-
-void texte(SDL_Renderer* r, int x, int y, const std::string& t, std::uint32_t couleur, int echelle = 1) {
-    std::vector<SDL_Rect> points;
-    for (char c : t) {
-        if (const auto* bits = glyphe(c)) {
-            for (int col = 0; col < 5; ++col)
-                for (int lig = 0; lig < 8; ++lig)
-                    if (bits[col] & (1 << lig)) points.push_back({x + col * echelle, y + lig * echelle, echelle, echelle});
-        }
-        x += 6 * echelle;
-    }
-    encre(r, couleur);
-    if (!points.empty()) SDL_RenderFillRects(r, points.data(), int(points.size()));
-}
-
-bool dans(SDL_Rect r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
 
 // ---- Rendu de la grille de matériaux ----
 struct Palette {
@@ -241,19 +162,6 @@ struct Camera {
 };
 
 // ---- Boutons ----
-struct Bouton {
-    SDL_Rect r{};
-    std::string libelle;
-    bool choisi = false, actif = true;
-};
-
-void dessinerBouton(SDL_Renderer* r, const Bouton& b, int echelle, std::uint32_t accent = 0x8ea89d) {
-    encre(r, b.choisi ? 0x344644 : 0x24312f);
-    SDL_RenderFillRect(r, &b.r);
-    if (b.choisi) { encre(r, accent); SDL_RenderDrawRect(r, &b.r); }
-    texte(r, b.r.x + 10, b.r.y + (b.r.h - 7 * echelle) / 2, b.libelle, b.actif ? 0xe6eded : 0x5d6e6a, echelle);
-}
-
 struct Tailles { int w, h; const char* libelle; };
 constexpr Tailles tailles[] = {
     {320, 180, "320X180"}, {640, 360, "640X360"}, {960, 540, "960X540"}, {1920, 1080, "1920X1080"}};
@@ -344,6 +252,17 @@ private:
         std::fflush(stdout);
         const bool copie = SDL_SetClipboardText(r.c_str()) == 0;
         message_ = copie ? "MESURE TERMINEE : RAPPORT COPIE DANS LE PRESSE-PAPIERS" : "MESURE TERMINEE : RAPPORT DANS LA CONSOLE";
+#ifndef __EMSCRIPTEN__
+        if (!lien.donnees.empty()) {
+            std::error_code e;
+            const auto dossier = std::filesystem::u8path(lien.donnees) / "rapports";
+            std::filesystem::create_directories(dossier, e);
+            char nom[64];
+            const std::time_t t = std::time(nullptr);
+            std::strftime(nom, sizeof nom, "banc-%Y%m%d-%H%M%S.txt", std::localtime(&t));
+            if (std::ofstream(dossier / nom) << r) message_ += " ET ENREGISTRE";
+        }
+#endif
         messageFin_ = SDL_GetTicks() + 8000;
         banc_.reset();
     }
@@ -388,7 +307,8 @@ private:
     // Disposition courante
     int echelle_ = 1, largeurFenetre_ = 0, hauteurFenetre_ = 0;
     SDL_Rect vue_{};
-    Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, taille_b_, mode_;
+    Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, taille_b_, mode_, versions_;
+    bool temoinEcrit_ = false, quitter_ = false;
     std::vector<Bouton> moteurs_, scenes_;
     int ligneStatut_ = 0;
 };
@@ -417,6 +337,8 @@ void Coquille::disposer(int w, int h) {
     bouton(taille_b_, std::string("TAILLE ") + tailles[taille_].libelle); placer(taille_b_);
     bouton(mesurer_, "MESURER"); placer(mesurer_);
     bouton(aProposB_, "A PROPOS"); placer(aProposB_);
+    versions_.r.w = 0;
+    if (!lien.lanceur.empty()) { bouton(versions_, "VERSIONS"); placer(versions_); }
     aProposB_.choisi = aPropos_;
     sable_.choisi = pinceau_ == SBX_SABLE; eau_.choisi = pinceau_ == SBX_EAU;
     sable_.actif = moteur().materiaux_pinceau & SBX_BIT(SBX_SABLE);
@@ -460,6 +382,15 @@ void Coquille::disposer(int w, int h) {
 void Coquille::cliquer(int x, int y) {
     if (banc_) return;
     if (dans(aProposB_.r, x, y)) { aPropos_ = !aPropos_; defilement_ = 0; return; }
+#ifndef __EMSCRIPTEN__
+    if (versions_.r.w > 0 && dans(versions_.r, x, y)) {
+        // Rouvre le lanceur sur son sélecteur et ferme cette version.
+        auto p = sbx::sys::lancer(std::filesystem::u8path(lien.lanceur), {"--choisir"});
+        if (p.valide()) { p.liberer(); quitter_ = true; }
+        else { message_ = "IMPOSSIBLE D'OUVRIR LE LANCEUR"; messageFin_ = SDL_GetTicks() + 5000; }
+        return;
+    }
+#endif
     if (aPropos_) { cliquerAPropos(x, y); return; }
     auto touche = [&](const Bouton& b) { return b.r.w > 0 && dans(b.r, x, y); };
     if (touche(pause_)) { enPause_ = !enPause_; lecture_.clearFraction(); }
@@ -498,6 +429,7 @@ void Coquille::dessiner(int sx, int sy) {
     for (auto& b : moteurs_) dessinerBouton(r, b, e, 0xe5bc80);
     for (auto& b : scenes_) dessinerBouton(r, b, e);
     if (mode_.r.w) dessinerBouton(r, mode_, e);
+    if (versions_.r.w) dessinerBouton(r, versions_, e, 0x8ea89d);
 
     // Ligne d'état : vitesse, pas, temps par pas, statistique du moteur, avertissement
     char ligne[256];
@@ -694,6 +626,11 @@ bool Coquille::image() {
     }
 
     dessiner(souris.x, souris.y);
+#ifndef __EMSCRIPTEN__
+    // Témoin de démarrage : une image affichée et au moins un pas simulé.
+    if (!temoinEcrit_ && (pas_ > 0 || !monde_ || enPause_)) { temoinEcrit_ = true; confirmerDemarrage(); }
+#endif
+    if (quitter_) return false;
     if (fumee_ && ++images_ >= 4) {
         std::printf("OK : %s, %d x %d, %ld pas simules et affiches\n", moteur().id, largeur(), hauteur(), pas_);
         return false;
@@ -735,6 +672,9 @@ int main(int argc, char** argv) {
             for (int k = 0; k < int(std::size(tailles)); ++k) if (!std::strcmp(tailles[k].libelle, v)) taille = k;
             ++i;
         } else if (a == "--fils" && v) { sbx_fixer_fils(std::atoi(v)); ++i; }
+        else if (a == "--donnees" && v) { lien.donnees = v; ++i; }
+        else if (a == "--temoin" && v) { lien.temoin = v; ++i; }
+        else if (a == "--lanceur" && v) { lien.lanceur = v; ++i; }
         else if (a == "--version") {
             const auto ver = sbx::infoVersion();
             std::printf("%s %s %s %s\n", ver.branche.c_str(), ver.build.c_str(), ver.commit.c_str(), ver.plateforme.c_str());

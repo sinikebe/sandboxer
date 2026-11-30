@@ -28,7 +28,19 @@ Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](mot
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
 - « Mesurer » lance le banc sur toutes les combinaisons moteur × scène du banc et copie le rapport dans le presse-papiers.
 
-Ligne de commande : `sandboxer [--moteur id] [--scene id] [--taille 960X540] [--fils N] [--version] [--smoke-test]`.
+Ligne de commande : `sandboxer [--moteur id] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
+
+## Lanceur (Windows et Linux)
+
+Le lanceur `sandboxer-lanceur` (fichier `sandboxer-lanceur-windows-x86_64.exe` ou `sandboxer-lanceur-linux-x86_64` dans chaque release) se place seul dans un dossier vide. Au premier lancement, il ouvre le sélecteur de version ; ensuite il lance directement la dernière version confirmée, sans accès réseau.
+
+- Le sélecteur (bouton « Versions » dans l’application, ou `sandboxer-lanceur --choisir`) lit la liste des releases à son ouverture, groupée par branche : main, dev, puis les autres. « Rechercher une mise à jour » relit la liste.
+- Chaque version est téléchargée dans `versions/<branche>-<build>/` et vérifiée par son SHA-256 (fichier `manifeste.json` de la release). Ses rapports de mesure vont dans `donnees/<branche>-<build>/rapports/`, qui reste quand la version est retirée.
+- Une version choisie est « à l’essai » jusqu’à ce qu’elle affiche sa première image ; si elle ne démarre pas en 30 secondes, le lanceur revient à la précédente.
+- Les boutons − et + règlent le nombre d’anciennes versions gardées (5 par défaut) ; la moins récemment utilisée est retirée en premier.
+- Quand une release annonce un lanceur plus récent (champ `lanceur` du manifeste), le nouveau lanceur est téléchargé à côté de l’ancien et mis en place par l’application, une fois l’ancien fermé.
+
+Sous Linux, l’application et le lanceur utilisent la SDL2 du système (paquet `libsdl2-2.0-0`) et `curl` pour les téléchargements.
 
 ## Banc de mesure
 

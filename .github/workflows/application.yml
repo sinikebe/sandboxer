@@ -84,13 +84,18 @@ jobs:
       - name: Paquet
         run: |
           mkdir -p paquet/sandboxer
-          cp build/sandboxer build/sandboxer-banc application/README.md paquet/sandboxer/
+          cp build/sandboxer build/sandboxer-banc build/sandboxer-lanceur application/README.md paquet/sandboxer/
           tar -C paquet -czf sandboxer-linux-x86_64.tar.gz sandboxer
+          # Binaires seuls, pour le lanceur
+          cp build/sandboxer sandboxer-linux-x86_64
+          cp build/sandboxer-lanceur sandboxer-lanceur-linux-x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: |
             sandboxer-linux-x86_64.tar.gz
+            sandboxer-linux-x86_64
+            sandboxer-lanceur-linux-x86_64
             banc-linux.txt
 
   windows:
@@ -117,12 +122,14 @@ jobs:
           cmake --build build -j
           cp build/sandboxer.exe sandboxer-windows-x86_64.exe
           cp build/sandboxer-banc.exe sandboxer-banc-windows-x86_64.exe
+          cp build/sandboxer-lanceur.exe sandboxer-lanceur-windows-x86_64.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: |
             sandboxer-windows-x86_64.exe
             sandboxer-banc-windows-x86_64.exe
+            sandboxer-lanceur-windows-x86_64.exe
 
   windows-essai:
     needs: windows
@@ -169,6 +176,10 @@ jobs:
       IDENT: ${{ needs.preparer.outputs.identifiant }}
       BUILD: ${{ needs.preparer.outputs.build }}
       COMMIT: ${{ needs.preparer.outputs.commit }}
+      FICHIERS: >-
+        sandboxer-linux-x86_64.tar.gz sandboxer-linux-x86_64 sandboxer-lanceur-linux-x86_64
+        sandboxer-windows-x86_64.exe sandboxer-banc-windows-x86_64.exe sandboxer-lanceur-windows-x86_64.exe
+        sandboxer-web.zip historique.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -178,8 +189,7 @@ jobs:
       - name: Manifeste
         run: |
           cd artefacts
-          python3 ../application/outils/publication.py manifeste manifeste.json "$BRANCHE" "$BUILD" "$GITHUB_SHA" \
-            sandboxer-linux-x86_64.tar.gz sandboxer-windows-x86_64.exe sandboxer-banc-windows-x86_64.exe sandboxer-web.zip historique.json
+          python3 ../application/outils/publication.py manifeste manifeste.json "$BRANCHE" "$BUILD" "$GITHUB_SHA" $FICHIERS
           { cat notes.md; echo; echo '<details><summary>Banc Linux (CI)</summary>'; echo; echo '```'; cat banc-linux.txt; echo '```'; echo '</details>'; } > corps.md
       - name: Release complète en brouillon, puis publiée
         run: |
@@ -191,8 +201,7 @@ jobs:
           [ "$IDENT" = "main" ] || prerelease="--prerelease"
           gh release create "$TAG" --draft $prerelease --latest=false --target "$GITHUB_SHA" \
             --title "$BRANCHE · $BUILD ($COMMIT)" --notes-file corps.md
-          gh release upload "$TAG" sandboxer-linux-x86_64.tar.gz sandboxer-windows-x86_64.exe \
-            sandboxer-banc-windows-x86_64.exe sandboxer-web.zip historique.json manifeste.json
+          gh release upload "$TAG" $FICHIERS manifeste.json
           gh release edit "$TAG" --draft=false --latest=false
       - name: Limite de versions sur main et dev, branches supprimées
         run: python3 application/outils/nettoyage.py --limite 10

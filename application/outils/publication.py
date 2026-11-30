@@ -101,7 +101,15 @@ def manifeste(sortie: str, branche: str, build: str, commit: str, fichiers):
                             "sha256": hashlib.sha256(f.read()).hexdigest()})
     with open(sortie, "w", encoding="utf-8") as f:
         json.dump({"branche": branche, "identifiant": identifiant(branche), "build": int(build), "commit": commit,
-                   "fichiers": entrees}, f, ensure_ascii=False, indent=1)
+                   "lanceur": version_lanceur(), "fichiers": entrees}, f, ensure_ascii=False, indent=1)
+
+
+def version_lanceur() -> int:
+    """Version du lanceur, lue dans sa source : le lanceur se met à jour quand elle augmente."""
+    import os, re
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lanceur", "lanceur.cpp")
+    with open(source, encoding="utf-8") as f:
+        return int(re.search(r"VERSION_LANCEUR\s*=\s*(\d+)", f.read()).group(1))
 
 
 if __name__ == "__main__":
