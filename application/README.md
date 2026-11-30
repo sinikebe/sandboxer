@@ -46,6 +46,12 @@ Sous Linux, l’application et le lanceur utilisent la SDL2 du système (paquet 
 
 Chaque release est aussi publiée sur le site GitHub Pages du dépôt, à l’adresse `/<branche>/<build>/` ; `/<branche>/` ouvre la dernière version de la branche, et la racine ouvre `main`, sinon `dev`, sinon la branche par défaut. Le bouton « Versions » de l’application web ouvre `/versions/`, la liste de toutes les versions publiées par branche, avec un lien vers la note de mise à jour de chacune. Le site est reconstruit à chaque release par `outils/site.py`.
 
+## Android
+
+Le fichier `sandboxer-android.apk` de chaque release est l’application de test pour Android 7.0 ou plus récent (ARM 64 bits ou x86-64), identifiant `fr.sandboxer.application`. Elle s’installe à côté des anciens APK de prototypes. Le bouton « Versions » ouvre la liste des releases par branche : choisir une version la télécharge, vérifie son SHA-256 et la confie à l’installeur d’Android, qui demande une confirmation. Tous les APK portent le même `versionCode`, pour que revenir à une version plus ancienne reste une simple mise à jour, sans désinstaller. Les APK déjà utilisés sont gardés dans l’application selon le même réglage que le lanceur.
+
+Les APK sont signés par une clé privée gardée dans les secrets de l’intégration continue (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`). Sans ces secrets, l’APK est construit pour vérification mais n’est pas publié. Construire en local : `application/android/prepare-sdl.sh`, puis `./gradlew :app:assembleRelease` dans `application/android` (signé alors avec la clé de débogage locale, qui ne peut pas mettre à jour un APK publié).
+
 ## Banc de mesure
 
 `sandboxer-banc` mesure chaque moteur sans fenêtre : par défaut 960 × 540, graine 1, scènes `chute` et `nuage`, 200 pas d’échauffement puis 1 000 pas mesurés un par un hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas, et l’empreinte de la grille à la fin, identique pour tous les moteurs.

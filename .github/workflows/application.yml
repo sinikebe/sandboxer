@@ -1,5 +1,5 @@
-# Application de test : chaque push sur une branche construit Linux, Windows et
-# web, puis publie une release branche/<identifiant>/build-<numéro>.
+# Application de test : chaque push sur une branche construit Linux, Windows,
+# Android et web, puis publie une release branche/<identifiant>/build-<numéro>.
 # Conception : conception/application-de-test.md, suivi : issue #7.
 name: Application de test
 
@@ -165,8 +165,55 @@ jobs:
           name: web
           path: sandboxer-web.zip
 
+  android:
+    needs: preparer
+    runs-on: ubuntu-24.04
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      SBX_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      SBX_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: SDL2 pour Android
+        run: application/android/prepare-sdl.sh
+      - name: Clé de signature
+        run: |
+          # Sans la clé privée, l'APK est construit pour vérification mais n'est pas publié :
+          # un APK signé par une autre clé ne pourrait pas être remplacé ensuite.
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/sandboxer.jks"
+            echo "SBX_KEYSTORE=$RUNNER_TEMP/sandboxer.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Secret ANDROID_KEYSTORE_B64 absent : APK non publié"
+          fi
+      - name: Compiler
+        working-directory: application/android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease -PsbxBuild=${{ needs.preparer.outputs.build }} \
+            -PsbxBranche="${{ needs.preparer.outputs.branche }}" -PsbxIdent="${{ needs.preparer.outputs.identifiant }}" \
+            -PsbxCommit=${{ needs.preparer.outputs.commit }}
+          apk=app/build/outputs/apk/release/app-release.apk
+          ls -la "$apk"
+          if [ -n "$SBX_KEYSTORE" ]; then
+            "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner verify --print-certs "$apk" | head -3
+            cp "$apk" "$GITHUB_WORKSPACE/sandboxer-android.apk"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: env.SBX_KEYSTORE != ''
+        with:
+          name: android
+          path: sandboxer-android.apk
+
   publier:
-    needs: [preparer, linux, windows, windows-essai, web]
+    needs: [preparer, linux, windows, windows-essai, web, android]
     if: needs.preparer.outputs.deja_publiee != 'true'
     runs-on: ubuntu-24.04
     env:
@@ -176,7 +223,7 @@ jobs:
       IDENT: ${{ needs.preparer.outputs.identifiant }}
       BUILD: ${{ needs.preparer.outputs.build }}
       COMMIT: ${{ needs.preparer.outputs.commit }}
-      FICHIERS: >-
+      FICHIERS_BASE: >-
         sandboxer-linux-x86_64.tar.gz sandboxer-linux-x86_64 sandboxer-lanceur-linux-x86_64
         sandboxer-windows-x86_64.exe sandboxer-banc-windows-x86_64.exe sandboxer-lanceur-windows-x86_64.exe
         sandboxer-web.zip historique.json
@@ -189,6 +236,9 @@ jobs:
       - name: Manifeste
         run: |
           cd artefacts
+          FICHIERS="$FICHIERS_BASE"
+          if [ -f sandboxer-android.apk ]; then FICHIERS="$FICHIERS sandboxer-android.apk"; fi
+          echo "FICHIERS=$FICHIERS" >> "$GITHUB_ENV"
           python3 ../application/outils/publication.py manifeste manifeste.json "$BRANCHE" "$BUILD" "$GITHUB_SHA" $FICHIERS
           { cat notes.md; echo; echo '<details><summary>Banc Linux (CI)</summary>'; echo; echo '```'; cat banc-linux.txt; echo '```'; echo '</details>'; } > corps.md
       - name: Release complète en brouillon, puis publiée

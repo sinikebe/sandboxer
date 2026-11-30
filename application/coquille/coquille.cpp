@@ -2,8 +2,13 @@
 // moteur et de scène, pinceau, vitesse, zoom, inspection d'un pixel, banc de
 // mesure. Elle part de implementations/demo/app.hpp et ne connaît les moteurs
 // que par l'interface SbxMoteur.
-#define SDL_MAIN_HANDLED
+#ifndef __ANDROID__
+#define SDL_MAIN_HANDLED   // sur Android, SDL.h renomme main en SDL_main, appelé par SDLActivity
+#endif
 #include <SDL.h>
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
 
 #include "interface.hpp"
 #include "banc.hpp"
@@ -338,8 +343,10 @@ void Coquille::disposer(int w, int h) {
     bouton(mesurer_, "MESURER"); placer(mesurer_);
     bouton(aProposB_, "A PROPOS"); placer(aProposB_);
     versions_.r.w = 0;
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__)
     const bool selecteur = !urlNote().empty();   // publiée sur le site : /<branche>/<build>/
+#elif defined(__ANDROID__)
+    const bool selecteur = true;                 // écran Versions de l'application Android
 #else
     const bool selecteur = !lien.lanceur.empty();
 #endif
@@ -392,6 +399,21 @@ void Coquille::cliquer(int x, int y) {
         // Le sélecteur web est à la racine du site, deux niveaux au-dessus de /<branche>/<build>/.
         const std::string depuis = historique_.identifiant + "/" + sbx::infoVersion().build;
         emscripten_run_script(("location.href='../../versions/?depuis=" + depuis + "'").c_str());
+        return;
+    }
+#elif defined(__ANDROID__)
+    if (versions_.r.w > 0 && dans(versions_.r, x, y)) {
+        // SandboxerActivity.ouvrirVersions() ouvre l'écran Versions (Java).
+        auto* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+        auto activite = static_cast<jobject>(SDL_AndroidGetActivity());
+        if (env && activite) {
+            jclass classe = env->GetObjectClass(activite);
+            jmethodID m = env->GetMethodID(classe, "ouvrirVersions", "()V");
+            if (m) env->CallVoidMethod(activite, m);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            env->DeleteLocalRef(classe);
+            env->DeleteLocalRef(activite);
+        }
         return;
     }
 #else

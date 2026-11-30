@@ -93,7 +93,11 @@ endif()
 
 if(SBX_OPENMP AND NOT EMSCRIPTEN)
   find_package(OpenMP)
-  if(WIN32 AND NOT MSVC AND OpenMP_CXX_FOUND)
+  if(ANDROID)
+    # NDK : libomp liée en statique dans libmain.so, rien à embarquer à côté.
+    target_compile_options(sbx_moteurs PUBLIC -fopenmp)
+    target_link_options(sbx_moteurs INTERFACE -fopenmp -static-openmp)
+  elseif(WIN32 AND NOT MSVC AND OpenMP_CXX_FOUND)
     # FindOpenMP désigne libgomp.dll.a ; -fopenmp au lien avec -static prend libgomp.a.
     target_compile_options(sbx_moteurs PUBLIC -fopenmp)
     target_link_options(sbx_moteurs INTERFACE -fopenmp)
@@ -105,6 +109,18 @@ endif()
 # Windows : un seul exécutable, sans DLL de MinGW ni de libgomp à côté.
 if(WIN32 AND NOT MSVC)
   target_link_options(sbx_moteurs INTERFACE -static -static-libgcc -static-libstdc++ -s)
+endif()
+
+# ---- Android : la coquille devient libmain.so, chargée par SDLActivity ----
+if(ANDROID)
+  set(SBX_SDL_DIR "" CACHE PATH "Sources de SDL2 (application/android/vendor)")
+  set(SDL_SHARED ON CACHE BOOL "")
+  set(SDL_STATIC OFF CACHE BOOL "")
+  set(SDL_TEST OFF CACHE BOOL "")
+  add_subdirectory("${SBX_SDL_DIR}" sdl EXCLUDE_FROM_ALL)
+  add_library(main SHARED coquille/coquille.cpp)
+  target_link_libraries(main PRIVATE sbx_moteurs SDL2::SDL2 log)
+  return()
 endif()
 
 # ---- Banc en ligne de commande (sans SDL2) ----

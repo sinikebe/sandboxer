@@ -1,0 +1,81 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+// Application de test Android : la coquille SDL2 commune (libmain.so) avec les
+// six moteurs, et l'écran Versions en Java. Tous les APK portent le même
+// versionCode : passer à une version plus ancienne reste une mise à jour.
+
+def sdl = rootProject.file("vendor/SDL2-2.32.10")
+if (!new File(sdl, "CMakeLists.txt").isFile()) {
+    throw new GradleException("Depuis application/android, exécuter ./prepare-sdl.sh avant de construire le projet.")
+}
+
+def prop = { String nom, String defaut -> project.hasProperty(nom) ? project.property(nom).toString() : defaut }
+def sbxBuild = prop('sbxBuild', 'local')
+def sbxBranche = prop('sbxBranche', '')
+def sbxIdent = prop('sbxIdent', 'local')
+def sbxCommit = prop('sbxCommit', '')
+def sbxHistorique = prop('sbxHistorique', '')
+
+// Clé de signature : fournie par l'intégration continue (secrets), sinon clé de débogage locale.
+def cle = System.getenv('SBX_KEYSTORE')
+def cleValide = cle != null && new File(cle).isFile()
+
+android {
+    namespace 'fr.sandboxer.application'
+    compileSdk 35
+    if (System.getenv('ANDROID_NDK_LATEST_HOME')) {
+        ndkPath System.getenv('ANDROID_NDK_LATEST_HOME')
+    }
+
+    defaultConfig {
+        applicationId 'fr.sandboxer.application'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "${sbxIdent}-${sbxBuild}"
+        buildConfigField 'String', 'SBX_IDENT', "\"${sbxIdent}\""
+        buildConfigField 'String', 'SBX_BUILD', "\"${sbxBuild}\""
+        buildConfigField 'String', 'SBX_BRANCHE', "\"${sbxBranche}\""
+        buildConfigField 'String', 'SBX_COMMIT', "\"${sbxCommit}\""
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        externalNativeBuild.cmake {
+            def args = ["-DSBX_SDL_DIR=${sdl.absolutePath}", "-DANDROID_STL=c++_static",
+                        "-DSBX_BUILD=${sbxBuild}", "-DSBX_PLATEFORME=Android"]
+            if (sbxBranche) args += "-DSBX_BRANCHE=${sbxBranche}"
+            if (sbxCommit) args += "-DSBX_COMMIT=${sbxCommit}"
+            if (sbxHistorique) args += "-DSBX_HISTORIQUE=${sbxHistorique}"
+            arguments(*args)
+            targets 'main', 'SDL2'
+        }
+    }
+
+    signingConfigs {
+        publication {
+            if (cleValide) {
+                storeFile file(cle)
+                storePassword System.getenv('SBX_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('SBX_KEY_ALIAS')
+                keyPassword System.getenv('SBX_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig cleValide ? signingConfigs.publication : signingConfigs.debug
+        }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    externalNativeBuild.cmake {
+        path file('../../CMakeLists.txt')
+        version '3.22.1'
+    }
+    sourceSets.main.java.srcDir new File(sdl, 'android-project/app/src/main/java')
+}
