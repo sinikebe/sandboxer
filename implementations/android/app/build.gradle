@@ -27,6 +27,13 @@ android {
 
     flavorDimensions += 'simulation'
     productFlavors {
+        collection {
+            dimension 'simulation'
+            applicationId 'org.sandboxer.collection'
+            resValue 'string', 'app_name', 'Sandboxer — Trois simulations'
+            manifestPlaceholders = [simulation: 'collection']
+            externalNativeBuild.cmake.arguments '-DSIMULATION=collection'
+        }
         pixels {
             dimension 'simulation'
             applicationId 'org.sandboxer.pixel'

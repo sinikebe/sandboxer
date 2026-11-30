@@ -1,6 +1,7 @@
 package org.sandboxer.demo;
 
 import android.content.Context;
+import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
@@ -22,7 +23,7 @@ import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLSurface;
 
 /** Touch controls outside the SDL surface, also usable with TalkBack. */
-public final class SandboxerActivity extends SDLActivity {
+public class SandboxerActivity extends SDLActivity {
     private String variant;
     private float focusX = 0.5f;
     private float focusY = 0.5f;
@@ -34,7 +35,9 @@ public final class SandboxerActivity extends SDLActivity {
         super.onCreate(state);
         if (mBrokenLibraries) return;
         try {
-            ActivityInfo info = getPackageManager().getActivityInfo(getComponentName(), PackageManager.GET_META_DATA);
+            // An activity alias may have separate metadata. The engine belongs to the concrete activity.
+            ComponentName activity = new ComponentName(this, getClass());
+            ActivityInfo info = getPackageManager().getActivityInfo(activity, PackageManager.GET_META_DATA);
             variant = info.metaData.getString("org.sandboxer.variant");
         } catch (PackageManager.NameNotFoundException error) {
             throw new IllegalStateException(error);
@@ -54,6 +57,7 @@ public final class SandboxerActivity extends SDLActivity {
 
         LinearLayout row = new LinearLayout(this);
         panel.addView(row);
+        addSimulationSelector(row);
         button(row, "Lecture / pause", v -> key(KeyEvent.KEYCODE_SPACE));
         button(row, "Un pas", v -> key(KeyEvent.KEYCODE_N));
         button(row, "Matière", this::materials);
@@ -87,7 +91,13 @@ public final class SandboxerActivity extends SDLActivity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private void button(LinearLayout row, String title, View.OnClickListener listener) {
+    protected final String simulationId() {
+        return variant;
+    }
+
+    protected void addSimulationSelector(LinearLayout row) {}
+
+    protected final void button(LinearLayout row, String title, View.OnClickListener listener) {
         Button control = new Button(this, null, android.R.attr.borderlessButtonStyle);
         control.setAllCaps(false);
         control.setText(title);
