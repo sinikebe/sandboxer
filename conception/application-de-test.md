@@ -9,6 +9,8 @@ Décisions de Rodrigue du 30/11/2026 :
 - **Tout va sur la branche `conception`** pour l’instant, puisqu’on est encore en recherche. Pas de branche d’intégration.
 - **Chaque push sur `conception` construit une nouvelle version** de l’application.
 - **L’application affiche sa version et le hash de son commit, l’historique des commits, et un lien vers une note de mise à jour.** Cette note explique, pour chaque commit, en langage simple, ce qui a changé et à quoi s’attendre. Voir [Version, historique et notes de mise à jour](#version-historique-et-notes-de-mise-à-jour).
+- **La note de chaque commit s’écrit dans le message de commit**, sous le titre, avec les rubriques « Ce qui change » et « À quoi s’attendre ».
+- **Un push qui ne modifie que des documents publie quand même une version.**
 
 ## Besoin
 
@@ -161,7 +163,7 @@ Chaque release contient :
 **Décidé : chaque push sur `conception` publie une version.** Le workflow se déclenche sur tout push vers `conception`, construit, teste et publie une release étiquetée `build-<numéro>`. Un seul canal : la dernière release est toujours la version proposée.
 
 - Plusieurs personnes et agents poussent sur `conception`. Le workflow utilise un groupe de concurrence : si deux pushs arrivent coup sur coup, seule la construction du plus récent va au bout, et ses notes couvrent tous les commits depuis la release précédente.
-- Un push qui ne touche que des documents produit quand même une version, avec les mêmes moteurs. Son historique et sa note le disent. **À décider :** garder ce comportement (recommandé, simple et conforme à « chaque push ») ou ignorer les pushs qui ne modifient que `conception/*.md`.
+- **Décidé :** un push qui ne touche que des documents produit quand même une version, avec les mêmes moteurs. Son historique et sa note le disent.
 - Si la construction ou les tests échouent, aucune release n’est publiée et l’application continue de proposer la précédente.
 
 Une fois les releases en place, les binaires n’ont plus besoin d’être commités dans `dist/` et `bin/` ; ces dossiers pourront être retirés.
@@ -193,7 +195,7 @@ Exemple :
 > Ce qui change : l’eau ne reste plus en escalier dans le creux, elle se met à niveau.
 > À quoi s’attendre : dans la scène « besoin », la surface devient plate en 2 à 3 secondes. Environ 15 % plus lent que Margolus seul.
 
-**Où écrire la note — à valider.** Recommandation : dans le message de commit lui-même, sous le titre, avec deux lignes repérables :
+**Où écrire la note — décidé : dans le message de commit**, sous le titre, avec deux rubriques repérables :
 
 ```
 Prototype Claude : Margolus + passe de pression
@@ -203,7 +205,11 @@ Ce qui change : l’eau ne reste plus en escalier dans le creux, elle se met à 
 Environ 15 % plus lent que Margolus seul.
 ```
 
-La note voyage avec le commit, ne crée pas de conflit entre contributeurs, et chaque auteur, humain ou agent, l’écrit au moment où il sait ce qu’il a changé. La règle serait ajoutée à `AGENTS.md` pour que tous les agents la suivent. L’autre option, un fichier `conception/notes-de-version.md` complété à chaque commit, se lit plus facilement dans le dépôt mais provoque des conflits quand plusieurs personnes poussent en même temps.
+La note voyage avec le commit, ne crée pas de conflit entre contributeurs, et chaque auteur, humain ou agent, l’écrit au moment où il sait ce qu’il a changé. Un fichier `conception/notes-de-version.md` a été écarté, car il provoquerait des conflits quand plusieurs personnes poussent en même temps.
+
+**Règle à ajouter à `AGENTS.md`** une fois ce document validé (pas encore ajoutée) :
+
+> Chaque commit sur `conception` porte une note de mise à jour dans son message, sous le titre et une ligne vide. Elle comprend deux rubriques en langage simple, écrites pour la personne qui teste l’application : « Ce qui change : » (ce qui est différent à l’écran ou dans le comportement) et « À quoi s’attendre : » (ce qu’il faut regarder ou essayer, et les limites connues). Pour un commit sans effet sur l’application, par exemple un document, écrire « Ce qui change : rien dans l’application » et résumer le document en une phrase.
 
 Si un commit n’a pas de note, l’historique affiche son titre et la mention « pas de note ». Le workflow peut avertir sans bloquer.
 
@@ -265,10 +271,8 @@ Contraintes :
 1. Architecture : A, une application avec tous les moteurs (recommandé), B ou C ?
 2. Coquille : SDL2 commune (recommandé) ou coquilles natives par plateforme ?
 3. Claude Margolus GPU dans la version 1, ou CPU d’abord (recommandé) ?
-4. Notes de mise à jour : dans le message de commit (recommandé) ou dans un fichier `conception/notes-de-version.md` ?
-5. Pushs qui ne touchent que des documents : publier une version quand même (recommandé) ou les ignorer ?
-6. Plateformes de la version 1 : Windows et Android (recommandé), plus Linux, plus web ?
-7. Moteurs livrés : les six au départ, en marquant C++ pixels et LBM comme expérimentaux, ou en retirer dès maintenant ? L’interface permet les deux.
-8. Clé de signature Android : clé de test publique ou clé secrète en CI ?
-9. Vérification des mises à jour : automatique au démarrage (recommandé) ou à la demande ?
-10. Scènes : imposer des scènes communes à tous les moteurs (recommandé pour comparer), en gardant les scènes propres à chacun ?
+4. Plateformes de la version 1 : Windows et Android (recommandé), plus Linux, plus web ?
+5. Moteurs livrés : les six au départ, en marquant C++ pixels et LBM comme expérimentaux, ou en retirer dès maintenant ? L’interface permet les deux.
+6. Clé de signature Android : clé de test publique ou clé secrète en CI ?
+7. Vérification des mises à jour : automatique au démarrage (recommandé) ou à la demande ?
+8. Scènes : imposer des scènes communes à tous les moteurs (recommandé pour comparer), en gardant les scènes propres à chacun ?
