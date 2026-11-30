@@ -11,6 +11,7 @@ Décisions de Rodrigue du 30/11/2026 :
 - **L’application affiche sa version et le hash de son commit, l’historique des commits, et un lien vers une note de mise à jour.** Cette note explique, pour chaque commit, en langage simple, ce qui a changé et à quoi s’attendre. Voir [Version, historique et notes de mise à jour](#version-historique-et-notes-de-mise-à-jour).
 - **La note de chaque commit s’écrit dans le message de commit**, sous le titre, avec les rubriques « Ce qui change » et « À quoi s’attendre ».
 - **Un push qui ne modifie que des documents publie quand même une version.**
+- **Le lanceur permet de choisir n’importe quelle version publiée**, pour comparer deux versions entre elles. Voir [Choisir et comparer des versions](#choisir-et-comparer-des-versions).
 
 ## Besoin
 
@@ -215,6 +216,55 @@ Si un commit n’a pas de note, l’historique affiche son titre et la mention �
 
 **Comment l’application obtient l’historique.** Le workflow le calcule avec `git log` au moment de la construction et l’écrit dans `historique.json` (hash, date, auteur, titre, note, numéro de build qui l’a publié). Ce fichier est intégré au binaire, ce qui permet d’afficher l’historique hors ligne, et publié dans la release pour que l’application installée puisse lire les notes d’une version plus récente avant de la télécharger. La page de la release reprend les mêmes notes en Markdown. L’historique affiché peut se limiter aux 200 derniers commits.
 
+## Choisir et comparer des versions
+
+Besoin exprimé par Rodrigue le 30/11/2026 : depuis le lanceur, choisir une version publiée, pas seulement la dernière, pour comparer deux versions.
+
+### Ce que voit l’utilisateur
+
+L’écran « Versions » liste toutes les releases publiées, de la plus récente à la plus ancienne. Chaque ligne donne le numéro de build, le hash court, la date, les notes des commits qu’elle contient, et un état : installée, à télécharger, en cours d’utilisation. Trois actions :
+
+- **Lancer** une version installée.
+- **Télécharger** une version absente (vérifiée contre le SHA-256 de son manifeste).
+- **Comparer** : choisir deux versions et les lancer côte à côte, sur la même scène, avec la même graine et les mêmes options, pour voir la différence à l’œil et comparer les temps par pas.
+
+La liste vient de l’API GitHub (`/repos/sinikebe/sandboxer/releases`, page par page). Hors ligne, seules les versions déjà installées apparaissent. Comme la release « dernière » est toujours celle proposée par la mise à jour automatique, choisir une ancienne version ne change pas le canal : c’est un choix ponctuel.
+
+Toutes les releases restent publiées sur GitHub, ce qui rend chaque build retrouvable. Côté appareil, le lanceur garde les versions téléchargées jusqu’à ce qu’on les supprime. **À décider :** suppression manuelle seulement (recommandé au départ) ou nettoyage automatique au-delà de N versions, sans jamais supprimer une version marquée « à garder ».
+
+### Windows et Linux : un lanceur fixe et des versions côte à côte
+
+Ce besoin change l’architecture de l’option A : un seul exécutable qui se remplace ne permet pas de garder plusieurs versions. On sépare donc deux fichiers :
+
+```
+Sandboxer  sandboxer.exe            lanceur : liste, télécharge, lance ; change très rarement
+  versions    build-42\sandboxer-app.exe   application complète (tous les moteurs) du build 42
+    build-43\sandboxer-app.exe
+    actuelle.txt           numéro de la version lancée par défaut
+```
+
+- Le **lanceur** est petit et stable : interface de choix, téléchargement, vérification, lancement. Il ne contient aucun moteur.
+- Chaque **version** est l’application complète d’un build, dans son propre dossier, jamais modifiée après téléchargement. Ses réglages et rapports vont dans son dossier, pour que deux versions ne se gênent pas.
+- **Comparer** revient à lancer deux processus, un par version, dans deux fenêtres placées côte à côte. Le lanceur leur passe la même scène, la même graine et les mêmes options en ligne de commande (`--scene besoin --graine 1 --moteur claude-pression`). Chaque fenêtre affiche son numéro de build et son hash en titre.
+- **Mise à jour** : télécharger la nouvelle version dans un nouveau dossier, puis réécrire `actuelle.txt`. Aucun fichier en cours d’utilisation n’est remplacé, donc une interruption laisse au pire l’ancienne version par défaut. La procédure par renommage décrite plus bas ne sert plus que pour le lanceur lui-même, mis à jour rarement.
+- Le lanceur fait partie de chaque release (`sandboxer-lanceur-windows-x86_64.exe`) avec un numéro de version à part ; il ne propose de se mettre à jour que si ce numéro change.
+
+Même organisation sous Linux, avec un lanceur et des binaires par version.
+
+### Android : une seule installation par identifiant
+
+Android n’installe qu’une version d’une application à la fois pour un identifiant donné, et refuse d’installer une version plus ancienne par-dessus une plus récente (le `versionCode` doit croître) sans désinstaller d’abord. Il n’y a donc pas de copie directe du modèle Windows. Options :
+
+- **Option 1 : un emplacement principal et un emplacement de comparaison.** Chaque release publie deux APK identiques à l’identifiant près : `fr.sandboxer.application` (« Sandboxer ») et `fr.sandboxer.application.comparaison` (« Sandboxer – comparaison »). Les deux peuvent être installés en même temps, avec deux icônes. L’emplacement principal suit la dernière version ; l’emplacement de comparaison reçoit la version choisie dans l’écran « Versions ». Pour y mettre une version plus ancienne que celle qu’il contient, l’application demande d’abord sa désinstallation (un toucher), puis l’installation (un toucher). Les deux versions tournent l’une après l’autre ou en écran partagé Android, ce qui permet la comparaison à l’œil et des rapports de mesure séparés.
+- **Option 2 : choisir la version de l’unique application.** Passer à une version plus récente est une mise à jour normale ; revenir en arrière demande de désinstaller puis de réinstaller. Simple, mais une seule version présente à la fois : on compare en lisant deux rapports successifs.
+- **Option 3 : un lanceur Android et des versions chargées comme bibliothèques natives.** L’APK ne contient que le lanceur et la partie Java de SDL2 ; chaque version est un fichier `.so` (coquille et moteurs) téléchargé dans le dossier privé de l’application et chargé au lancement, une version par processus. C’est le seul moyen d’avoir de nombreuses versions sans réinstaller, mais la partie Java doit rester compatible avec toutes les versions, et ce mode de chargement est fragile hors de ce qu’Android prévoit (et interdit par le Play Store).
+
+**À décider. Recommandation : option 1**, qui couvre la comparaison de deux versions sans complexité nouvelle ; l’option 3 seulement si l’on doit souvent comparer plus de deux versions sur téléphone. Les deux emplacements sont signés par la même clé.
+
+### Comparer de façon juste
+
+Pour que deux versions soient comparables, la scène, la graine, les options et le nombre de fils sont transmis à l’identique, et chaque rapport de mesure porte le numéro de build et le hash. Le rapport de comparaison met les deux colonnes côte à côte et signale si l’empreinte de la scène après N pas diffère, ce qui distingue un changement de comportement d’un simple changement de vitesse.
+
 ## Mise à jour automatique
 
 Règle commune : au démarrage, l’application interroge en arrière-plan `https://api.github.com/repos/sinikebe/sandboxer/releases/latest` (ou le canal choisi). Si le numéro de build est plus grand, un bandeau propose « Version 0.43 disponible : mettre à jour ». Rien ne s’installe sans clic. Hors ligne, l’application démarre normalement. Le fichier téléchargé est vérifié contre le SHA-256 du manifeste avant toute installation.
@@ -223,7 +273,7 @@ Règle commune : au démarrage, l’application interroge en arrière-plan `http
 
 ### Windows
 
-L’application se met à jour elle-même, sans programme séparé :
+Si le lanceur fixe de la section [Choisir et comparer des versions](#choisir-et-comparer-des-versions) est retenu, la mise à jour de l’application consiste à télécharger une nouvelle version dans son dossier, et la procédure ci-dessous ne concerne plus que le lanceur. Sans lanceur, l’application se met à jour elle-même, sans programme séparé :
 
 1. Télécharger l’exécutable avec WinHTTP (inclus dans Windows) dans `sandboxer.exe.new`, à côté de l’exécutable courant.
 2. Vérifier le SHA-256 (API BCrypt de Windows).
@@ -261,8 +311,8 @@ Contraintes :
 1. Fusion de `implementations/` dans `conception`, interface `SbxMoteur`, adaptateurs des six moteurs, coquille SDL2 commune, scènes communes. Application Windows et Linux construite à la main.
 2. Workflow GitHub Actions déclenché à chaque push sur `conception`, releases avec manifeste et historique ; convention des notes dans les messages de commit, ajoutée à `AGENTS.md`.
 3. Écran « À propos / Mises à jour » : version, hash, historique, lien vers la note.
-4. Mise à jour automatique Windows.
-5. Application Android unique, signée par la clé retenue, avec mise à jour.
+4. Lanceur Windows fixe : écran « Versions », versions côte à côte, mise à jour par nouveau dossier, comparaison de deux versions.
+5. Application Android unique, signée par la clé retenue, avec mise à jour et choix de version (emplacement de comparaison selon l’option retenue).
 6. Mode « Mesurer » et rapport à copier.
 7. Chemin GPU de Claude Margolus (Direct3D 11), puis éventuellement Linux AppImage et web.
 
@@ -276,3 +326,5 @@ Contraintes :
 6. Clé de signature Android : clé de test publique ou clé secrète en CI ?
 7. Vérification des mises à jour : automatique au démarrage (recommandé) ou à la demande ?
 8. Scènes : imposer des scènes communes à tous les moteurs (recommandé pour comparer), en gardant les scènes propres à chacun ?
+9. Version Android : emplacement de comparaison (recommandé), une seule installation, ou versions chargées comme bibliothèques ?
+10. Versions conservées sur l’appareil : suppression manuelle (recommandé) ou nettoyage automatique au-delà de N ?
