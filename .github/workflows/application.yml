@@ -1,0 +1,197 @@
+# Application de test : chaque push sur une branche construit Linux, Windows et
+# web, puis publie une release branche/<identifiant>/build-<numéro>.
+# Conception : conception/application-de-test.md, suivi : issue #7.
+name: Application de test
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SDL2_VERSION: 2.30.9
+  SDL2_MINGW_SHA256: b188d165dc4a0372042bff3d0c18e9bb90772581e92a7b8b47b521b47714f75c
+  EMSDK_VERSION: 3.1.74
+
+jobs:
+  preparer:
+    runs-on: ubuntu-24.04
+    outputs:
+      branche: ${{ steps.v.outputs.branche }}
+      identifiant: ${{ steps.v.outputs.identifiant }}
+      build: ${{ steps.v.outputs.build }}
+      commit: ${{ steps.v.outputs.commit }}
+      tag: ${{ steps.v.outputs.tag }}
+      deja_publiee: ${{ steps.v.outputs.deja_publiee }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branche="${GITHUB_REF_NAME}"
+          ident=$(python3 application/outils/publication.py identifiant "$branche")
+          build="${GITHUB_RUN_NUMBER}"
+          tag="branche/${ident}/build-${build}"
+          echo "branche=$branche" >> "$GITHUB_OUTPUT"
+          echo "identifiant=$ident" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # Relance d'un ancien workflow : une release déjà publiée n'est pas modifiée.
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '.draft' 2>/dev/null | grep -q false; then
+            echo "deja_publiee=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deja_publiee=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Historique et notes
+        run: python3 application/outils/publication.py historique "${{ steps.v.outputs.branche }}" "${{ steps.v.outputs.build }}" historique.json notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: historique
+          path: |
+            historique.json
+            notes.md
+
+  linux:
+    needs: preparer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libsdl2-dev
+      - name: Compiler
+        run: |
+          cmake -S application -B build -DSBX_BUILD=${{ needs.preparer.outputs.build }} \
+            -DSBX_BRANCHE="${{ needs.preparer.outputs.branche }}" -DSBX_COMMIT=${{ needs.preparer.outputs.commit }} -DSBX_PLATEFORME=Linux
+          cmake --build build -j
+      - name: Essais
+        run: |
+          for m in $(./build/sandboxer-banc --liste | awk '$1=="moteur"{print $2}'); do
+            SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene u-ferme
+          done
+          ./build/sandboxer-banc --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+      - name: Banc de la version
+        run: ./build/sandboxer-banc | tee banc-linux.txt
+      - name: Paquet
+        run: |
+          mkdir -p paquet/sandboxer
+          cp build/sandboxer build/sandboxer-banc application/README.md paquet/sandboxer/
+          tar -C paquet -czf sandboxer-linux-x86_64.tar.gz sandboxer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            sandboxer-linux-x86_64.tar.gz
+            banc-linux.txt
+
+  windows:
+    needs: preparer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q mingw-w64
+      - name: SDL2 pour MinGW
+        run: |
+          curl -fsSL -o sdl2.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-devel-${SDL2_VERSION}-mingw.tar.gz"
+          echo "${SDL2_MINGW_SHA256}  sdl2.tar.gz" | sha256sum -c -
+          tar xzf sdl2.tar.gz
+      - name: Compiler
+        run: |
+          SDL="$PWD/SDL2-${SDL2_VERSION}/x86_64-w64-mingw32"
+          cmake -S application -B build -DCMAKE_TOOLCHAIN_FILE=application/cmake/mingw-w64.cmake \
+            -DSBX_SDL2_MINGW="$SDL" -DSDL2_DIR="$SDL/lib/cmake/SDL2" -DSBX_SDL_STATIQUE=ON \
+            -DSBX_BUILD=${{ needs.preparer.outputs.build }} -DSBX_BRANCHE="${{ needs.preparer.outputs.branche }}" \
+            -DSBX_COMMIT=${{ needs.preparer.outputs.commit }} -DSBX_PLATEFORME=Windows
+          cmake --build build -j
+          cp build/sandboxer.exe sandboxer-windows-x86_64.exe
+          cp build/sandboxer-banc.exe sandboxer-banc-windows-x86_64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            sandboxer-windows-x86_64.exe
+            sandboxer-banc-windows-x86_64.exe
+
+  windows-essai:
+    needs: windows
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - name: Banc court sous Windows
+        shell: bash
+        run: ./sandboxer-banc-windows-x86_64.exe --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+
+  web:
+    needs: preparer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+      - name: Compiler
+        run: |
+          emcmake cmake -S application -B build -DSBX_BUILD=${{ needs.preparer.outputs.build }} \
+            -DSBX_BRANCHE="${{ needs.preparer.outputs.branche }}" -DSBX_COMMIT=${{ needs.preparer.outputs.commit }} -DSBX_PLATEFORME=Web
+          cmake --build build -j --target sandboxer
+          mkdir web && cp build/sandboxer.js build/sandboxer.wasm web/ && cp build/sandboxer.html web/index.html
+          (cd web && zip -q -r ../sandboxer-web.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: sandboxer-web.zip
+
+  publier:
+    needs: [preparer, linux, windows, windows-essai, web]
+    if: needs.preparer.outputs.deja_publiee != 'true'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.preparer.outputs.tag }}
+      BRANCHE: ${{ needs.preparer.outputs.branche }}
+      IDENT: ${{ needs.preparer.outputs.identifiant }}
+      BUILD: ${{ needs.preparer.outputs.build }}
+      COMMIT: ${{ needs.preparer.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artefacts
+          merge-multiple: true
+      - name: Manifeste
+        run: |
+          cd artefacts
+          python3 ../application/outils/publication.py manifeste manifeste.json "$BRANCHE" "$BUILD" "$GITHUB_SHA" \
+            sandboxer-linux-x86_64.tar.gz sandboxer-windows-x86_64.exe sandboxer-banc-windows-x86_64.exe sandboxer-web.zip historique.json
+          { cat notes.md; echo; echo '<details><summary>Banc Linux (CI)</summary>'; echo; echo '```'; cat banc-linux.txt; echo '```'; echo '</details>'; } > corps.md
+      - name: Release complète en brouillon, puis publiée
+        run: |
+          cd artefacts
+          # Un brouillon laissé par une exécution interrompue est repris depuis zéro.
+          id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name==\"$TAG\" and .draft) | .id" | head -1)
+          if [ -n "$id" ]; then gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/$id"; fi
+          prerelease=""
+          [ "$IDENT" = "main" ] || prerelease="--prerelease"
+          gh release create "$TAG" --draft $prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "$BRANCHE · $BUILD ($COMMIT)" --notes-file corps.md
+          gh release upload "$TAG" sandboxer-linux-x86_64.tar.gz sandboxer-windows-x86_64.exe \
+            sandboxer-banc-windows-x86_64.exe sandboxer-web.zip historique.json manifeste.json
+          gh release edit "$TAG" --draft=false --latest=false
+      - name: Limite de versions sur main et dev, branches supprimées
+        run: python3 application/outils/nettoyage.py --limite 10
+
+  site:
+    needs: publier
+    uses: ./.github/workflows/site.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

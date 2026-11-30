@@ -1,0 +1,32 @@
+# Supprime les versions d'une branche supprimée et applique la limite de 10
+# versions sur main et dev. Déclenché à la suppression d'une branche (le
+# workflow s'exécute depuis la branche par défaut) et chaque jour en
+# rattrapage, puis reconstruit le site web.
+name: Nettoyage des versions
+
+on:
+  delete:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  nettoyer:
+    if: github.event_name != 'delete' || github.event.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 application/outils/nettoyage.py --limite 10
+
+  site:
+    needs: nettoyer
+    uses: ./.github/workflows/site.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

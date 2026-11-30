@@ -1,0 +1,44 @@
+# Site web : reconstruit en entier à partir des releases publiées, puis déployé
+# sur GitHub Pages. Seul le dernier déploiement compte : un déploiement en
+# attente est remplacé par le suivant.
+name: Site web
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  construire:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construire le site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCHE_PAR_DEFAUT: ${{ github.event.repository.default_branch }}
+        run: python3 application/outils/site.py site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deployer:
+    needs: construire
+    runs-on: ubuntu-24.04
+    # Tant que GitHub Pages n'est pas activé (Réglages > Pages > Source : GitHub
+    # Actions), le déploiement échoue sans faire échouer la publication.
+    continue-on-error: true
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4

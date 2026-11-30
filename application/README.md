@@ -49,7 +49,7 @@ cmake -S application -B application/build && cmake --build application/build -j
 Windows depuis Linux (paquet `mingw-w64` et SDK SDL2 MinGW) :
 
 ```sh
-cmake -S application -B application/build-windows -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake \
+cmake -S application -B application/build-windows -DCMAKE_TOOLCHAIN_FILE=application/cmake/mingw-w64.cmake \
       -DSBX_SDL2_MINGW=<SDL2>/x86_64-w64-mingw32 -DSDL2_DIR=<SDL2>/x86_64-w64-mingw32/lib/cmake/SDL2 -DSBX_SDL_STATIQUE=ON
 cmake --build application/build-windows -j
 ```
