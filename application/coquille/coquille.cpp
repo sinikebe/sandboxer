@@ -338,7 +338,12 @@ void Coquille::disposer(int w, int h) {
     bouton(mesurer_, "MESURER"); placer(mesurer_);
     bouton(aProposB_, "A PROPOS"); placer(aProposB_);
     versions_.r.w = 0;
-    if (!lien.lanceur.empty()) { bouton(versions_, "VERSIONS"); placer(versions_); }
+#ifdef __EMSCRIPTEN__
+    const bool selecteur = !urlNote().empty();   // publiée sur le site : /<branche>/<build>/
+#else
+    const bool selecteur = !lien.lanceur.empty();
+#endif
+    if (selecteur) { bouton(versions_, "VERSIONS"); placer(versions_); }
     aProposB_.choisi = aPropos_;
     sable_.choisi = pinceau_ == SBX_SABLE; eau_.choisi = pinceau_ == SBX_EAU;
     sable_.actif = moteur().materiaux_pinceau & SBX_BIT(SBX_SABLE);
@@ -382,7 +387,14 @@ void Coquille::disposer(int w, int h) {
 void Coquille::cliquer(int x, int y) {
     if (banc_) return;
     if (dans(aProposB_.r, x, y)) { aPropos_ = !aPropos_; defilement_ = 0; return; }
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+    if (versions_.r.w > 0 && dans(versions_.r, x, y)) {
+        // Le sélecteur web est à la racine du site, deux niveaux au-dessus de /<branche>/<build>/.
+        const std::string depuis = historique_.identifiant + "/" + sbx::infoVersion().build;
+        emscripten_run_script(("location.href='../../versions/?depuis=" + depuis + "'").c_str());
+        return;
+    }
+#else
     if (versions_.r.w > 0 && dans(versions_.r, x, y)) {
         // Rouvre le lanceur sur son sélecteur et ferme cette version.
         auto p = sbx::sys::lancer(std::filesystem::u8path(lien.lanceur), {"--choisir"});

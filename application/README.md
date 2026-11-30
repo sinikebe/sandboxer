@@ -42,6 +42,10 @@ Le lanceur `sandboxer-lanceur` (fichier `sandboxer-lanceur-windows-x86_64.exe` o
 
 Sous Linux, l’application et le lanceur utilisent la SDL2 du système (paquet `libsdl2-2.0-0`) et `curl` pour les téléchargements.
 
+## Version web
+
+Chaque release est aussi publiée sur le site GitHub Pages du dépôt, à l’adresse `/<branche>/<build>/` ; `/<branche>/` ouvre la dernière version de la branche, et la racine ouvre `main`, sinon `dev`, sinon la branche par défaut. Le bouton « Versions » de l’application web ouvre `/versions/`, la liste de toutes les versions publiées par branche, avec un lien vers la note de mise à jour de chacune. Le site est reconstruit à chaque release par `outils/site.py`.
+
 ## Banc de mesure
 
 `sandboxer-banc` mesure chaque moteur sans fenêtre : par défaut 960 × 540, graine 1, scènes `chute` et `nuage`, 200 pas d’échauffement puis 1 000 pas mesurés un par un hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas, et l’empreinte de la grille à la fin, identique pour tous les moteurs.

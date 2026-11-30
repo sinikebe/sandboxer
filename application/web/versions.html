@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sandboxer : versions</title>
+<style>
+  :root { --fond: #172322; --carte: #1d2b29; --texte: #e6eded; --doux: #a6b9b3; --accent: #e5bc80; --lien: #8fd3cf; }
+  html, body { margin: 0; background: var(--fond); color: var(--texte); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 820px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.aide { color: var(--doux); margin: 0 0 20px; }
+  section { background: var(--carte); border-radius: 6px; padding: 12px 16px; margin-bottom: 14px; }
+  h2 { font-size: 16px; color: var(--accent); margin: 0 0 8px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; padding: 6px 0; border-top: 1px solid #2a3a37; }
+  li:first-child { border-top: 0; }
+  li.courante { background: #2a3a37; margin: 0 -16px; padding: 6px 16px; }
+  a { color: var(--lien); }
+  .build { font-weight: 600; min-width: 4.5em; }
+  .commit, .date { color: var(--doux); font-family: ui-monospace, monospace; font-size: 13px; }
+  .etiquette { color: var(--accent); font-size: 13px; }
+  .indispo { color: var(--doux); font-style: italic; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sandboxer : versions</h1>
+  <p class="aide">Toutes les versions publiées, par branche. Une version s'ouvre dans le navigateur, sans rien installer.</p>
+  <div id="liste">Chargement de la liste…</div>
+</main>
+<script>
+(function () {
+  var depuis = new URLSearchParams(location.search).get('depuis') || '';
+  var liste = document.getElementById('liste');
+  function el(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
+  fetch('../versions.json', { cache: 'no-store' }).then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(function (d) {
+    var branches = Object.keys(d.branches || {});
+    // main, puis dev, puis les autres branches par ordre alphabétique.
+    var rang = function (b) { return b === 'main' ? 0 : b === 'dev' ? 1 : 2; };
+    branches.sort(function (a, b) { return rang(a) - rang(b) || a.localeCompare(b); });
+    liste.textContent = '';
+    if (!branches.length) { liste.textContent = 'Aucune version publiée.'; return; }
+    branches.forEach(function (ident) {
+      var versions = d.branches[ident].slice().sort(function (a, b) { return b.build - a.build; });
+      var s = el('section');
+      s.appendChild(el('h2', null, (versions[0] && versions[0].branche) || ident));
+      var ul = el('ul');
+      versions.forEach(function (v, i) {
+        var li = el('li', ident + '/' + v.build === depuis ? 'courante' : '');
+        li.appendChild(el('span', 'build', 'Build ' + v.build));
+        if (v.commit) li.appendChild(el('span', 'commit', v.commit.slice(0, 7)));
+        if (v.date) li.appendChild(el('span', 'date', v.date.slice(0, 10)));
+        if (v.chemin) { var a = el('a', null, 'Ouvrir'); a.href = '../' + v.chemin; li.appendChild(a); }
+        else li.appendChild(el('span', 'indispo', 'pas de version web'));
+        if (v.release) { var n = el('a', null, 'Note de mise à jour'); n.href = v.release; n.target = '_blank'; n.rel = 'noopener'; li.appendChild(n); }
+        if (i === 0) li.appendChild(el('span', 'etiquette', 'dernière'));
+        if (ident + '/' + v.build === depuis) li.appendChild(el('span', 'etiquette', 'en cours'));
+        ul.appendChild(li);
+      });
+      s.appendChild(ul);
+      liste.appendChild(s);
+    });
+  }).catch(function (e) { liste.textContent = 'Liste des versions indisponible (' + e.message + ').'; });
+})();
+</script>
+</body>
+</html>

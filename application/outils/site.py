@@ -8,6 +8,7 @@ range le site ainsi :
   /<identifiant>/<build>/   une version précise
   /<identifiant>/           redirige vers la dernière version de la branche
   /                         redirige vers main, sinon dev, sinon la branche par défaut
+  /versions/                sélecteur de version (web/versions.html), lit /versions.json
   /versions.json            branches et versions, pour le sélecteur web
 Le site est reconstruit en entier à chaque fois : une release supprimée
 disparaît au déploiement suivant.
@@ -83,6 +84,10 @@ def main(sortie):
         f.write(redirection(f"{racine}/") if racine else "<!doctype html><meta charset='utf-8'><p>Aucune version publiée.</p>\n")
     with open(os.path.join(sortie, "versions.json"), "w", encoding="utf-8") as f:
         json.dump({"branches": versions}, f, ensure_ascii=False, indent=1)
+    os.makedirs(os.path.join(sortie, "versions"), exist_ok=True)
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "versions.html")
+    with open(source, encoding="utf-8") as e, open(os.path.join(sortie, "versions", "index.html"), "w", encoding="utf-8") as f:
+        f.write(e.read())
     open(os.path.join(sortie, ".nojekyll"), "w").close()
 
 
