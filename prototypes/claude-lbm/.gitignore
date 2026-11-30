@@ -1,0 +1,8 @@
+tests
+barrage
+*.ppm
+comparaison/banc_lbm
+comparaison/scenes
+comparaison/croise_long
+comparaison/*.raw
+comparaison/cpp-sdl2
