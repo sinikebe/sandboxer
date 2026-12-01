@@ -1,0 +1,30 @@
+name: Conception
+description: Un choix de conception à définir ou à faire valider
+title: "Sujet — Choix à faire"
+labels: ["type/conception"]
+body:
+  - type: markdown
+    attributes:
+      value: "Ajoute `attente/décision` et assigne Rodrigue quand l’issue attend sa réponse. Ajoute au moins une zone (`zone/…`) et un jalon."
+  - type: textarea
+    id: contexte
+    attributes:
+      label: Contexte
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options et recommandation
+      description: Les options étudiées, leurs effets, et celle qui est recommandée.
+    validations:
+      required: true
+  - type: textarea
+    id: choix
+    attributes:
+      label: Choix faits
+  - type: textarea
+    id: verification
+    attributes:
+      label: Points à vérifier
+      value: "- [ ] "
