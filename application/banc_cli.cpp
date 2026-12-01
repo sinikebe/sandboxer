@@ -1,6 +1,11 @@
 // Banc de mesure en ligne de commande, sans fenêtre (utilisable en CI).
 //   sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000]
-//                  [--scenes chute,nuage] [--moteurs id,id] [--fils N] [--graine 1] [--liste]
+//                  [--scenes chute,nuage] [--moteurs config,config] [--matrice] [--fils N] [--graine 1] [--liste]
+// Sans --moteurs : tous les préréglages (les anciens identifiants de moteurs).
+// --matrice : toutes les combinaisons de réglages de tous les moteurs. Une
+// configuration s'écrit comme un préréglage (claude-pression) ou
+// moteur:reglage=valeur+reglage=valeur (margolus:etat=oui+niveau=flux).
+// Échec (code 1) si une mesure échoue ou si une ligne attendue manque.
 #include "banc.hpp"
 
 #include <cstdio>
@@ -23,7 +28,18 @@ int main(int argc, char** argv) {
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
         auto entier = [&](int& cible) { if (!v) { std::fprintf(stderr, "%s attend une valeur\n", a); std::exit(2); } cible = std::atoi(v); ++i; };
         if (!std::strcmp(a, "--liste")) {
-            for (int k = 0; k < sbx_nb_moteurs; ++k) std::printf("moteur %s\n", sbx_moteurs[k]->id);
+            // « moteur » : chaque configuration nommée, acceptée par --moteur et --moteurs.
+            for (const auto& c : sbx::prereglages()) std::printf("moteur %s\n", c.id().c_str());
+            for (int k = 0; k < sbx_nb_moteurs; ++k) {
+                const SbxMoteur& m = *sbx_moteurs[k];
+                std::printf("modele %s\n", m.id);
+                for (int r = 0; r < m.nb_reglages; ++r) {
+                    std::printf("reglage %s %s %s", m.id, m.reglages[r].id, m.reglages[r].a_chaud ? "a-chaud" : "creation");
+                    for (int v = 0; v < m.reglages[r].nb_valeurs; ++v) std::printf(" %s", m.reglages[r].valeurs[v]);
+                    std::printf("\n");
+                }
+            }
+            for (const auto& c : sbx::matrice()) std::printf("combinaison %s\n", c.id().c_str());
             for (const auto& s : sbx::scenes()) std::printf("scene %s\n", s.id);
             return 0;
         }
@@ -35,6 +51,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--fils")) { int n = 0; entier(n); sbx_fixer_fils(n); }
         else if (!std::strcmp(a, "--scenes") && v) { p.scenes = decouper(v); ++i; }
         else if (!std::strcmp(a, "--moteurs") && v) { p.moteurs = decouper(v); ++i; }
+        else if (!std::strcmp(a, "--matrice")) p.matrice = true;
         else { std::fprintf(stderr, "Option inconnue : %s\n", a); return 2; }
     }
     sbx::Banc banc(p);
@@ -43,6 +60,7 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "\r%60s\r", "");
     std::fputs(banc.rapport().c_str(), stdout);
+    if (!banc.manquants().empty()) { std::fprintf(stderr, "Mesure incomplète : %d lignes manquent\n", int(banc.manquants().size())); return 1; }
     for (const auto& r : banc.resultats()) if (!r.ok) return 1;
     return 0;
 }

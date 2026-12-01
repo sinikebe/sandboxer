@@ -36,9 +36,30 @@ typedef struct {
 
 /* Capacités */
 enum {
-    SBX_ETAT_LOCAL = 1,    /* température et humidité par pixel */
+    SBX_ETAT_LOCAL = 1,    /* sait porter température et humidité par pixel (selon ses réglages) */
     SBX_DETERMINISTE = 2,  /* même scène, même graine, même nombre de pas : même grille, quel que soit le nombre de fils */
 };
+
+/* Un moteur = un modèle physique. Ses variantes sont des réglages (issue #33).
+ * Un réglage a une liste de valeurs ; la valeur courante est un indice. */
+typedef struct {
+    const char *id;                  /* stable : ligne de commande, rapports ("niveau") */
+    const char *nom;                 /* affiché (majuscules, police bitmap) */
+    int nb_valeurs;
+    const char *const *valeurs;      /* identifiants stables des valeurs ("aucun", "flux") */
+    const char *const *libelles;     /* libellés affichés des valeurs */
+    int a_chaud;                     /* 1 : modifiable pendant la simulation ; 0 : fixé à la
+                                        création du monde (le changer recharge la scène) */
+} SbxReglage;
+
+/* Préréglage : un jeu de valeurs qui porte un nom. Les identifiants des anciens
+ * moteurs (« claude-pression », « cpp-vases »...) sont des préréglages : les
+ * rapports, les réglages enregistrés et la ligne de commande restent valables. */
+typedef struct {
+    const char *id;
+    const char *nom;
+    const int *valeurs;              /* nb_reglages indices de valeurs */
+} SbxPrereglage;
 
 typedef struct SbxMoteur {
     const char *id;            /* stable : réglages, rapports, ligne de commande */
@@ -46,10 +67,15 @@ typedef struct SbxMoteur {
     unsigned capacites;
     unsigned materiaux_scene;  /* matériaux que le chargeur sait représenter */
     unsigned materiaux_pinceau;/* matériaux que le pinceau peut déposer */
-    const char *mode_actif;    /* libellés d'un mode propre au moteur, ou NULL */
-    const char *mode_inactif;
+    int nb_reglages;
+    const SbxReglage *reglages;
+    int nb_prereglages;        /* au moins 1 ; le premier est le préréglage par défaut */
+    const SbxPrereglage *prereglages;
+    const char *parametres;    /* paramètres numériques fixes des réglages, pour les rapports, ou NULL */
 
-    void *(*creer)(const SbxScene *scene);   /* NULL si échec */
+    /* valeurs : nb_reglages indices, ou NULL pour le préréglage par défaut.
+     * NULL si échec (mémoire, combinaison impossible à cette taille). */
+    void *(*creer)(const SbxScene *scene, const int *valeurs);
     void  (*detruire)(void *monde);
     void  (*avancer)(void *monde, int pas);
     /* Dépose `materiau` dans les pixels d'air du disque (x, y, rayon). */
@@ -59,8 +85,9 @@ typedef struct SbxMoteur {
     /* Facultatifs (NULL si absent) */
     int   (*inspecter)(void *monde, int x, int y, SbxPixel *pixel);
     void  (*statistique)(void *monde, char *texte, int taille);
-    /* nouveau < 0 : lit le mode ; 0 ou 1 : le fixe. Renvoie l'état du mode. */
-    int   (*mode)(void *monde, int nouveau);
+    /* Réglage `indice` : nouveau < 0 le lit, sinon le fixe s'il est modifiable à
+     * chaud. Renvoie la valeur en vigueur (inchangée si le changement est refusé). */
+    int   (*reglage)(void *monde, int indice, int nouveau);
 } SbxMoteur;
 
 /* Registre généré par CMake à partir de moteurs.cmake */

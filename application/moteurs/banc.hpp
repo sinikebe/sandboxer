@@ -3,6 +3,7 @@
 // rendu). Le travail est découpé en tranches pour que la coquille reste
 // réactive pendant la mesure.
 #pragma once
+#include "configuration.hpp"
 #include "scenes.hpp"
 
 #include <memory>
@@ -16,11 +17,14 @@ struct ProtocoleBanc {
     int echauffement = 200, mesures = 1000;
     std::uint32_t graine = 1;
     std::vector<std::string> scenes{"chute", "nuage"};
-    std::vector<std::string> moteurs;  // vide : tous
+    // Configurations à mesurer (voir configuration.hpp) ; vide : tous les
+    // préréglages, ou toutes les combinaisons de réglages si `matrice`.
+    std::vector<std::string> moteurs;
+    bool matrice = false;
 };
 
 struct ResultatBanc {
-    std::string moteur, scene, remarque;
+    std::string moteur, reglages, scene, remarque;  // moteur : identifiant de la configuration
     bool ok = false;
     double mediane = 0, p95 = 0, moyenne = 0;  // ms par pas
     std::uint32_t empreinte = 0;
@@ -42,13 +46,18 @@ public:
     std::string etape() const;       // "CLAUDE LBM / NUAGE DENSE"
     const std::vector<ResultatBanc>& resultats() const { return resultats_; }
     std::string rapport() const;
+    // Lignes attendues (configuration × scène) absentes des résultats ; vide si
+    // la mesure couvre tout ce qui était demandé. Une combinaison impossible
+    // compte comme présente : elle a sa ligne, avec sa raison.
+    std::vector<std::string> manquants() const;
 
 private:
-    struct Tache { const SbxMoteur* moteur; const DefinitionScene* scene; };
+    struct Tache { Configuration config; const DefinitionScene* scene; };
     void demarrer();
     void terminer();
     ProtocoleBanc p_;
     std::vector<Tache> taches_;
+    std::vector<std::string> attendus_;
     std::vector<ResultatBanc> resultats_;
     std::size_t courante_ = 0;
     void* monde_ = nullptr;

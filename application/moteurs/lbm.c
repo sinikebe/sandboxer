@@ -1,4 +1,4 @@
-/* Moteur Claude LBM : eau en Lattice Boltzmann à surface libre, sable en
+/* Moteur LBM (préréglage « claude-lbm ») : eau en Lattice Boltzmann à surface libre, sable en
  * pixels (prototype prototypes/claude-lbm). Le chargeur ne connaît que l'air,
  * l'eau et le sable : la roche intérieure devient de l'air. */
 #include <stdio.h>
@@ -9,7 +9,8 @@
 static const float GRAVITE = 1e-4f, TAU = 0.6f;
 typedef struct { lbm s; int pret; } monde;
 
-static void *creer(const SbxScene *sc) {
+static void *creer(const SbxScene *sc, const int *valeurs) {
+    (void)valeurs;
     monde *m = (monde *)calloc(1, sizeof *m);
     size_t n = (size_t)sc->largeur * sc->hauteur;
     uint8_t *c = (uint8_t *)malloc(n);
@@ -53,8 +54,10 @@ static void statistique(void *p, char *t, int n) {
     snprintf(t, (size_t)n, "MASSE EAU %lld", (long long)(lbm_masse(&((monde *)p)->s) / UN));
 }
 
-const SbxMoteur sbx_moteur_claude_lbm = {
-    "claude-lbm", "CLAUDE LBM", 0, SBX_BIT(SBX_AIR) | SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
-    SBX_BIT(SBX_SABLE), 0, 0,
+static const SbxPrereglage PREREGLAGES[] = { { "claude-lbm", "CLAUDE LBM", 0 } };
+
+const SbxMoteur sbx_moteur_lbm = {
+    "lbm", "LBM", 0, SBX_BIT(SBX_AIR) | SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
+    SBX_BIT(SBX_SABLE), 0, 0, 1, PREREGLAGES, "gravite 1e-4, tau 0.6",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, 0
 };

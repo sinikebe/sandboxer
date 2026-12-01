@@ -66,6 +66,11 @@ typedef struct {
     int ns_b[PRESSION_BANDES_MAX], nd_b[PRESSION_BANDES_MAX];
     /* statistiques de la dernière passe */
     int nseg, nsrc, ndst, deplaces;
+    /* facultatif (NULL par défaut, à fixer après pression_init) : reçoit pour
+     * chaque déplacement l'indice de la source puis celui de la destination
+     * (2 * ligne * hp entrées au plus), pour l'appelant qui porte un état par
+     * pixel ou suit des tuiles actives */
+    int32_t *journal;
 } pression;
 
 static inline int pression_init(pression *p, const grille *g, int periode, int debit_div, int nbandes) {
@@ -298,6 +303,10 @@ static inline int pas_pression(pression *p, grille *g, uint32_t graine, uint32_t
             if (*cs != EAU) { a++; continue; }     /* garde-fous : une destination peut */
             if (*cd != AIR) { b++; continue; }     /* figurer plusieurs fois             */
             *cs = AIR; *cd = EAU;
+            if (p->journal) {
+                p->journal[2 * deplaces] = (int32_t)(cs - g->c);
+                p->journal[2 * deplaces + 1] = (int32_t)(cd - g->c);
+            }
             a++; b++; lim--; deplaces++;
         }
     }

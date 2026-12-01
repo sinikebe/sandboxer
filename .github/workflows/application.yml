@@ -79,13 +79,16 @@ jobs:
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene u-ferme
           done
           ./build/sandboxer-banc --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+      - name: Empreintes des préréglages (issue 33)
+        run: ./build/sandboxer-empreintes --verifier application/essais/empreintes-reference.tsv
       - name: Régression eau et sable (issue 14)
         run: |
           ./build/sandboxer-regression
           ./build/sandboxer-regression --largeur 320 --hauteur 180 --pas 565
           ./build/sandboxer-regression --largeur 1920 --hauteur 1080 --pas 1500
       - name: Banc de la version
-        run: ./build/sandboxer-banc | tee banc-linux.txt
+        # Toutes les combinaisons de réglages ; échoue si une ligne attendue manque.
+        run: ./build/sandboxer-banc --matrice | tee banc-linux.txt
       - name: Paquet
         run: |
           mkdir -p paquet/sandboxer
