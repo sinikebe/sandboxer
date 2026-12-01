@@ -1,6 +1,6 @@
 # Prototype de Claude : sable et eau par blocs de Margolus
 
-Prototype **non définitif**. Il sert à répondre à des questions ouvertes de [besoin.md](../../conception/besoin.md) et à tester des options de [choix-techniques.md](../../conception/choix-techniques.md), pas à figer une architecture. Les documents de conception communs n'ont pas été modifiés.
+Prototype **non définitif**. Il sert à répondre à des questions ouvertes du [besoin](https://github.com/sinikebe/sandboxer/issues/19) et à tester des options des [choix techniques](https://github.com/sinikebe/sandboxer/issues/20), pas à figer une architecture. Les documents de conception communs n'ont pas été modifiés.
 
 ## Options retenues pour ce prototype
 
@@ -13,7 +13,7 @@ Prototype **non définitif**. Il sert à répondre à des questions ouvertes de 
 | Aléa | Hachage (graine, pas, position du bloc), 4 bits par bloc | Même résultat sur 1 fil, plusieurs fils et GPU : comparaison pixel à pixel possible |
 | Exécution | CPU sur un fil (référence), CPU sur plusieurs fils, GPU WebGPU | Comparer les trois sur la même règle |
 | Règle compilée | Table de transition de 4 096 octets générée depuis la règle C | La règle n'est écrite qu'une fois ; le GPU reçoit la même table |
-| Validation | Récipient d'un pixel, conservation, égalité pixel à pixel des variantes | Critère de besoin.md et garde-fou des optimisations |
+| Validation | Récipient d'un pixel, conservation, égalité pixel à pixel des variantes | Critère du besoin (issue #19) et garde-fou des optimisations |
 
 La règle d'un bloc (fichier `c/sim.h`, fonction `regle_bloc`) :
 1. **chute** : dans chaque colonne du bloc, le plus dense passe dessous ;

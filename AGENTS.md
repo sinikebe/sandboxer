@@ -9,7 +9,7 @@ Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Mar
 
 ## Conception et problèmes : les issues GitHub
 
-Les documents de conception et les problèmes se rédigent dans des issues GitHub du dépôt, et non plus dans des fichiers Markdown de `conception/`. Une issue par sujet, avec son contexte, les choix faits et une liste de points à vérifier. Les fichiers déjà présents dans `conception/` restent comme référence ; les nouvelles décisions et remarques vont dans les issues.
+Les documents de conception et les problèmes se rédigent dans des issues GitHub du dépôt, et non plus dans des fichiers Markdown de `conception/`. Une issue par sujet, avec son contexte, les choix faits et une liste de points à vérifier. Les anciens fichiers de `conception/` ont été migrés dans les issues #19 à #28 (besoin : #19, choix techniques : #20) ; les nouvelles décisions et remarques vont dans les issues.
 
 ## Notes de mise à jour dans les messages de commit
 

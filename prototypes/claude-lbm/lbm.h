@@ -15,7 +15,7 @@
  *    à 45°). Le sable est un obstacle (rebond) pour l'eau. Quand un grain prend
  *    la place d'une cellule d'eau, tout l'état de cette cellule (type, masse,
  *    distributions) remonte dans la case libérée : un pixel d'eau monte d'une
- *    case, comme dans besoin.md. Pas à la surface d'un bassin ni dans un jet
+ *    case, comme dans le besoin (issue #19). Pas à la surface d'un bassin ni dans un jet
  *    de sable (issue #14) : le grain emporte la masse d'eau et la verse au
  *    point le plus bas de la surface voisine, ou la rend à l'eau qu'il
  *    touche.
@@ -712,7 +712,7 @@ static void phase_ca(lbm *s) {
 #define SW(a, b) (tmp = p[a], p[a] = p[b], p[b] = tmp)
 /* Un grain qui entre dans l'eau (issue #14). Dans la masse d'eau, dans de
  * l'eau enfermée et dans un mélange dense de sable et d'eau, l'eau remonte
- * dans la case libérée (besoin.md). À la surface d'une nappe (interface qui
+ * dans la case libérée (besoin, issue #19). À la surface d'une nappe (interface qui
  * borde l'eau fluide) ou dans un jet de sable (eau_a_l_air), la case libérée
  * est dans l'air : y remonter l'eau ferait une bosse autour du jet, et le
  * grain suivant la remonterait encore, jusqu'en haut du jet. */

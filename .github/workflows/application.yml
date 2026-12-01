@@ -1,6 +1,6 @@
 # Application de test : chaque push sur une branche construit Linux, Windows,
 # Android et web, puis publie une release branche/<identifiant>/build-<numéro>.
-# Conception : conception/application-de-test.md, suivi : issue #7.
+# Conception : issues #26, #27 et #28, suivi : issue #7.
 name: Application de test
 
 on:

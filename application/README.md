@@ -1,6 +1,6 @@
 # Application de test Sandboxer
 
-Une seule application par plateforme qui contient tous les moteurs du simulateur, avec les mêmes scènes, le même pinceau et le même banc de mesure. Suivi : issue [#7](https://github.com/sinikebe/sandboxer/issues/7). Conception : [conception/application-de-test.md](../conception/application-de-test.md).
+Une seule application par plateforme qui contient tous les moteurs du simulateur, avec les mêmes scènes, le même pinceau et le même banc de mesure. Suivi : issue [#7](https://github.com/sinikebe/sandboxer/issues/7). Conception : issues [#26](https://github.com/sinikebe/sandboxer/issues/26), [#27](https://github.com/sinikebe/sandboxer/issues/27) et [#28](https://github.com/sinikebe/sandboxer/issues/28).
 
 ## Moteurs
 
