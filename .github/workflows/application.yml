@@ -189,6 +189,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          # Dépendances Gradle gardées d'un build à l'autre : moins de téléchargements
+          # depuis Maven Central, qui limite parfois le débit (réponse 429).
+          cache: gradle
+          cache-dependency-path: |
+            application/android/**/*.gradle
+            application/android/gradle/wrapper/gradle-wrapper.properties
       - name: SDL2 pour Android
         run: application/android/prepare-sdl.sh
       - name: Clé de signature
@@ -205,9 +211,15 @@ jobs:
         working-directory: application/android
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:assembleRelease -PsbxBuild=${{ needs.preparer.outputs.build }} \
-            -PsbxBranche="${{ needs.preparer.outputs.branche }}" -PsbxIdent="${{ needs.preparer.outputs.identifiant }}" \
-            -PsbxCommit=${{ needs.preparer.outputs.commit }}
+          # Jusqu'à 4 essais espacés : un téléchargement refusé (429) n'est pas une erreur du code.
+          for essai in 1 2 3 4; do
+            if ./gradlew --no-daemon :app:assembleRelease -PsbxBuild=${{ needs.preparer.outputs.build }} \
+              -PsbxBranche="${{ needs.preparer.outputs.branche }}" -PsbxIdent="${{ needs.preparer.outputs.identifiant }}" \
+              -PsbxCommit=${{ needs.preparer.outputs.commit }}; then break; fi
+            if [ "$essai" = 4 ]; then exit 1; fi
+            echo "::warning::Essai $essai du build Android en échec, nouvel essai dans $((essai * 60)) s"
+            sleep $((essai * 60))
+          done
           apk=app/build/outputs/apk/release/app-release.apk
           ls -la "$apk"
           if [ -n "$SBX_KEYSTORE" ]; then
@@ -222,7 +234,16 @@ jobs:
 
   publier:
     needs: [preparer, linux, windows, windows-essai, web, android]
-    if: needs.preparer.outputs.deja_publiee != 'true'
+    # Sur une branche de travail, un échec du seul job Android ne bloque pas la
+    # release : elle sort sans APK, pour que la version reste testable sur les
+    # autres plateformes. Sur main et dev, toutes les plateformes sont exigées.
+    if: >-
+      always() && needs.preparer.outputs.deja_publiee != 'true' &&
+      needs.preparer.result == 'success' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.windows-essai.result == 'success' &&
+      needs.web.result == 'success' &&
+      (needs.android.result == 'success' ||
+       (needs.preparer.outputs.identifiant != 'main' && needs.preparer.outputs.identifiant != 'dev'))
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
