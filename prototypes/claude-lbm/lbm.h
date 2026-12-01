@@ -51,6 +51,7 @@ typedef struct {
     int w, h, L, hp, n;  /* monde w × h, bord d'une cellule de roche, ligne L = w + 2 */
     int off[9];          /* décalage mémoire de la voisine x + c_q */
     uint8_t *t, *nt, *drap, *pres, *mob, *ligne_conv, *ligne_ca, *ligne_eau, *act;
+    uint8_t *leve, *ligne_leve; /* eau soulevée par un grain (issue #14) */
     int32_t *m, *exc;
     uint8_t *nrec;
     float *rho, *eps, *epsn, *f[2];
@@ -78,6 +79,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
     s->t = calloc(n, 1); s->nt = calloc(n, 1); s->drap = calloc(n, 1); s->pres = calloc(n, 1); s->mob = calloc(n, 1);
     s->ligne_conv = calloc(s->hp, 1); s->ligne_ca = calloc(s->hp, 1);
     s->ligne_eau = calloc(s->hp, 1); s->act = calloc(s->hp, 1);
+    s->leve = calloc(n, 1); s->ligne_leve = calloc(s->hp, 1);
     s->m = calloc(n, 4); s->exc = calloc(n, 4); s->nrec = calloc(n, 1);
     s->rho = calloc(n, 4); s->eps = calloc(n, 4); s->epsn = calloc(n, 4);
     s->f[0] = calloc((size_t)9 * n, 4); s->f[1] = calloc((size_t)9 * n, 4);
@@ -85,6 +87,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
 }
 static void lbm_libere(lbm *s) {
     free(s->t); free(s->nt); free(s->drap); free(s->pres); free(s->mob); free(s->ligne_conv); free(s->ligne_ca); free(s->ligne_eau); free(s->act);
+    free(s->leve); free(s->ligne_leve);
     free(s->m); free(s->exc); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
 }
 static inline int idx(const lbm *s, int x, int y) { return (y + 1) * s->L + (x + 1); }
@@ -512,11 +515,12 @@ static void rend_eau_des_grains(lbm *s) {
 
 /* Surface de l'eau autour de la colonne du grain g (issue #14) : on suit la
  * plus haute cellule d'eau colonne par colonne, jusqu'à PORTEE colonnes de
- * chaque côté, en traversant au plus 3 colonnes de sable (le jet) et en
- * s'arrêtant au rivage ou à la roche. Renvoie la cellule d'interface de
- * surface la plus basse (la plus proche à égalité, côté droit d'abord aux
- * pas pairs), ou -1. */
-#define PORTEE 256
+ * chaque côté, en traversant au plus 16 colonnes de sable (le jet, même
+ * large) et en s'arrêtant au rivage ou à la roche. Renvoie la cellule
+ * d'interface de surface d'une masse d'eau (voisine fluide, pas une goutte)
+ * la plus basse (la plus proche à égalité, côté droit d'abord aux pas
+ * pairs), ou -1. */
+#define PORTEE 512
 static int surface_basse(const lbm *s, int g) {
     const int L = s->L, gx = g % L, gy = g / L;
     int best = -1, bestRow = -1, first = (s->pas & 2) ? 1 : -1;
@@ -527,7 +531,7 @@ static int surface_basse(const lbm *s, int g) {
             int c = gx + (k ? -first : first) * d, r = row[k];
             if (c < 1 || c > s->w) { ouvert[k] = 0; continue; }
             uint8_t t = s->t[r * L + c];
-            if (t == SABLE_L) { if (++sable[k] > 3) ouvert[k] = 0; continue; }
+            if (t == SABLE_L) { if (++sable[k] > 16) ouvert[k] = 0; continue; }
             sable[k] = 0;
             if (est_eau(t)) {
                 while (r > 1 && est_eau(s->t[(r - 1) * L + c])) r--;
@@ -538,7 +542,12 @@ static int surface_basse(const lbm *s, int g) {
             } else { ouvert[k] = 0; continue; }
             row[k] = r;
             int i = r * L + c;
-            if (s->t[i] == INTERF && s->t[i - L] == GAZ && r > bestRow) { bestRow = r; best = i; }
+            /* surface d'une masse d'eau (voisine fluide), pas une goutte */
+            if (s->t[i] == INTERF && s->t[i - L] == GAZ && r > bestRow) {
+                int masse = 0;
+                for (int q = 1; q < 9 && !masse; q++) masse = s->t[i + s->off[q]] == FLUIDE;
+                if (masse) { bestRow = r; best = i; }
+            }
         }
     return best;
 }
@@ -573,6 +582,60 @@ static void porte_a_la_surface(lbm *s) {
         }
     }
 }
+
+/* Eau soulevée dans un jet (issue #14). Quand un grain prend la place d'une
+ * cellule d'eau par l'échange habituel (jet large ou haché dont les trous se
+ * remplissent d'eau), l'eau monte dans la case du grain (marquée dans leve).
+ * Si elle n'y touche aucune cellule fluide (elle est au-dessus de la masse
+ * d'eau), que la colonne au-dessus n'est que du sable jusqu'au gaz (le jet,
+ * HAUT_JET cases au plus) et qu'il y a de l'eau sous le grain, elle
+ * remonterait le jet grain après grain : sa masse va au point le plus bas de
+ * la surface voisine (surface_basse) et la case devient du gaz, où le grain
+ * du dessus tombera. Passe séquentielle (lignes dans l'ordre) : déterministe. */
+#define HAUT_JET 16
+static void place_eau_soulevee(lbm *s) {
+    const int L = s->L;
+    for (int y = 1; y < s->hp - 1; y++) {
+        if (!s->ligne_leve[y]) continue;
+        s->ligne_leve[y] = 0;
+        for (int x = y * L + 1; x < y * L + L - 1; x++) {
+            if (!s->leve[x]) continue;
+            s->leve[x] = 0;
+            if (!est_eau(s->t[x])) continue;
+            /* au-dessus de la masse d'eau : sans voisine fluide, ou sur une
+             * ligne où l'eau n'est qu'une lame courte bordée de gaz (trou
+             * d'un jet haché) */
+            int ok = 1;
+            for (int q = 1; q < 9 && ok; q++) ok = s->t[x + s->off[q]] != FLUIDE;
+            if (!ok) {
+                ok = 1;
+                for (int sens = -1, n = 1; sens <= 1 && ok; sens += 2)
+                    for (int d = 1; ; d++) {
+                        uint8_t t = s->t[x + sens * d];
+                        if (t == GAZ) break;
+                        if (t == ROCHE_L || ++n >= 32) { ok = 0; break; }
+                    }
+            }
+            for (int c = x - L, k = 1; ok; c -= L, k++) {
+                if (s->t[c] == GAZ) break;
+                if (s->t[c] != SABLE_L || k >= HAUT_JET) ok = 0;
+            }
+            int bassin = 0;
+            for (int c = x + L, k = 0; ok && !bassin && k < HAUT_JET; c += L, k++) {
+                if (est_eau(s->t[c])) bassin = 1;
+                else if (s->t[c] != SABLE_L) break;
+            }
+            if (!bassin) continue;
+            int v = surface_basse(s, x);
+            if (v < 0 || v / L < y) continue;
+            s->m[v] += s->m[x];
+            s->eps[v] = fminf(fmaxf(s->m[v] / (s->rho[v] * UNF), 0.f), 1.f);
+            s->t[x] = GAZ; s->m[x] = 0; s->eps[x] = 0.f;
+            s->ligne_ca[y] = 1;
+        }
+    }
+}
+#undef HAUT_JET
 
 /* Air libre sur la ligne de la case a (issue #14) : au moins 10 cases de gaz
  * sur les 12 voisines (6 de chaque côté). Vrai juste au-dessus de la surface
@@ -632,9 +695,10 @@ static void phase_ca(lbm *s) {
     long ech = 0;
     /* grains mouillés restés sans receveuse : réessai tous les 16 pas de sable */
     int mouille = s->mouilles != 0 && (s->pas / s->ca_chaque) % 16 == 0;
-    #pragma omp parallel for schedule(dynamic, 4) reduction(+:ech) reduction(|:mouille)
+    int leves = 0;
+    #pragma omp parallel for schedule(dynamic, 4) reduction(+:ech) reduction(|:mouille) reduction(|:leves)
     for (int y = o; y < s->hp - 1; y += 2) {
-        int bouge = 0;
+        int bouge = 0, leve = 0;
         if (!(s->act[y] | s->act[y + 1])) { s->ligne_ca[y] = 0; s->ligne_ca[y + 1] = 0; continue; }
         for (int x = y * L + o; x + 1 < y * L + L; x += 2) {
             int ci[4] = {x, x + 1, x + L, x + L + 1};
@@ -679,7 +743,12 @@ static void phase_ca(lbm *s) {
 /* a : grain, b : eau sous lui, c : voisine de b sur sa ligne dans le bloc,
  * cote : c peut recevoir la goutte poussée de côté (chute verticale) */
 #define TOMBE(a, b, c, cote) do {                                              \
-                if (!ENTRE(a, b)) { DONNE(a, b); SW(a, b); }                    \
+                if (!ENTRE(a, b)) {                                             \
+                    DONNE(a, b);                                                \
+                    if (s->t[ci[p[a]]] == SABLE_L && est_eau(s->t[ci[p[b]]]))   \
+                        s->leve[ci[a]] = 1, leve = 1;                           \
+                    SW(a, b);                                                   \
+                }                                                               \
                 else if (NAPPE(b) && air_libre(s, ci[a])) { EMPORTE(a, b); SW(a, b); } \
                 else if (!GOUTTE(b) && NAPPE(c)) { CEDE(b, c); SW(a, b); }      \
                 else if ((cote) && WT(c) == 0) ROT(a, b, c);                   \
@@ -705,11 +774,13 @@ static void phase_ca(lbm *s) {
             if (p[0] != 0 || p[1] != 1 || p[2] != 2) { deplace_etat(s, ci, p); bouge = 1; ech++; }
             egoutte(s, ci, y, 0);
         }
+        if (leve) { s->ligne_leve[y] = 1; leves = 1; }
         s->ligne_ca[y] = (uint8_t)bouge;
         s->ligne_ca[y + 1] = (uint8_t)bouge;
     }
     if (o) s->ligne_ca[0] = 0;
     s->ca_echanges += ech;
+    if (leves) place_eau_soulevee(s);
     if (mouille) { porte_a_la_surface(s); rend_eau_des_grains(s); }
     /* réparation : une cellule fluide voisine du gaz devient interface */
     #pragma omp parallel for schedule(dynamic, 8)

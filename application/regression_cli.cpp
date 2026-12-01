@@ -7,7 +7,11 @@
 // l'entraîner le long du jet.
 //
 //   sandboxer-regression [--largeur 960] [--hauteur 540] [--pas 750] [--repos 500]
-//                        [--moteurs id,id] [--fils N] [--images prefixe]
+//                        [--vitesse 1] [--x 736] [--moteurs id,id] [--fils N] [--images prefixe]
+//
+// --vitesse reproduit la vitesse de lecture de la coquille : un dépôt par image
+// et « vitesse » pas par image (0.5 : deux dépôts par pas, 4 : un dépôt tous
+// les 4 pas). --x place le jet (en pixels d'une largeur de 960).
 //
 // Colonnes (y croît vers le bas, « surface » = plus haute ligne contenant de l'eau) :
 //   depart   surface au début ;
@@ -102,7 +106,8 @@ std::vector<int> surfaces(const std::vector<std::uint8_t>& g, int w, int h) {
 } // namespace
 
 int main(int argc, char** argv) {
-    int w = 960, h = 540, pas = 750, repos = 500;
+    int w = 960, h = 540, pas = 750, repos = 500, jetX = 736;
+    double vitesse = 1;
     std::string images;  // préfixe des images PPM, vide : aucune
     std::vector<std::string> ids;
     for (int i = 1; i < argc; ++i) {
@@ -113,6 +118,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--hauteur")) entier(h);
         else if (!std::strcmp(a, "--pas")) entier(pas);
         else if (!std::strcmp(a, "--repos")) entier(repos);
+        else if (!std::strcmp(a, "--x")) entier(jetX);
+        else if (!std::strcmp(a, "--vitesse") && v) { vitesse = std::atof(v); ++i; if (vitesse <= 0) vitesse = 1; }
         else if (!std::strcmp(a, "--fils")) { int n = 0; entier(n); sbx_fixer_fils(n); }
         else if (!std::strcmp(a, "--moteurs") && v) { ids = decouper(v); ++i; }
         else if (!std::strcmp(a, "--images") && v) { images = v; ++i; }
@@ -120,10 +127,10 @@ int main(int argc, char** argv) {
     }
     const sbx::Scene scene = sbx::construireScene(*sbx::trouverScene("chute"), w, h, 1);
     const SbxScene contrat = scene.contrat();
-    const int px = w * 736 / 960, py = h * 9 / 540, rayon = w / 384 > 1 ? w / 384 : 1;
+    const int px = w * jetX / 960, py = h * 9 / 540, rayon = w / 384 > 1 ? w / 384 : 1;
 
-    std::printf("Scénario eau-sable : chute %dx%d, %d pas avec un dépôt de sable par pas en (%d, %d), rayon %d, "
-                "puis %d pas de repos\n", w, h, pas, px, py, rayon, repos);
+    std::printf("Scénario eau-sable : chute %dx%d, %d pas à la vitesse x%g (un dépôt de sable par image) en (%d, %d), "
+                "rayon %d, puis %d pas de repos\n", w, h, pas, vitesse, px, py, rayon, repos);
     std::printf("%-18s %6s %6s %6s %6s %6s %6s %6s %6s %7s  %-34s %s\n", "moteur", "depart", "sans", "jet", "repos", "haute",
                 "relief", "eau", "sable", "ms/pas", "masse (debut -> fin)", "verdict");
     int echecs = 0;
@@ -148,9 +155,11 @@ int main(int argc, char** argv) {
         const std::vector<int> bassin = surfaces(g, w, h);
         const std::string masseDebut = statistique(m, monde);
         const auto t0 = std::chrono::steady_clock::now();
-        for (int s = 0; s < pas; ++s) {
+        double reste = 0;
+        for (int s = 0; s < pas;) {
             m.deposer(monde, px, py, rayon, SBX_SABLE);
-            m.avancer(monde, 1);
+            reste += vitesse;
+            for (; reste >= 1 && s < pas; reste -= 1, ++s) m.avancer(monde, 1);
         }
         const double msPas = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / pas;
         m.materiaux(monde, g.data());

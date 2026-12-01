@@ -1,5 +1,5 @@
 #include "world.hpp"
-#include "../../prototypes/claude/c/sim.h"
+#include "../../prototypes/claude/c/surface.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -79,6 +79,7 @@ void compareModes(int width, int height, bool initiallySleeping) {
     alternative.setTiled(true);
     grille reference{};
     std::vector<std::uint8_t> buffer(TAILLE_GRILLE(width, height));
+    std::vector<std::uint8_t> lifted(TAILLE_GRILLE(width, height)), rows(height + 2);
     grille_vide(&reference, width, height, buffer.data());
     auto set = [&](int x, int y, Material material, State state) {
         full.set(x, y, material, state);
@@ -110,7 +111,7 @@ void compareModes(int width, int height, bool initiallySleeping) {
         }
         if (step == 44 || step == 55)
             alternative.setTiled(step == 55);
-        pas_reference(&reference, 1, static_cast<std::uint32_t>(step));
+        pas_reference_surface(&reference, 1, static_cast<std::uint32_t>(step), lifted.data(), rows.data());
         full.step();
         alternative.step();
         check(full.cells() == alternative.cells(), "Matériaux différents entre parcours");

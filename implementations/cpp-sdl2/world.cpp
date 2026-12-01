@@ -106,7 +106,7 @@ bool World::confined(int cell) const {
 // column and crosses at most three columns of sand (the stream itself).
 // Returns -1 when the water has no surface nearby (enclosed water).
 int World::surfaceSpot(int tx, int ty, int first) const {
-    constexpr int kSurfaceReach = 256;
+    constexpr int kSurfaceReach = 512, kStreamSand = 16;
     const auto at = [&](int c, int r) { return materials_[r * width_ + c]; };
     int top = ty;
     while (top > 0 && at(tx, top - 1) == Material::Water) --top;
@@ -123,14 +123,18 @@ int World::surfaceSpot(int tx, int ty, int first) const {
             const auto m = at(c, r);
             if (m == Material::Sand) {
                 // Stream or grain inside the water: cross it, keep the row.
-                if (++sand[k] > 3) open[k] = false;
+                if (++sand[k] > kStreamSand) open[k] = false;
                 continue;
             }
             sand[k] = 0;
             if (m == Material::Water) {
                 while (r > 0 && at(c, r - 1) == Material::Water) --r;
             } else if (m == Material::Air) {
-                while (r + 1 < height_ && at(c, r + 1) == Material::Air) ++r;
+                // Down to the water, through the rows of a stream that falls
+                // in bands (at most kStreamSand cells of sand); else the shore.
+                int crossed = 0;
+                while (r + 1 < height_ && (at(c, r + 1) == Material::Air ||
+                                           (at(c, r + 1) == Material::Sand && ++crossed <= kStreamSand))) ++r;
                 if (r + 1 >= height_ || at(c, r + 1) != Material::Water) { open[k] = false; continue; }  // shore
                 ++r;
             } else {
@@ -159,21 +163,29 @@ void World::sink(int x, int y, int source, int dx) {
     const auto water = [&](int cell) { return materials_[cell] == Material::Water; };
     // Under water the grain's column above it reaches water before air (sand
     // pile, stream inside the pool): there the freed cell must refill with
-    // water, not leave an air bubble.
+    // water, not leave an air bubble. The scan goes up the whole column: a
+    // wide brush pours a dense stream, many cells of sand above the surface.
     bool underWater = false;
-    for (int r = y - 1; r >= 0 && r >= y - 16; --r) {
+    for (int r = y - 1; r >= 0; --r) {
         const auto m = materials_[r * width_ + x];
         if (m == Material::Air) break;
         if (m != Material::Sand) { underWater = true; break; }
-        if (r == y - 16) underWater = true;
     }
-    if (underWater || (x > 0 && water(source - 1)) || (x + 1 < width_ && water(source + 1))) {
+    if (underWater) {
         exchange(x, y, source, dx, 1);
         return;
     }
+    // The lowest point of the surface first, if it is not above the grain:
+    // even with water beside the grain (a wide stream lets water into its
+    // gaps), raising that water would let the next grains carry it up.
     const int tx = x + dx;
     const int side = preferredSide(target, tick_);
     int aside = surfaceSpot(tx, y + 1, side);
+    if (aside >= 0 && aside / width_ < y) aside = -1;
+    if (aside < 0 && ((x > 0 && water(source - 1)) || (x + 1 < width_ && water(source + 1)))) {
+        exchange(x, y, source, dx, 1);
+        return;
+    }
     if (aside < 0) for (int cell : {target, source}) {
         const int cx = cell == target ? tx : x;
         for (int s : {side, -side}) {
