@@ -95,8 +95,15 @@ jobs:
       - name: Le contrôle de masse de LBM détecte une fuite (issue 18)
         run: |
           # Une fuite volontaire de 4 096 unités par pas (environ 5 cellules en tout) doit faire échouer le scénario.
-          if SBX_LBM_FUITE=4096 ./build/sandboxer-regression --moteurs claude-lbm; then
-            echo "::error::La fuite de masse n'a pas été détectée"; exit 1
+          # L'échec attendu est celui du contrôle de masse (code 1 et « ECHEC masse ») :
+          # une autre erreur, par exemple un préréglage inconnu, fait échouer l'étape.
+          code=0
+          SBX_LBM_FUITE=4096 ./build/sandboxer-regression --moteurs claude-lbm | tee fuite-lbm.txt || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "::error::Code $code au lieu de 1 : la fuite de masse n'a pas été détectée, ou la régression n'a pas tourné"; exit 1
+          fi
+          if ! grep -q "ECHEC masse" fuite-lbm.txt || ! grep -q "masse exacte de claude-lbm" fuite-lbm.txt; then
+            echo "::error::La régression a échoué pour une autre raison qu'une perte de masse"; exit 1
           fi
       - name: Banc de la version
         # Toutes les combinaisons de réglages ; échoue si une ligne attendue manque.

@@ -17,8 +17,9 @@
 //            pas (pinceau de la coquille), puis 100 pas de repos ;
 //   bascule  mise à niveau coupée pendant 150 pas, puis remise pour 250 pas
 //            (changement d'un réglage à chaud).
-// --verifier échoue (code 1) si une empreinte diffère, ou si un préréglage
-// déterministe n'a aucune ligne dans le fichier.
+// --verifier échoue (code 1) si une empreinte diffère, si une ligne est en
+// double, ou s'il manque dans le fichier une des simulations que --ecrire
+// produit pour les préréglages déterministes.
 #include "configuration.hpp"
 #include "scenes.hpp"
 
@@ -119,6 +120,32 @@ void ecrire(const Ligne& l) {
                 l.scenario.c_str(), l.pas, l.materiaux, l.etat);
 }
 
+// Les simulations de référence attendues pour ces configurations : c'est la
+// liste que --ecrire produit et que --verifier exige en entier dans le fichier.
+bool attendues(const std::vector<std::string>& ids, std::vector<Ligne>& lignes, std::string& erreur) {
+    const int tailles[][2] = {{201, 113}, {320, 180}, {960, 540}};
+    for (const auto& id : ids) {
+        sbx::Configuration c;
+        if (!sbx::lireConfiguration(id, c, &erreur)) return false;
+        const int niveau = reglageNiveau(*c.moteur);
+        for (const auto& t : tailles)
+            for (int fils : {1, 2, 4})
+                for (const auto& def : sbx::scenes()) {
+                    std::vector<std::string> scenarios{"libre"};
+                    if (!std::strcmp(def.id, "chute")) scenarios.push_back("jet");
+                    if (niveau >= 0 && c.valeurs[std::size_t(niveau)] && (!std::strcmp(def.id, "barrage") || !std::strcmp(def.id, "u-ouvert")))
+                        scenarios.push_back("bascule");
+                    for (const auto& sc : scenarios) lignes.push_back(Ligne{id, def.id, sc, t[0], t[1], fils, 400});
+                }
+    }
+    return true;
+}
+
+std::string cle(const Ligne& l) {
+    return l.config + "\t" + l.scene + "\t" + std::to_string(l.largeur) + "\t" + std::to_string(l.hauteur) + "\t" +
+           std::to_string(l.fils) + "\t" + l.scenario + "\t" + std::to_string(l.pas);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -133,31 +160,26 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--moteurs") && v) { ids = decouper(v, ','); ++i; }
         else { std::fprintf(stderr, "Usage : %s --verifier fichier | --ecrire [--moteurs config,config]\n", argv[0]); return 2; }
     }
-    // Préréglages dont la grille ne dépend pas du nombre de fils.
+    // Configurations de référence : les préréglages dont la grille ne dépend pas
+    // du nombre de fils,
     std::vector<std::string> deterministes;
     for (const auto& c : sbx::prereglages()) if (c.moteur->capacites & SBX_DETERMINISTE) deterministes.push_back(c.id());
+    // Les anciens moteurs dans leur mode coupé (tuiles, passe de mise à niveau
+    // ou passe de surface coupées), désignés par la configuration équivalente.
+    for (const char* id : {"margolus:etat=non+tuiles=non+surface=non+niveau=aucun",
+                           "margolus:etat=oui+tuiles=non+surface=oui+niveau=aucun",
+                           "margolus:etat=oui+tuiles=oui+surface=oui+niveau=aucun", "pixels:niveau=aucun"})
+        deterministes.push_back(id);
 
     if (ecrit) {
         if (ids.empty()) ids = deterministes;
-        const int tailles[][2] = {{201, 113}, {320, 180}, {960, 540}};
-        for (const auto& id : ids)
-            for (const auto& t : tailles)
-                for (int fils : {1, 2, 4})
-                    for (const auto& def : sbx::scenes()) {
-                        std::vector<std::string> scenarios{"libre"};
-                        if (!std::strcmp(def.id, "chute")) scenarios.push_back("jet");
-                        sbx::Configuration c;
-                        std::string erreur;
-                        if (!sbx::lireConfiguration(id, c, &erreur)) { std::fprintf(stderr, "%s\n", erreur.c_str()); return 2; }
-                        const int niveau = reglageNiveau(*c.moteur);
-                        if (niveau >= 0 && c.valeurs[std::size_t(niveau)] && (!std::strcmp(def.id, "barrage") || !std::strcmp(def.id, "u-ouvert")))
-                            scenarios.push_back("bascule");
-                        for (const auto& sc : scenarios) {
-                            Ligne l{id, def.id, sc, t[0], t[1], fils, 400};
-                            if (!rejouer(l, erreur)) { std::fprintf(stderr, "%s : %s\n", id.c_str(), erreur.c_str()); return 1; }
-                            ecrire(l);
-                        }
-                    }
+        std::vector<Ligne> lignes;
+        std::string erreur;
+        if (!attendues(ids, lignes, erreur)) { std::fprintf(stderr, "%s\n", erreur.c_str()); return 2; }
+        for (auto& l : lignes) {
+            if (!rejouer(l, erreur)) { std::fprintf(stderr, "%s : %s\n", l.config.c_str(), erreur.c_str()); return 1; }
+            ecrire(l);
+        }
         return 0;
     }
     if (fichier.empty()) { std::fprintf(stderr, "Usage : %s --verifier fichier | --ecrire [--moteurs config,config]\n", argv[0]); return 2; }
@@ -176,7 +198,11 @@ int main(int argc, char** argv) {
         Ligne obtenu = attendu;
         std::string erreur;
         ++lignes;
-        vus.insert(attendu.config);
+        if (!vus.insert(cle(attendu)).second) {
+            ++echecs;
+            std::printf("DOUBLON\t%s\n", texte.c_str());
+            continue;
+        }
         if (!rejouer(obtenu, erreur)) {
             ++echecs;
             std::printf("ECHEC\t%s\t%s\n", texte.c_str(), erreur.c_str());
@@ -185,8 +211,18 @@ int main(int argc, char** argv) {
             std::printf("DIFFERENT\t%s\tobtenu %08x %08x\n", texte.c_str(), obtenu.materiaux, obtenu.etat);
         }
     }
-    for (const auto& id : deterministes)
-        if (!vus.count(id)) { ++echecs; std::printf("MANQUE\t%s\taucune ligne de référence pour ce préréglage\n", id.c_str()); }
+    // Couverture : chaque simulation attendue doit avoir sa ligne de référence.
+    std::vector<Ligne> voulues;
+    std::string erreur;
+    if (!attendues(deterministes, voulues, erreur)) { std::fprintf(stderr, "%s\n", erreur.c_str()); return 2; }
+    int manquantes = 0;
+    for (const auto& l : voulues)
+        if (!vus.count(cle(l))) {
+            ++echecs;
+            if (++manquantes <= 20) std::printf("MANQUE\t%s\n", cle(l).c_str());
+        }
+    if (manquantes > 20) std::printf("MANQUE\t... et %d autres\n", manquantes - 20);
+    std::printf("Couverture : %zu références attendues, %d manquantes\n", voulues.size(), manquantes);
     std::printf("%d lignes rejouées, %d échecs\n", lignes, echecs);
     return echecs ? 1 : 0;
 }

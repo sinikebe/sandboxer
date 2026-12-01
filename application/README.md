@@ -52,7 +52,7 @@ Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](mot
 - Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » lance le banc sur toutes les combinaisons préréglage × scène du banc et copie le rapport dans le presse-papiers.
+- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (27 configurations × 2 scènes, soit 54 lignes, comme `sandboxer-banc --matrice`), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. La mesure dure plus longtemps qu’avec les seuls préréglages.
 
 Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 

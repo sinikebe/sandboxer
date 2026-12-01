@@ -265,6 +265,8 @@ private:
         sbx::ProtocoleBanc p;
         p.largeur = largeur(); p.hauteur = hauteur(); p.graine = graine_;
         p.echauffement = 100; p.mesures = 300;
+        // Toutes les combinaisons de réglages, quel que soit le moteur affiché (issue #33).
+        p.matrice = true;
         banc_ = std::make_unique<sbx::Banc>(p);
         message_ = "MESURE EN COURS";
     }
