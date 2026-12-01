@@ -185,16 +185,19 @@ class World {
             return;
         int64_t n = 0;
         Vec sum{};
+        std::vector<int> wetCells;
         domain.pixelsInDisc(x, y, r, [&](int i, int j, Vec p) {
             if (pixel(i, j).materiau != SBX_AIR)
                 return;
             if (mat == SBX_EAU)
-                put(domain.index(p), 1, 180);
+                wetCells.push_back(domain.index(p));
             else {
                 ++n;
                 sum += p;
             }
         });
+        for (int k : wetCells)
+            put(k, 1, 180);
         if (n)
             solid.add(sum / double(n), n, 220);
     }
