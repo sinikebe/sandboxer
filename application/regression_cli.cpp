@@ -107,6 +107,23 @@ std::vector<int> surfaces(const std::vector<std::uint8_t>& g, int w, int h) {
     return r;
 }
 
+// Pour des grains dessinés à l'échelle, une ligne de visée peut rencontrer
+// du sable puis de l'eau interstitielle. La surface libre est en contact avec
+// l'air extérieur et couvre une colonne d'eau, hors films d'un seul pixel.
+// Le contrôle indépendant de l'eau dans le jet compte toujours chaque pixel.
+std::vector<int> surfacesLibres(const std::vector<std::uint8_t>& g,int w,int h) {
+    std::vector<int> libre(w,-1);
+    const int profondeur=std::max(2,h/64);
+    for(int x=0;x<w;++x) {
+        int y=0;
+        while(y<h && g[std::size_t(y)*w+x]==SBX_AIR) ++y;
+        int fin=y;
+        while(fin<h && fin<y+profondeur && g[std::size_t(fin)*w+x]==SBX_EAU) ++fin;
+        if(fin-y==profondeur) libre[x]=y;
+    }
+    return libre;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -161,6 +178,8 @@ int main(int argc, char** argv) {
         m.materiaux(monde, g.data());
         const Etat depart = mesurer(g, w, h);
         const std::vector<int> bassin = surfaces(g, w, h);
+        const bool poreux = m.capacites & SBX_MILIEU_POREUX;
+        const auto bassinLibre = poreux ? surfacesLibres(g,w,h) : std::vector<int>{};
         const std::string masseDebut = statistique(m, monde);
         // Masse exacte du moteur, s'il en donne une (issue #18).
         const std::int64_t masse0 = m.masse_eau ? m.masse_eau(monde) : 0;
@@ -182,7 +201,17 @@ int main(int argc, char** argv) {
             for (int x = 0; x < w; ++x)
                 if (bassin[x] >= 0 && fin[x] >= 0) { haut = std::min(haut, fin[x]); bas = std::max(bas, fin[x]); }
         }
-        const int relief = bas >= haut ? bas - haut : 0;
+        const int reliefBrut = bas >= haut ? bas - haut : 0;
+        int relief = reliefBrut, colonnes = 0;
+        if (poreux) {
+            const auto libre = surfacesLibres(g,w,h);
+            haut=h; bas=-1;
+            for(int x=0;x<w;++x) if(bassinLibre[x]>=0 && libre[x]>=0) {
+                ++colonnes;
+                haut=std::min(haut,libre[x]); bas=std::max(bas,libre[x]);
+            }
+            relief=bas>=haut ? bas-haut : h;
+        }
         if (!images.empty()) ecrireImage(images + nom + "-jet.ppm", g, w, h);
         m.avancer(monde, repos);
         m.materiaux(monde, g.data());
@@ -196,12 +225,13 @@ int main(int argc, char** argv) {
         // nombre de cellules d'eau visibles.
         const bool masseOk = m.masse_eau ? masse1 == masse0 && masse2 == masse0
                                          : jet.eau == depart.eau && fin.eau == depart.eau;
-        const bool plat = relief <= h / 12;
+        const bool plat = relief <= h / 12 && (!poreux || colonnes >= std::max(1,w/128));
         const bool ok = haute == 0 && plat && masseOk;
         echecs += !ok;
         std::printf("%-18s %6d %6d %6d %6d %6ld %6d %+6ld %6ld %7.3f  %-34s %s\n", nom.c_str(), depart.surface, sans.surface,
                     jet.surface, fin.surface, haute, relief, fin.eau - depart.eau, fin.sable - depart.sable, msPas, masse.c_str(),
                     ok ? "ok" : !masseOk ? "ECHEC masse" : haute ? "ECHEC eau dans le jet" : "ECHEC bosse");
+        if (poreux) std::printf("    surface libre : %d colonnes en eau, relief %d ; relief avec eau interstitielle : %d\n", colonnes, relief, reliefBrut);
         if (m.masse_eau && !masseOk)
             std::printf("    masse exacte de %s : %lld au début, %lld à la fin du versement (%+lld), %lld à la fin du repos (%+lld)\n",
                         nom.c_str(), static_cast<long long>(masse0), static_cast<long long>(masse1),

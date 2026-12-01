@@ -745,6 +745,7 @@ void imageWeb(void* c) {
 
 int main(int argc, char** argv) {
     sbx::Configuration config = sbx::prereglages().front();
+    if (*SBX_PROTOTYPE && !sbx::lireConfiguration(SBX_PROTOTYPE, config)) return 2;
     int scene = 0, taille = 2;
     bool fumee = false, aPropos = false;
     for (int i = 1; i < argc; ++i) {

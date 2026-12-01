@@ -37,6 +37,7 @@ typedef struct {
 /* Capacités */
 enum {
     SBX_ETAT_LOCAL = 1,    /* sait porter température et humidité par pixel (selon ses réglages) */
+    SBX_MILIEU_POREUX = 4, /* grains et eau interstitielle visibles dans la même maille */
     SBX_DETERMINISTE = 2,  /* même scène, même graine, même nombre de pas : même grille, quel que soit le nombre de fils */
 };
 
