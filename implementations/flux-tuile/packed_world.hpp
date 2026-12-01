@@ -39,8 +39,10 @@ private:
     int paddedIndex(int x, int y) const;
     void wakeCell(int x, int y);
     void wakeOpposite(int tileX, int tileY, int phase, const TileUpdate& change);
-    BlockUpdate stepBlock(int x, int y, std::uint32_t salt);
-    TileUpdate stepTile(int tileX, int tileY, int phase, std::uint32_t salt);
+    BlockUpdate stepBlock(int x, int y, std::uint32_t salt, std::vector<int>& lifted);
+    TileUpdate stepTile(int tileX, int tileY, int phase, std::uint32_t salt, std::vector<int>& lifted);
+    int destinationLiftedWater(int x, int y, std::uint32_t salt, int& top) const;
+    void placeLiftedWater(std::uint32_t tick);
 
     int width_;
     int height_;
@@ -52,6 +54,8 @@ private:
     mutable std::vector<sandboxer::Material> materialView_;
     std::array<std::vector<std::uint8_t>, 2> activeTiles_;
     std::vector<TileUpdate> changes_;
+    std::vector<std::vector<int>> liftedByTile_;
+    std::vector<int> lifted_;
     int visitedTiles_ = 0;
     std::uint32_t tick_ = 0;
 };

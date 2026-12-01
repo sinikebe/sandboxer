@@ -1,6 +1,6 @@
 #include "packed_world.hpp"
 
-#include "../../prototypes/claude/c/sim.h"
+#include "../../prototypes/claude/c/surface.h"
 
 #include <algorithm>
 #include <array>
@@ -72,7 +72,7 @@ PackedWorld::PackedWorld(int width, int height)
     : width_(width), height_(height), stride_(checkedStride(width, height)),
       tileColumns_(1 + width / TileSize), tileRows_(1 + height / TileSize),
       area_(width * height), cells_(static_cast<std::size_t>(area_) + 1, pack(Material::Air, {})),
-      materialView_(area_), changes_(tileColumns_ * tileRows_) {
+      materialView_(area_), changes_(tileColumns_ * tileRows_), liftedByTile_(changes_.size()) {
     cells_.back() = pack(Material::Rock, {});
     for (auto& mask : activeTiles_) mask.resize(changes_.size());
 }
@@ -113,7 +113,7 @@ void PackedWorld::set(int x, int y, Material material, State state) {
     cells_[cell] = pack(material, state);
 }
 
-PackedWorld::BlockUpdate PackedWorld::stepBlock(int x, int y, std::uint32_t salt) {
+PackedWorld::BlockUpdate PackedWorld::stepBlock(int x, int y, std::uint32_t salt, std::vector<int>& lifted) {
     std::array<int, 4> indices;
     if (x > 0 && x < width_ && y > 0 && y < height_) {
         const int top = (y - 1) * width_ + x - 1;
@@ -133,11 +133,15 @@ PackedWorld::BlockUpdate PackedWorld::stepBlock(int x, int y, std::uint32_t salt
     for (unsigned slot = 0; slot < 4; ++slot) {
         const unsigned source = (sources >> (slot * 2)) & 3u;
         if (source != slot) cells_[indices[slot]] = before[source];
+        if (slot < 2 && (before[slot] & 3u) == SABLE && (before[source] & 3u) == EAU &&
+            indices[slot] < area_)
+            lifted.push_back(indices[slot]);
     }
     return BlockUpdate::Moved;
 }
 
-PackedWorld::TileUpdate PackedWorld::stepTile(int tileX, int tileY, int phase, std::uint32_t salt) {
+PackedWorld::TileUpdate PackedWorld::stepTile(int tileX, int tileY, int phase, std::uint32_t salt,
+                                              std::vector<int>& lifted) {
     const int left = tileX * TileSize, top = tileY * TileSize;
     const int right = std::min(left + TileSize, width_ + 1);
     const int bottom = std::min(top + TileSize, height_ + 1);
@@ -146,7 +150,7 @@ PackedWorld::TileUpdate PackedWorld::stepTile(int tileX, int tileY, int phase, s
     TileUpdate change;
     for (int y = top + phase; y < bottom; y += 2)
         for (int x = left + phase; x < right; x += 2) {
-            const auto update = stepBlock(x, y, salt);
+            const auto update = stepBlock(x, y, salt, lifted);
             change.mayMove |= update != BlockUpdate::Inert;
             if (update == BlockUpdate::Moved) {
                 change.moved = true;
@@ -170,29 +174,115 @@ void PackedWorld::wakeOpposite(int tileX, int tileY, int phase, const TileUpdate
     if (validX && validY && change.corner) other[y * tileColumns_ + x] = 1;
 }
 
+// Match the Margolus surface pass without expanding the compact cells into a
+// full material grid. Each lookup reads the material bits of one cell.
+int PackedWorld::destinationLiftedWater(int x, int y, std::uint32_t salt, int& top) const {
+    const auto at = [&](int cx, int cy) { return materialAtIndex(cy * width_ + cx); };
+    if (at(x, y) != Material::Water) return -1;
+    int row = y - 1;
+    for (; row >= 0; --row) {
+        const auto material = at(x, row);
+        if (material == Material::Air) break;
+        if (material != Material::Sand || row == y - HAUTEUR_JET) return -1;
+    }
+    top = row + 1 < y ? row + 1 : y;
+    bool basin = (x > 0 && at(x - 1, y) == Material::Water) ||
+                 (x + 1 < width_ && at(x + 1, y) == Material::Water);
+    for (int below = y + 1; !basin && below < height_ && below <= y + HAUTEUR_JET; ++below) {
+        const auto material = at(x, below);
+        if (material == Material::Water) basin = true;
+        else if (material != Material::Sand) break;
+    }
+    if (!basin) return -1;
+
+    const int first = (hash32(static_cast<std::uint32_t>(y * width_ + x) ^ salt) & 1u) ? 1 : -1;
+    int best = -1, bestRow = -1;
+    int rows[2] = {y, y}, sand[2] = {0, 0};
+    bool open[2] = {true, true};
+    for (int distance = 1; distance <= PORTEE_SURFACE && (open[0] || open[1]); ++distance)
+        for (int side = 0; side < 2; ++side) {
+            if (!open[side]) continue;
+            const int cx = x + (side == 0 ? first : -first) * distance;
+            if (cx < 0 || cx >= width_) { open[side] = false; continue; }
+            int cy = rows[side];
+            const auto material = at(cx, cy);
+            if (material == Material::Sand) {
+                if (++sand[side] > SABLE_TRAVERSE) open[side] = false;
+                continue;
+            }
+            sand[side] = 0;
+            if (material == Material::Water) {
+                while (cy > 0 && at(cx, cy - 1) == Material::Water) --cy;
+            } else if (material == Material::Air) {
+                while (cy + 1 < height_ && at(cx, cy + 1) == Material::Air) ++cy;
+                if (cy + 1 >= height_ || at(cx, cy + 1) != Material::Water) {
+                    open[side] = false;
+                    continue;
+                }
+                ++cy;
+            } else {
+                open[side] = false;
+                continue;
+            }
+            rows[side] = cy;
+            if (cy > 0 && at(cx, cy - 1) == Material::Air && cy > bestRow) {
+                bestRow = cy;
+                best = (cy - 1) * width_ + cx;
+            }
+        }
+    return best >= 0 && best / width_ >= top ? best : -1;
+}
+
+void PackedWorld::placeLiftedWater(std::uint32_t tick) {
+    lifted_.clear();
+    for (const auto& tile : liftedByTile_)
+        lifted_.insert(lifted_.end(), tile.begin(), tile.end());
+    if (lifted_.empty()) return;
+    std::sort(lifted_.begin(), lifted_.end());
+    const auto salt = sel_surface(1, tick);
+    for (int cell : lifted_) {
+        const int x = cell % width_, y = cell / width_;
+        int top;
+        const int to = destinationLiftedWater(x, y, salt, top);
+        if (to < 0) continue;
+        const std::uint32_t water = cells_[cell], air = cells_[to];
+        cells_[to] = water;
+        for (int row = y; row > top; --row)
+            cells_[row * width_ + x] = cells_[(row - 1) * width_ + x];
+        cells_[top * width_ + x] = air;
+        for (int row = top; row <= y; ++row) wakeCell(x + 1, row + 1);
+        wakeCell(to % width_ + 1, to / width_ + 1);
+    }
+}
+
 void PackedWorld::step() {
     const int phase = tick_ & 1u;
+    const std::uint32_t tick = tick_;
     const std::uint32_t salt = sel_du_pas(1, tick_++);
     auto& active = activeTiles_[phase];
     const int tileCount = static_cast<int>(active.size());
 #ifdef _OPENMP
     const int activeCount = static_cast<int>(std::count(active.begin(), active.end(), std::uint8_t{1}));
 #endif
-    int visited = 0;
+    int visited = 0, liftedEvents = 0;
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(static) if(activeCount >= 64) reduction(+:visited)
+    #pragma omp parallel for schedule(static) if(activeCount >= 64) reduction(+:visited,liftedEvents)
 #endif
     for (int tile = 0; tile < tileCount; ++tile) {
+        auto& lifted = liftedByTile_[tile];
+        lifted.clear();
         if (!active[tile]) { changes_[tile] = {}; continue; }
         const int tileX = tile % tileColumns_, tileY = tile / tileColumns_;
-        const auto change = stepTile(tileX, tileY, phase, salt);
+        const auto change = stepTile(tileX, tileY, phase, salt, lifted);
         changes_[tile] = change;
         active[tile] = change.mayMove;
+        liftedEvents += static_cast<int>(lifted.size());
         ++visited;
     }
     for (int tile = 0; tile < tileCount; ++tile)
         if (changes_[tile].moved)
             wakeOpposite(tile % tileColumns_, tile / tileColumns_, phase, changes_[tile]);
+    if (liftedEvents) placeLiftedWater(tick);
     visitedTiles_ = visited;
 }
 

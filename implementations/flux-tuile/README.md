@@ -1,6 +1,6 @@
 # Prototype C++ Flux Tuile
 
-Ce moteur expérimental est livré uniquement sur la branche `prototype/flux-tuile`.
+Ce moteur expérimental est disponible dans l'application de test.
 Dans l'application de test, choisir **C++ FLUX TUILE**. La touche **M** permet
 de désactiver ou de réactiver la passe de pression pendant la simulation.
 
@@ -10,6 +10,9 @@ de désactiver ou de réactiver la passe de pression pendant la simulation.
   de 32 bits. Les échanges de blocs Margolus 2 × 2 déplacent les trois valeurs
   ensemble. Les tuiles de 32 × 32 au repos ne sont pas parcourues ; les tuiles
   actives peuvent être traitées en parallèle.
+- Quand un grain soulève de l'eau au bord d'un bassin, la passe de surface du
+  moteur Margolus déplace cette eau vers la surface et fait descendre le jet de
+  sable. Elle évite que l'eau remonte le long du jet.
 - La pression agit à l'échelle d'une nappe d'eau. Une longue rangée d'eau
   déclenche une recherche de sa composante connexe, y compris à travers les
   passages étroits. La passe échange un pixel d'eau d'une surface haute avec
