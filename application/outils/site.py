@@ -78,7 +78,7 @@ def main(sortie):
             os.makedirs(os.path.join(sortie, ident), exist_ok=True)
             with open(os.path.join(sortie, ident, "index.html"), "w") as f:
                 f.write(redirection(f"{derniere['build']}/"))
-    defaut = os.environ.get("BRANCHE_PAR_DEFAUT", "conception")
+    defaut = os.environ.get("BRANCHE_PAR_DEFAUT", "main")
     racine = next((b for b in ("main", "dev", defaut) if any(v["chemin"] for v in versions.get(b, []))), None)
     with open(os.path.join(sortie, "index.html"), "w") as f:
         f.write(redirection(f"{racine}/") if racine else "<!doctype html><meta charset='utf-8'><p>Aucune version publiée.</p>\n")
