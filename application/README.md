@@ -9,6 +9,7 @@ Une seule application par plateforme qui contient tous les moteurs du simulateur
 | `cpp-pixels` | C++ pixels (« Sable et eau ») | `implementations/cpp-sdl2` |
 | `cpp-margolus-etat` | C++ Margolus avec état local et tuiles | `implementations/margolus-etat` |
 | `cpp-vases` | C++ vases communicants | `implementations/vases-communicants` |
+| `cpp-flux-tuile` | C++ tuiles actives, pression conservative et inertie locale (expérimental) | `implementations/flux-tuile` |
 | `claude-margolus` | Claude Margolus (version CPU) | `prototypes/claude` |
 | `claude-pression` | Claude Margolus + passe de pression | `prototypes/claude-pression` |
 | `claude-lbm` | Claude LBM à surface libre, sable en pixels | `prototypes/claude-lbm` |

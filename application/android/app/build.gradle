@@ -3,7 +3,7 @@ plugins {
 }
 
 // Application de test Android : la coquille SDL2 commune (libmain.so) avec les
-// six moteurs, et l'écran Versions en Java. Tous les APK portent le même
+// moteurs du registre, et l'écran Versions en Java. Tous les APK portent le même
 // versionCode : passer à une version plus ancienne reste une mise à jour.
 
 def sdl = rootProject.file("vendor/SDL2-2.32.10")
