@@ -19,7 +19,7 @@ Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Mar
 
 Les documents de conception et les problèmes se rédigent dans des issues GitHub du dépôt, et non plus dans des fichiers Markdown de `conception/`. Une issue par sujet, avec son contexte, les choix faits et une liste de points à vérifier. Les anciens fichiers de `conception/` ont été migrés dans les issues #19 à #28 (besoin : #19, choix techniques : #20) ; les nouvelles décisions et remarques vont dans les issues.
 
-Chaque pull request est liée aux issues qu’elle corrige, pour qu’elles se ferment à la fusion. Écrire un mot-clé de fermeture par issue dans la description (« Closes #12 »), puis vérifier que l’issue apparaît dans la rubrique « Development » de la pull request : pour une pull request qui vise `dev`, le mot-clé ne crée pas le lien, il faut l’ajouter dans cette rubrique. Ne lier ainsi qu’une issue entièrement corrigée ; sinon écrire « Refs #12 » et dire ce qui reste.
+Les issues se ferment quand le code arrive dans `main`. Une pull request vers `dev` cite chaque issue qu’elle corrige entièrement avec un mot-clé de fermeture dans sa description (« Closes #12 ») ; sinon écrire « Refs #12 » et dire ce qui reste. La pull request de `dev` vers `main` reprend les lignes « Closes » de toutes les pull requests qu’elle apporte : c’est à cette fusion que GitHub ferme les issues.
 
 ## Notes de mise à jour dans les messages de commit
 
