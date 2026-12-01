@@ -1,0 +1,49 @@
+# Ferme les issues liées à une pull request fusionnée dans dev.
+# GitHub ne ferme tout seul les issues (« Closes #12 ») que pour une fusion dans
+# la branche par défaut, main. Les branches de travail reviennent dans dev : ce
+# workflow fait donc la même chose pour dev, à partir des mots-clés de fermeture
+# écrits dans la description de la pull request.
+name: Fermer les issues liées
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [dev]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  fermer:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fermer les issues citées avec un mot-clé de fermeture
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPOT: ${{ github.repository }}
+          NUMERO: ${{ github.event.pull_request.number }}
+          CORPS: ${{ github.event.pull_request.body }}
+        run: |
+          # Mots-clés reconnus par GitHub : close, closes, closed, fix, fixes,
+          # fixed, resolve, resolves, resolved, suivis de « #numéro ».
+          numeros=$(printf '%s\n' "$CORPS" \
+            | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]+#[0-9]+' \
+            | grep -oE '[0-9]+$' | sort -un || true)
+          if [ -z "$numeros" ]; then
+            echo "Aucune issue liée par un mot-clé de fermeture."
+            exit 0
+          fi
+          for n in $numeros; do
+            infos=$(gh api "repos/$DEPOT/issues/$n" --jq '[.state, (has("pull_request")|tostring)] | join(" ")' 2>/dev/null || true)
+            if [ "$infos" != "open false" ]; then
+              echo "#$n : ignorée (${infos:-introuvable})."
+              continue
+            fi
+            gh api -X POST "repos/$DEPOT/issues/$n/comments" \
+              -f body="Corrigée par la pull request #$NUMERO, fusionnée dans \`dev\`." > /dev/null
+            gh api -X PATCH "repos/$DEPOT/issues/$n" -f state=closed -f state_reason=completed > /dev/null
+            echo "#$n : fermée."
+          done
