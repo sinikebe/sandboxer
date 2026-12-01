@@ -5,4 +5,7 @@ set(SBX_MOTEURS
     margolus    moteurs/margolus.cpp
     pixels      moteurs/pixels.cpp
     lbm         moteurs/lbm.c
+    lgca    moteurs/lgca.cpp
 )
+
+set(SBX_PROTOTYPE "lgca-thermique")
