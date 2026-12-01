@@ -7,7 +7,7 @@ static int echecs = 0;
 
 static long compte_eau(const uint8_t *c, int n) { long k = 0; for (int i = 0; i < n; i++) k += c[i] == 1; return k; }
 
-/* Critère de besoin.md : récipient d'un pixel de large. */
+/* Critère du besoin (issue #19) : récipient d'un pixel de large. */
 static void test_conteneur(void) {
     enum { W = 9, H = 20, X = 4 };
     static uint8_t c[W * H];

@@ -1,6 +1,6 @@
 # Application de test Sandboxer
 
-Une seule application par plateforme qui contient tous les moteurs du simulateur, avec les mêmes scènes, le même pinceau et le même banc de mesure. Suivi : issue [#7](https://github.com/sinikebe/sandboxer/issues/7). Conception : [conception/application-de-test.md](../conception/application-de-test.md).
+Une seule application par plateforme qui contient tous les moteurs du simulateur, avec les mêmes scènes, le même pinceau et le même banc de mesure. Suivi : issue [#7](https://github.com/sinikebe/sandboxer/issues/7). Conception : issues [#26](https://github.com/sinikebe/sandboxer/issues/26), [#27](https://github.com/sinikebe/sandboxer/issues/27) et [#28](https://github.com/sinikebe/sandboxer/issues/28).
 
 ## Moteurs
 
@@ -9,6 +9,7 @@ Une seule application par plateforme qui contient tous les moteurs du simulateur
 | `cpp-pixels` | C++ pixels (« Sable et eau ») | `implementations/cpp-sdl2` |
 | `cpp-margolus-etat` | C++ Margolus avec état local et tuiles | `implementations/margolus-etat` |
 | `cpp-vases` | C++ vases communicants | `implementations/vases-communicants` |
+| `cpp-flux-tuile` | C++ tuiles actives, pression conservative et inertie locale (expérimental) | `implementations/flux-tuile` |
 | `claude-margolus` | Claude Margolus (version CPU) | `prototypes/claude` |
 | `claude-pression` | Claude Margolus + passe de pression | `prototypes/claude-pression` |
 | `claude-lbm` | Claude LBM à surface libre, sable en pixels | `prototypes/claude-lbm` |
@@ -59,6 +60,15 @@ Les APK sont signés par une clé privée gardée dans les secrets de l’intég
 ```sh
 sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000] \
                [--scenes chute,nuage] [--moteurs claude-margolus,cpp-vases] [--fils N] [--graine 1]
+```
+
+## Vérification de régression
+
+`sandboxer-regression` rejoue sans fenêtre le défaut de l’issue [#14](https://github.com/sinikebe/sandboxer/issues/14) : scène `chute`, un dépôt de sable par pas au-dessus du bassin pendant 750 pas, puis 500 pas de repos. Il échoue si de l’eau monte dans le tiers supérieur du monde le long du jet, si la surface du bassin n’est plus plane (relief de plus d’un douzième de la hauteur), ou si le nombre de cellules d’eau change (Claude LBM : masse exacte du moteur affichée à la place). Il donne aussi le temps moyen d’un pas pendant le versement. `--vitesse` reproduit la vitesse de lecture de la coquille (un dépôt par image, `0.5` : deux dépôts par pas, `4` : un dépôt tous les 4 pas) et `--x` déplace le jet. L’intégration continue le lance à 960 × 540, à 320 × 180 et à 1920 × 1080, où le pinceau plus large verse un jet épais.
+
+```sh
+sandboxer-regression [--largeur 960] [--hauteur 540] [--pas 750] [--repos 500] [--vitesse 1] [--x 736]
+                     [--moteurs id,id] [--fils N] [--images prefixe]
 ```
 
 ## Compiler

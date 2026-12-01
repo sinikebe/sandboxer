@@ -1,6 +1,6 @@
 #include "world.hpp"
 
-#include "../../prototypes/claude/c/sim.h"
+#include "../../prototypes/claude/c/surface.h"
 
 #include <algorithm>
 #include <limits>
@@ -155,6 +155,10 @@ World::BlockUpdate World::stepBlock(int x, int y, std::uint32_t salt) {
         const int target = cells[slot];
         materials_[target] = static_cast<Material>((pattern >> (2 * source)) & 3u);
         states_[target] = before[source];
+        // Water lifted into a grain's place in the top row (issue #14).
+        if (slot < 2 && ((pattern >> (2 * slot)) & 3u) == SABLE && ((pattern >> (2 * source)) & 3u) == EAU &&
+            target < static_cast<int>(materials_.size()))
+            lifted_.push_back(target);
     }
     return BlockUpdate::Moved;
 }
@@ -201,8 +205,46 @@ void World::wakeOppositeTiles(int tileX, int tileY, int phase, const TileUpdate&
     if (wakeX && wakeY && change.movedAtCorner) opposite[adjacentY * tileColumns_ + adjacentX] = true;
 }
 
+// Sand entering water from a stream lifts the water into the air; send it to the
+// lowest point of the surface nearby instead (surface.h, same order and result
+// as the C engine).
+void World::placeLiftedWater(std::uint32_t tick) {
+    // Too many cases for a stream (a falling cloud): skip, as surface.h does.
+    if (lifted_.empty() || static_cast<long>(lifted_.size()) * CAS_PAR_COLONNE > width_) {
+        lifted_.clear();
+        return;
+    }
+    std::sort(lifted_.begin(), lifted_.end());
+    const std::uint32_t salt = sel_surface(1, tick);
+    const auto* cells = reinterpret_cast<const std::uint8_t*>(materials_.data());
+    long budget = static_cast<long>(BUDGET_SURFACE) * width_;
+    for (int cell : lifted_) {
+        const int x = cell % width_, y = cell / width_;
+        int top;
+        const int to = destination_eau_soulevee(cells, width_, width_, height_, x, y, salt, &top, &budget);
+        if (to < 0) continue;
+        // The water goes to the surface, the stream above it drops one cell and
+        // the air from the surface takes the top of the stream.
+        const State water = states_[cell], air = states_[to];
+        materials_[to] = Material::Water;
+        states_[to] = water;
+        for (int r = y; r > top; --r) {
+            materials_[r * width_ + x] = materials_[(r - 1) * width_ + x];
+            states_[r * width_ + x] = states_[(r - 1) * width_ + x];
+        }
+        materials_[top * width_ + x] = Material::Air;
+        states_[top * width_ + x] = air;
+        if (tiled_) {
+            for (int r = top; r <= y; ++r) wakeCell(x + 1, r + 1);
+            wakeCell(to % width_ + 1, to / width_ + 1);
+        }
+    }
+    lifted_.clear();
+}
+
 void World::step() {
     const int phase = tick_ & 1u;
+    const std::uint32_t tick = tick_;
     const std::uint32_t salt = sel_du_pas(1, tick_++);
     auto& current = activeTiles_[phase];
     visitedTiles_ = 0;
@@ -222,6 +264,7 @@ void World::step() {
             ++visitedTiles_;
         }
     }
+    placeLiftedWater(tick);
 }
 
 } // namespace margolus

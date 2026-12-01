@@ -37,6 +37,9 @@ private:
     void update(int x, int y, int source);
     void levelRow(int y);
     void exchange(int x, int y, int source, int dx, int dy);
+    void sink(int x, int y, int source, int dx);
+    bool confined(int cell) const;
+    int surfaceSpot(int tx, int ty, int first) const;
 
     int width_;
     int height_;
@@ -49,6 +52,10 @@ private:
     std::vector<SurfaceActivity> surfaceActivity_;
     std::uint32_t tick_ = 0;
     std::uint8_t stamp_ = 0;
+    // Columns surfaceSpot may still visit this tick (issue #14): a falling
+    // cloud of sand and water would otherwise walk the surface thousands of
+    // times per tick. When it runs out, displaced water rises as before.
+    mutable long surfaceBudget_ = 0;
 };
 
 } // namespace sandboxer

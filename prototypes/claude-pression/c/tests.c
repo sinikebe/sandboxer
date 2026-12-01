@@ -18,7 +18,7 @@ static int surface(grille *g, int x) {
     return -1;
 }
 
-/* Critère de besoin.md (récipient d'un pixel de large), avec la passe à chaque pas. */
+/* Critère du besoin (issue #19) (récipient d'un pixel de large), avec la passe à chaque pas. */
 static void test_conteneur(int colonne) {
     enum { W = 9, H = 20 };
     static uint8_t mem[TAILLE_GRILLE(W, H)];

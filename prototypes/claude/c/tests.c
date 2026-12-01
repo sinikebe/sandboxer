@@ -8,7 +8,7 @@ typedef void (*fn_pas)(grille *, uint32_t, uint32_t);
 static int echecs = 0;
 #define VERIFIE(cond, ...) do { if (!(cond)) { echecs++; printf("  ÉCHEC : " __VA_ARGS__); printf("\n"); } } while (0)
 
-/* Critère de besoin.md : récipient d'un pixel de large, un grain lâché au-dessus
+/* Critère du besoin (issue #19) : récipient d'un pixel de large, un grain lâché au-dessus
  * de l'eau atteint le fond et la surface monte d'un pixel. */
 static void test_conteneur(const char *nom, fn_pas pas, int colonne) {
     enum { W = 9, H = 20 };

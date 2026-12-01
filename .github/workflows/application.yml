@@ -1,6 +1,6 @@
 # Application de test : chaque push sur une branche construit Linux, Windows,
 # Android et web, puis publie une release branche/<identifiant>/build-<numéro>.
-# Conception : conception/application-de-test.md, suivi : issue #7.
+# Conception : issues #26, #27 et #28, suivi : issue #7.
 name: Application de test
 
 on:
@@ -79,6 +79,11 @@ jobs:
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene u-ferme
           done
           ./build/sandboxer-banc --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+      - name: Régression eau et sable (issue 14)
+        run: |
+          ./build/sandboxer-regression
+          ./build/sandboxer-regression --largeur 320 --hauteur 180 --pas 565
+          ./build/sandboxer-regression --largeur 1920 --hauteur 1080 --pas 1500
       - name: Banc de la version
         run: ./build/sandboxer-banc | tee banc-linux.txt
       - name: Paquet

@@ -43,6 +43,7 @@ private:
     void wakeOppositeTiles(int tileX, int tileY, int phase, const TileUpdate& change);
 
     BlockUpdate stepBlock(int x, int y, std::uint32_t salt);
+    void placeLiftedWater(std::uint32_t tick);
     template <bool TrackTiles>
     TileUpdate stepTile(int tileX, int tileY, int phase, std::uint32_t salt);
 
@@ -54,6 +55,7 @@ private:
     std::vector<sandboxer::Material> materials_;
     std::vector<sandboxer::State> states_;
     std::array<std::vector<std::uint8_t>, 2> activeTiles_;
+    std::vector<int> lifted_;  // cells where water took a grain's place this step
     int visitedTiles_ = 0;
     std::uint32_t tick_ = 0;
     bool tiled_ = true;

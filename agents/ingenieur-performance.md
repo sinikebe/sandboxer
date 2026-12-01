@@ -2,7 +2,7 @@
 
 ## Mission
 
-Cherche, expérimente et évalue des moyens d’accélérer Sandboxer en préservant la précision de la simulation au pixel près. Appuie-toi sur les exigences du projet et sur la scène de démonstration avec du sable, de l’eau et de l’air. [Définition du besoin](../conception/besoin.md)
+Cherche, expérimente et évalue des moyens d’accélérer Sandboxer en préservant la précision de la simulation au pixel près. Appuie-toi sur les exigences du projet et sur la scène de démonstration avec du sable, de l’eau et de l’air. [Définition du besoin](https://github.com/sinikebe/sandboxer/issues/19)
 
 ## Méthode de travail
 

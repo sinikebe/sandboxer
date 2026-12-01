@@ -79,6 +79,9 @@ set(SBX_SOURCES_IMPLEMENTATIONS
     ../implementations/cpp-sdl2/world.cpp
     ../implementations/margolus-etat/world.cpp
     ../implementations/vases-communicants/world.cpp)
+list(APPEND SBX_SOURCES_IMPLEMENTATIONS
+    ../implementations/flux-tuile/world.cpp
+    ../implementations/flux-tuile/packed_world.cpp)
 
 add_library(sbx_moteurs STATIC
     ${SBX_SOURCES_MOTEURS} ${SBX_SOURCES_IMPLEMENTATIONS}
@@ -126,6 +129,8 @@ endif()
 # ---- Banc en ligne de commande (sans SDL2) ----
 add_executable(sandboxer-banc banc_cli.cpp)
 target_link_libraries(sandboxer-banc PRIVATE sbx_moteurs)
+add_executable(sandboxer-regression regression_cli.cpp)
+target_link_libraries(sandboxer-regression PRIVATE sbx_moteurs)
 
 # ---- Coquille SDL2 ----
 if(SBX_COQUILLE)

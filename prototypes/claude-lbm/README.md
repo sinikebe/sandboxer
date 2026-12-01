@@ -10,7 +10,7 @@ Prototype **non définitif**. Il répond à la question laissée ouverte par le 
 | Surface libre | Méthode de Körner et al. (2005) : chaque cellule est gaz, interface ou fluide. L'interface porte une masse partielle, se remplit ou se vide, et la surface avance d'une cellule à la fois |
 | Masse d'eau | Entier en virgule fixe (2^20 par cellule pleine). Chaque échange entre deux voisines est calculé des deux côtés par la même expression flottante de signe opposé, puis tronqué : les deux côtés ajoutent exactement des quantités opposées. **La masse totale est conservée exactement**, sans opération atomique |
 | Sable | Pixels, blocs 2 × 2 de Margolus (chute, glissement à 45°), comme le premier prototype. Le sable est un obstacle (rebond) pour l'eau |
-| Sable qui entre dans l'eau | Le grain échange sa place avec la cellule d'eau, qui remonte d'une case **avec tout son état** (type, masse, distributions). C'est l'échange décrit dans besoin.md |
+| Sable qui entre dans l'eau | Le grain échange sa place avec la cellule d'eau, qui remonte d'une case **avec tout son état** (type, masse, distributions). C'est l'échange décrit dans le besoin (issue #19) |
 | Gouttes isolées | Une interface sans voisine fluide ne peut pas bouger en LBM (personne avec qui échanger de la masse). Elle tombe alors comme un pixel, par les mêmes blocs de Margolus |
 | Parallélisme | Toutes les passes sont des « gather » (chaque cellule n'écrit que son propre état) ou des blocs disjoints : OpenMP ici, même structure possible sur GPU |
 | Optimisations CPU | Lignes sans eau sautées, noyau sans branche et vectorisé (AVX2) pour le cœur de l'eau, distributions rangées par ligne, conversions limitées au voisinage des cellules qui changent |
@@ -20,7 +20,7 @@ Prototype **non définitif**. Il répond à la question laissée ouverte par le 
 ## Fichiers
 
 - `lbm.h` : cœur de simulation (C11, OpenMP).
-- `tests.c` : récipient d'un pixel (critère de besoin.md), rupture de barrage (masse exacte, absence de masse dans le gaz).
+- `tests.c` : récipient d'un pixel (critère du besoin, issue #19), rupture de barrage (masse exacte, absence de masse dans le gaz).
 - `barrage.c` : rupture de barrage avec images.
 - `comparaison/scenes.cpp` : écrit les trois scènes du banc croisé en fichiers bruts.
 - `comparaison/banc_lbm.c` : mêmes indicateurs que `../claude/comparaison/croise.cpp`, pour le LBM.
