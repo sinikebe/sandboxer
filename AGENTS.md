@@ -7,6 +7,14 @@ Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Mar
 - [Ingénieur performance](agents/ingenieur-performance.md)
 - [Reviewer](agents/reviewer.md)
 
+## Branches
+
+- `main` est la branche par défaut : elle porte la version publiée.
+- `dev` porte le code juste avant `main`.
+- Chaque fonctionnalité se développe sur sa propre branche, qui part de `dev` et y revient par une pull request, fusionnée sans squash.
+- Une branche est supprimée automatiquement quand sa pull request est fusionnée. Une règle du dépôt empêche de supprimer `main` et `dev` ou d’y pousser en force.
+- `conception` est l’ancienne branche de travail ; elle sera supprimée.
+
 ## Conception et problèmes : les issues GitHub
 
 Les documents de conception et les problèmes se rédigent dans des issues GitHub du dépôt, et non plus dans des fichiers Markdown de `conception/`. Une issue par sujet, avec son contexte, les choix faits et une liste de points à vérifier. Les anciens fichiers de `conception/` ont été migrés dans les issues #19 à #28 (besoin : #19, choix techniques : #20) ; les nouvelles décisions et remarques vont dans les issues.
