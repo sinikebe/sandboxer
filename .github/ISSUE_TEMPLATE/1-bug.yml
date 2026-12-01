@@ -1,0 +1,32 @@
+name: Bug
+description: Un comportement faux ou un plantage
+title: "Zone — Résultat attendu, à l’infinitif"
+labels: ["type/bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Ajoute ensuite une priorité (`priorité/…`), au moins une zone (`zone/…`), la plateforme si elle compte, et un jalon."
+  - type: textarea
+    id: constat
+    attributes:
+      label: Constat
+      description: Ce qui se passe, et ce qui devrait se passer.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Version (branche et numéro de build), moteur, scène, étapes ou commande.
+    validations:
+      required: true
+  - type: textarea
+    id: cause
+    attributes:
+      label: Cause et piste de correction
+      description: Fichier et ligne quand ils sont connus.
+  - type: textarea
+    id: verification
+    attributes:
+      label: Points à vérifier
+      value: "- [ ] "

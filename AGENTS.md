@@ -19,6 +19,52 @@ Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Mar
 
 Les documents de conception et les problèmes se rédigent dans des issues GitHub du dépôt, et non plus dans des fichiers Markdown de `conception/`. Une issue par sujet, avec son contexte, les choix faits et une liste de points à vérifier. Les anciens fichiers de `conception/` ont été migrés dans les issues #19 à #28 (besoin : #19, choix techniques : #20) ; les nouvelles décisions et remarques vont dans les issues.
 
+## Objets GitHub : labels, jalons, liens et modèles
+
+Tout objet créé sur GitHub (issue, pull request, release, tag, jalon) utilise les fonctions de GitHub qui servent à le classer et à le relier aux autres. Un objet sans label ni jalon est un oubli à corriger, y compris sur un objet créé par quelqu’un d’autre.
+
+### Labels
+
+La liste de référence est [`.github/labels.yml`](.github/labels.yml). Utilise ces labels et n’en invente pas à la volée : pour en ajouter ou en renommer un, modifie ce fichier et applique le même changement au dépôt dans la même pull request.
+
+Chaque issue et chaque pull request porte :
+
+- un seul `type/…` (bug, évolution, performance, conception, suivi, sécurité, documentation, maintenance) ;
+- au moins une `zone/…` (moteurs, coquille, banc, publication, dépôt) ;
+- une `priorité/…` pour un bug, et pour toute autre issue dont l’ordre de traitement compte ;
+- une `plateforme/…` seulement si le sujet est propre à une plateforme ;
+- `confirmé` quand le constat a été reproduit ou relu dans le code, `attente/décision` quand il faut une réponse de Rodrigue, `attente/appareil` quand il faut un essai sur un vrai appareil. Retire le label d’attente dès que l’attente est levée.
+
+Une issue fermée sans correction reçoit `clos/doublon`, `clos/abandonné` ou `clos/invalide`, avec un commentaire qui dit pourquoi.
+
+### Jalons
+
+Chaque issue et chaque pull request est rattachée à un jalon (milestone), qui regroupe les travaux d’un même objectif et montre son avancement. Une pull request prend le jalon des issues qu’elle traite. Crée un jalon quand un nouvel objectif ne rentre dans aucun jalon ouvert, avec une description d’une phrase ; ferme-le quand toutes ses issues sont fermées.
+
+### Assignation et relecture
+
+- Une pull request est assignée à `sinikebe`, qui en est aussi le relecteur demandé.
+- Une issue est assignée à `sinikebe` quand elle attend une action de sa part (`attente/décision`, `attente/appareil`). L’assignation est retirée avec le label d’attente.
+
+### Liens entre issues et pull requests
+
+- Une pull request cite chaque issue traitée : « Closes #n » si elle la corrige entièrement, « Refs #n » sinon. Le titre de la pull request rappelle l’issue principale.
+- Les issues se ferment quand le code arrive dans `main`. GitHub ne lit « Closes #n » que sur une pull request vers la branche par défaut : la pull request de `dev` vers `main` reprend donc toutes les lignes « Closes #n » des pull requests qu’elle transporte. Ne ferme pas une issue à la main parce que sa correction est dans `dev`.
+- Une issue de suivi (`type/suivi`) liste ses issues dans une liste de cases à cocher « - [ ] #n », pour que GitHub affiche l’avancement.
+- Cite les issues, pull requests et commits par leur numéro ou leur identifiant (#n, SHA) plutôt que par une description, pour que GitHub crée les renvois.
+
+### Modèles
+
+Les modèles d’issue sont dans [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE) (bug, évolution, conception, suivi) et celui des pull requests dans [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md). Un objet créé par l’API ne passe pas par ces modèles : reprends leurs rubriques et leurs labels à la main.
+
+### Releases et tags
+
+Les releases et leurs tags sont créés par l’intégration continue, un par build, sous la forme `branche/<identifiant>/build-<numéro>` ; seules celles de `main` ne sont pas des préversions. Ne crée ni tag ni release à la main. Si un autre type de tag devient nécessaire (par exemple une version publique `v1.0`), décris d’abord sa forme ici.
+
+### Tableaux de projet
+
+Pas de tableau de projet (GitHub Projects) pour l’instant : les labels, les jalons et les issues de suivi suffisent à la taille actuelle. Quand un tableau sera utile, il sera décrit ici.
+
 ## Notes de mise à jour dans les messages de commit
 
 Chaque commit porte une note de mise à jour dans son message, sous le titre et une ligne vide. Elle comprend deux rubriques en langage simple, écrites pour la personne qui teste l’application : « Ce qui change : » (ce qui est différent à l’écran ou dans le comportement) et « À quoi s’attendre : » (ce qu’il faut regarder ou essayer, et les limites connues). Pour un commit sans effet sur l’application, par exemple un document, écrire « Ce qui change : rien dans l’application » et résumer le changement en une phrase. L’application de test affiche ces notes dans son historique.

@@ -1,0 +1,23 @@
+name: Suivi
+description: Le suivi d’un ensemble de travaux, avec ses sous-issues
+title: "Sujet — Suivi de …"
+labels: ["type/suivi"]
+body:
+  - type: textarea
+    id: objectif
+    attributes:
+      label: Objectif
+    validations:
+      required: true
+  - type: textarea
+    id: travaux
+    attributes:
+      label: Travaux
+      description: Une case par issue. GitHub affiche l’avancement à partir de cette liste.
+      value: "- [ ] #"
+    validations:
+      required: true
+  - type: textarea
+    id: reste
+    attributes:
+      label: Reste à décider ou à mesurer
