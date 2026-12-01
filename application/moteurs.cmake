@@ -8,4 +8,4 @@ set(SBX_MOTEURS
     cfd_dem     moteurs/cfd_dem.cpp
 )
 
-set(SBX_PROTOTYPE "cfd-dem-resolu")
+set(SBX_PROTOTYPE "cfd-dem-moyenne")

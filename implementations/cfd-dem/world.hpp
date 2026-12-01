@@ -18,7 +18,19 @@ class World {
     multi::Domain domain;
 
   private:
+    bool averaged;
     multi::Discs solid;
+    // Cloud-in-cell volume average; fold boundary weights back into the domain.
+    template <class F> void stencil(Vec pos, F f) const {
+        const int x = int(std::floor(pos.x - .5)), y = int(std::floor(pos.y - .5));
+        const double fx = pos.x - .5 - x, fy = pos.y - .5 - y;
+        for (int j = 0; j <= 1; ++j)
+            for (int i = 0; i <= 1; ++i) {
+                const int k =
+                    std::clamp(x + i, 0, domain.nx - 1) + domain.nx * std::clamp(y + j, 0, domain.ny - 1);
+                f(k, (i ? fx : 1 - fx) * (j ? fy : 1 - fy));
+            }
+    }
     std::vector<Fluid> water, change;
     std::vector<double> open, pressure;
     std::vector<Vec> speed;
@@ -32,6 +44,10 @@ class World {
         for (size_t k = 0; k < open.size(); ++k)
             open[k] = 1 - domain.rockFill(int(k));
         for (const auto &a : solid.grains) {
+            if (averaged) {
+                stencil(a.pos, [&](int k, double w) { open[k] -= w * a.pixels / domain.area; });
+                continue;
+            }
             // Integrate the circular obstacle with a one-cell diffuse boundary.
             // Normalize to its geometrical area, including sub-cell brush grains.
             double weight = 0;
@@ -82,6 +98,32 @@ class World {
         change[i].energy -= p * u * dt;
         change[j].energy += p * u * dt;
     }
+    void volumeDrag(multi::Disc &a) {
+        const double diameter = 2 * a.radius, volume = a.pixels / domain.area;
+        stencil(a.pos, [&](int k, double weight) {
+            const double m = mass(water[k].amount);
+            if (m <= 1e-10 || weight <= 0)
+                return;
+            const double eps = std::max(.18, open[k]), wet = multi::unit(m / eps);
+            const Vec relative = water[k].momentum / m - a.velocity;
+            // Ergun packed-bed closure: viscous and inertial pressure losses.
+            const double beta = weight * wet * volume *
+                                (150 * .015 * (1 - eps) / (eps * diameter * diameter) +
+                                 1.75 * multi::norm(relative) / (eps * diameter));
+            const Vec c = domain.centre(k);
+            const Vec grad{
+                .5 * (pressure[domain.index(c + Vec{1, 0})] - pressure[domain.index(c - Vec{1, 0})]),
+                .5 * (pressure[domain.index(c + Vec{0, 1})] - pressure[domain.index(c - Vec{0, 1})])};
+            // Backward Euler for drag keeps stiff, small grains entrained.
+            const Vec impulse = (relative * (dt * beta) - grad * (dt * weight * wet * volume)) /
+                                (1 + dt * beta * (1 / a.mass + 1 / m));
+            const double work = multi::dot(impulse, (water[k].momentum / m + a.velocity) * .5);
+            a.velocity += impulse / a.mass;
+            water[k].momentum -= impulse;
+            a.energy += work;
+            water[k].energy -= work;
+        });
+    }
     void couple(multi::Disc &a) {
         // Surface traction and a penalty on relative velocity at immersed markers.
         const int markers = std::max(8, int(std::ceil(2 * multi::pi * a.radius)));
@@ -112,9 +154,11 @@ class World {
     double fill(int k) const { return multi::unit(mass(water[k].amount) / open[k]); }
 
   public:
-    World(const SbxScene &s, const int *)
-        : domain(s, 112, 64), solid(domain, gravity, 4), water(domain.nx * domain.ny), change(water.size()),
-          open(water.size()), pressure(water.size()), speed(water.size()) {
+    World(const SbxScene &s, const int *settings)
+        : domain(s, settings && settings[0] ? 48 : 112, settings && settings[0] ? 28 : 64),
+          averaged(settings && settings[0]), solid(domain, gravity, averaged ? 1 : 4),
+          water(domain.nx * domain.ny), change(water.size()), open(water.size()), pressure(water.size()),
+          speed(water.size()) {
         for (size_t k = 0; k < water.size(); ++k) {
             const auto &c = domain.initial[k];
             if (c.count[SBX_EAU])
@@ -124,8 +168,12 @@ class World {
     }
     void step() {
         geometry();
-        for (auto &a : solid.grains)
-            couple(a);
+        for (auto &a : solid.grains) {
+            if (averaged)
+                volumeDrag(a);
+            else
+                couple(a);
+        }
         std::fill(change.begin(), change.end(), Fluid{});
         for (int y = 0; y < domain.ny; ++y)
             for (int x = 0; x < domain.nx; ++x) {
