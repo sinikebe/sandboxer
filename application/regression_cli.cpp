@@ -34,6 +34,14 @@
 //   ms/pas   temps moyen d'un pas pendant le versement (pinceau compris) ;
 //   masse    statistique du moteur au début et à la fin, s'il en donne une.
 // Échec si « haute » n'est pas nul, si « relief » dépasse hauteur / 12, ou si le nombre de cellules d'eau change.
+//
+// Scénario « étalement » (issue #40) : dans un monde de 480 × 270, une tour de
+// sable de 16 pixels de large posée au fond d'un bassin d'eau. Elle doit
+// s'écrouler en un tas : on relève le nombre de pas avant que le profil du
+// sable n'ait plus de marche de plus de 2 pixels entre deux colonnes voisines
+// (mesure tous les 25 pas). Échec au-delà de 1 000 pas (l'ancienne règle de
+// Margolus en demandait environ 2 500), ou si un nombre de cellules change.
+// LBM, qui garde l'ancienne règle du sable, est mesuré sans faire échouer.
 // Pour un moteur qui donne une masse exacte (LBM : son compte visible dépend du
 // remplissage de l'interface), c'est cette masse entière qui ne doit pas
 // changer entre le début, la fin du versement et la fin du repos (issue #18).
@@ -105,6 +113,67 @@ std::vector<int> surfaces(const std::vector<std::uint8_t>& g, int w, int h) {
         for (int y = 0; y < h; ++y)
             if (g[std::size_t(y) * w + x] == SBX_EAU) { r[x] = y; break; }
     return r;
+}
+
+// Plus grande marche entre les sommets du sable de deux colonnes voisines.
+int marcheMax(const std::vector<std::uint8_t>& g, int w, int h) {
+    int marche = 0, avant = -1;
+    for (int x = 0; x < w; ++x) {
+        int sommet = h;
+        for (int y = 0; y < h; ++y)
+            if (g[std::size_t(y) * w + x] == SBX_SABLE) { sommet = y; break; }
+        if (x) marche = std::max(marche, std::abs(sommet - avant));
+        avant = sommet;
+    }
+    return marche;
+}
+
+// Scénario « étalement ». Rend le nombre d'échecs.
+int etalement(const std::vector<sbx::Configuration>& configs) {
+    const int w = 480, h = 270, limite = 1000, maximum = 4000;
+    sbx::Scene scene;
+    scene.largeur = w; scene.hauteur = h; scene.graine = 1;
+    scene.materiaux.assign(std::size_t(w) * h, SBX_AIR);
+    scene.temperature.assign(scene.materiaux.size(), 0);
+    scene.humidite.assign(scene.materiaux.size(), 0);
+    for (int y = h / 5; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            scene.materiaux[std::size_t(y) * w + x] = y >= h / 4 && x >= w / 2 - 8 && x < w / 2 + 8 ? SBX_SABLE : SBX_EAU;
+    const SbxScene contrat = scene.contrat();
+    std::printf("\nScénario étalement : tour de sable de 16 x %d dans un bassin d'eau, %dx%d ; limite %d pas\n", h - h / 4, w, h, limite);
+    std::printf("%-18s %6s %6s %6s %s\n", "moteur", "pas", "marche", "sommet", "verdict");
+    int echecs = 0;
+    std::vector<std::uint8_t> g(std::size_t(w) * h);
+    for (const auto& config : configs) {
+        const SbxMoteur& m = *config.moteur;
+        const std::string nom = config.id();
+        void* monde = config.creer(contrat);
+        if (!monde) { std::printf("%-18s création impossible\n", nom.c_str()); ++echecs; continue; }
+        m.materiaux(monde, g.data());
+        const Etat depart = mesurer(g, w, h);
+        int pas = 0, marche = h;
+        while (pas < maximum && marche > 2) {
+            m.avancer(monde, 25);
+            pas += 25;
+            m.materiaux(monde, g.data());
+            marche = marcheMax(g, w, h);
+        }
+        const Etat fin = mesurer(g, w, h);
+        int sommet = h;
+        for (int i = 0; i < w * h; ++i) if (g[std::size_t(i)] == SBX_SABLE) { sommet = i / w; break; }
+        m.detruire(monde);
+        // LBM : le compte d'eau visible dépend du remplissage de l'interface.
+        const bool compte = fin.sable == depart.sable && (m.masse_eau || fin.eau == depart.eau);
+        // LBM garde pour l'instant l'ancienne règle du sable (lbm.h) : sa durée
+        // est affichée sans faire échouer la vérification (suite dans #40).
+        const bool lent = marche > 2 || pas > limite;
+        const bool tolere = lent && !std::strcmp(m.id, "lbm");
+        const bool ok = compte && (!lent || tolere);
+        echecs += !ok;
+        std::printf("%-18s %5d%s %6d %6d %s\n", nom.c_str(), pas, marche > 2 ? "+" : " ", marche, sommet,
+                    !compte ? "ECHEC compte" : tolere ? "lent (ancienne règle, non bloquant)" : lent ? "ECHEC tour encore debout" : "ok");
+    }
+    return echecs;
 }
 
 } // namespace
@@ -208,5 +277,6 @@ int main(int argc, char** argv) {
                         static_cast<long long>(masse1 - masse0), static_cast<long long>(masse2),
                         static_cast<long long>(masse2 - masse0));
     }
+    echecs += etalement(configs);
     return echecs ? 1 : 0;
 }
