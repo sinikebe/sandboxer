@@ -1,4 +1,4 @@
-<!-- Titre : « Zone : ce qui change (issue #n) ». Labels : un type/…, au moins une zone/…, la plateforme si elle compte. Jalon : celui des issues traitées. Assigné et relecteur : sinikebe. -->
+<!-- Titre : « Zone : ce qui change (issue #n) ». Labels : un type/…, au moins une zone/…, la plateforme si elle compte. Jalon : celui des issues traitées. Assigné : sinikebe. -->
 
 ## Ce qui change
 

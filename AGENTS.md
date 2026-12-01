@@ -43,7 +43,7 @@ Chaque issue et chaque pull request est rattachée à un jalon (milestone), qui 
 
 ### Assignation et relecture
 
-- Une pull request est assignée à `sinikebe`, qui en est aussi le relecteur demandé.
+- Une pull request est assignée à `sinikebe`, qui la relit. GitHub refuse de demander une relecture à l’auteur d’une pull request, et celles des agents sont créées sous son compte : l’assignation en tient lieu.
 - Une issue est assignée à `sinikebe` quand elle attend une action de sa part (`attente/décision`, `attente/appareil`). L’assignation est retirée avec le label d’attente.
 
 ### Liens entre issues et pull requests
