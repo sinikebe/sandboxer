@@ -275,7 +275,8 @@ private:
         std::fputs(r.c_str(), stdout);
         std::fflush(stdout);
         const bool copie = SDL_SetClipboardText(r.c_str()) == 0;
-        message_ = copie ? "MESURE TERMINEE : RAPPORT COPIE DANS LE PRESSE-PAPIERS" : "MESURE TERMINEE : RAPPORT DANS LA CONSOLE";
+        message_ = banc_->reussi() ? "MESURE TERMINEE" : "MESURE INCOMPLETE";
+        message_ += copie ? " : RAPPORT COPIE DANS LE PRESSE-PAPIERS" : " : RAPPORT DANS LA CONSOLE";
 #ifndef __EMSCRIPTEN__
         if (!lien.donnees.empty()) {
             std::error_code e;

@@ -73,7 +73,7 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - run: sudo apt-get update -q && sudo apt-get install -y -q libsdl2-dev
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libsdl2-dev xvfb xauth xdotool xclip
       - name: Compiler
         run: |
           cmake -S application -B build -DSBX_BUILD=${{ needs.preparer.outputs.build }} \
@@ -85,6 +85,8 @@ jobs:
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene u-ferme
           done
           ./build/sandboxer-banc --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+      - name: Matrice du bouton Mesurer et de la CLI (issue 33)
+        run: xvfb-run -a -s '-screen 0 1280x800x24' python3 application/essais/banc_interface.py build
       - name: Empreintes des préréglages (issue 33)
         run: ./build/sandboxer-empreintes --verifier application/essais/empreintes-reference.tsv
       - name: Régression eau et sable (issue 14)

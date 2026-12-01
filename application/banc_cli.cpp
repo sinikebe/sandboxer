@@ -1,6 +1,6 @@
 // Banc de mesure en ligne de commande, sans fenêtre (utilisable en CI).
 //   sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000]
-//                  [--scenes chute,nuage] [--moteurs config,config] [--matrice] [--fils N] [--graine 1] [--liste]
+//                  [--scenes chute,nuage] [--moteurs config,config | --matrice] [--fils N] [--graine 1] [--liste]
 // Sans --moteurs : tous les préréglages (les anciens identifiants de moteurs).
 // --matrice : toutes les combinaisons de réglages de tous les moteurs. Une
 // configuration s'écrit comme un préréglage (claude-pression) ou
@@ -49,10 +49,18 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--mesures")) entier(p.mesures);
         else if (!std::strcmp(a, "--graine")) { int g = 1; entier(g); p.graine = std::uint32_t(g); }
         else if (!std::strcmp(a, "--fils")) { int n = 0; entier(n); sbx_fixer_fils(n); }
-        else if (!std::strcmp(a, "--scenes") && v) { p.scenes = decouper(v); ++i; }
-        else if (!std::strcmp(a, "--moteurs") && v) { p.moteurs = decouper(v); ++i; }
+        else if ((!std::strcmp(a, "--scenes") || !std::strcmp(a, "--moteurs")) && v) {
+            auto& selection = !std::strcmp(a, "--scenes") ? p.scenes : p.moteurs;
+            selection = decouper(v);
+            if (selection.empty()) { std::fprintf(stderr, "%s attend une liste non vide\n", a); return 2; }
+            ++i;
+        }
         else if (!std::strcmp(a, "--matrice")) p.matrice = true;
         else { std::fprintf(stderr, "Option inconnue : %s\n", a); return 2; }
+    }
+    if (p.matrice && !p.moteurs.empty()) {
+        std::fprintf(stderr, "--matrice mesure tous les moteurs et ne peut pas être combiné avec --moteurs\n");
+        return 2;
     }
     sbx::Banc banc(p);
     while (!banc.travailler(1.0)) {
@@ -60,7 +68,7 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "\r%60s\r", "");
     std::fputs(banc.rapport().c_str(), stdout);
-    if (!banc.manquants().empty()) { std::fprintf(stderr, "Mesure incomplète : %d lignes manquent\n", int(banc.manquants().size())); return 1; }
-    for (const auto& r : banc.resultats()) if (!r.ok) return 1;
-    return 0;
+    if (banc.reussi()) return 0;
+    std::fprintf(stderr, "Mesure incomplète ou en échec, voir le rapport\n");
+    return 1;
 }

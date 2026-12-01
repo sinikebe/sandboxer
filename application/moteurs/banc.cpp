@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <numeric>
+#include <set>
 
 namespace sbx {
 namespace {
@@ -18,14 +19,17 @@ InfoVersion infoVersion() { return {SBX_BUILD, SBX_BRANCHE, SBX_COMMIT, SBX_PLAT
 
 Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
     std::vector<Configuration> configs;
-    if (p_.moteurs.empty()) configs = p_.matrice ? matrice() : prereglages();
+    if (p_.matrice) configs = matrice();
+    else if (p_.moteurs.empty()) configs = prereglages();
     else for (const auto& id : p_.moteurs) {
         Configuration c;
         std::string erreur;
         if (lireConfiguration(id, c, &erreur)) configs.push_back(c);
         else {
-            resultats_.push_back({id, "", "", "CONFIGURATION INCONNUE (" + erreur + ")"});
-            for (const auto& s : p_.scenes) attendus_.push_back(id + "\t" + s);
+            for (const auto& s : p_.scenes) {
+                attendus_.push_back(id + "\t" + s);
+                resultats_.push_back({id, "", s, "CONFIGURATION INCONNUE (" + erreur + ")"});
+            }
         }
     }
     for (const auto& c : configs)
@@ -37,13 +41,20 @@ Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
 }
 
 std::vector<std::string> Banc::manquants() const {
-    std::vector<std::string> r;
-    for (const auto& a : attendus_) {
-        bool present = false;
-        for (const auto& x : resultats_) present |= a == x.moteur + "\t" + x.scene || (x.scene.empty() && a.rfind(x.moteur + "\t", 0) == 0);
-        if (!present) r.push_back(a);
+    std::multiset<std::string> absents(attendus_.begin(), attendus_.end());
+    for (const auto& r : resultats_) {
+        const auto ligne = absents.find(r.moteur + "\t" + r.scene);
+        if (ligne != absents.end()) absents.erase(ligne);
     }
-    return r;
+    return {absents.begin(), absents.end()};
+}
+
+std::size_t Banc::echecs() const {
+    return std::count_if(resultats_.begin(), resultats_.end(), [](const ResultatBanc& r) { return !r.ok; });
+}
+
+bool Banc::reussi() const {
+    return fini() && !attendus_.empty() && manquants().empty() && echecs() == 0;
 }
 
 Banc::~Banc() { if (monde_) taches_[courante_].config.moteur->detruire(monde_); }
@@ -141,6 +152,7 @@ std::string Banc::rapport() const {
         t += ligne;
     }
     const auto absents = manquants();
+    if (const auto n = echecs()) t += "\nMesures en échec : " + std::to_string(n) + "\n";
     std::snprintf(ligne, sizeof ligne, "\nCouverture : %d lignes attendues, %d manquantes\n", int(attendus_.size()), int(absents.size()));
     t += ligne;
     for (const auto& a : absents) t += "MANQUE\t" + a + "\n";

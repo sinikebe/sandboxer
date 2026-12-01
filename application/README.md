@@ -52,7 +52,7 @@ Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](mot
 - Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (27 configurations × 2 scènes, soit 54 lignes, comme `sandboxer-banc --matrice`), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. La mesure dure plus longtemps qu’avec les seuls préréglages.
+- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (27 configurations × 2 scènes, soit 54 lignes), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
 
 Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
@@ -84,8 +84,8 @@ Les APK sont signés par une clé privée gardée dans les secrets de l’intég
 
 ```sh
 sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000] \
-               [--scenes chute,nuage] [--moteurs claude-margolus,margolus:etat=oui+niveau=union] \
-               [--matrice] [--fils N] [--graine 1] [--liste]
+               [--scenes chute,nuage] [--matrice | --moteurs claude-margolus,margolus:etat=oui+niveau=union] \
+               [--fils N] [--graine 1] [--liste]
 ```
 
 `--matrice` mesure toutes les combinaisons de réglages de tous les moteurs (24 pour `margolus`, 2 pour `pixels`, 1 pour `lbm`) au lieu des seuls préréglages. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.

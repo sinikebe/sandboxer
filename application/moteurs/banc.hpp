@@ -42,6 +42,7 @@ public:
     // Avance la mesure pendant au plus `budget` secondes. Renvoie vrai à la fin.
     bool travailler(double budget);
     bool fini() const;
+    bool reussi() const;             // toutes les mesures demandées ont réussi
     double progression() const;      // 0..1
     std::string etape() const;       // "CLAUDE LBM / NUAGE DENSE"
     const std::vector<ResultatBanc>& resultats() const { return resultats_; }
@@ -55,6 +56,7 @@ private:
     struct Tache { Configuration config; const DefinitionScene* scene; };
     void demarrer();
     void terminer();
+    std::size_t echecs() const;
     ProtocoleBanc p_;
     std::vector<Tache> taches_;
     std::vector<std::string> attendus_;
