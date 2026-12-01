@@ -11,6 +11,12 @@ on:
 permissions:
   contents: write
 
+# « shell: bash » lance bash avec -eo pipefail : dans « commande | tee fichier »,
+# l'échec de la commande fait échouer l'étape (issue #35).
+defaults:
+  run:
+    shell: bash
+
 env:
   SDL2_VERSION: 2.30.9
   SDL2_MINGW_SHA256: b188d165dc4a0372042bff3d0c18e9bb90772581e92a7b8b47b521b47714f75c
@@ -86,6 +92,12 @@ jobs:
           ./build/sandboxer-regression
           ./build/sandboxer-regression --largeur 320 --hauteur 180 --pas 565
           ./build/sandboxer-regression --largeur 1920 --hauteur 1080 --pas 1500
+      - name: Le contrôle de masse de LBM détecte une fuite (issue 18)
+        run: |
+          # Une fuite volontaire de 4 096 unités par pas (environ 5 cellules en tout) doit faire échouer le scénario.
+          if SBX_LBM_FUITE=4096 ./build/sandboxer-regression --moteurs claude-lbm; then
+            echo "::error::La fuite de masse n'a pas été détectée"; exit 1
+          fi
       - name: Banc de la version
         # Toutes les combinaisons de réglages ; échoue si une ligne attendue manque.
         run: ./build/sandboxer-banc --matrice | tee banc-linux.txt

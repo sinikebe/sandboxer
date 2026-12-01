@@ -331,7 +331,10 @@ private:
     // Disposition courante
     int echelle_ = 1, largeurFenetre_ = 0, hauteurFenetre_ = 0;
     SDL_Rect vue_{};
-    Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, taille_b_, versions_;
+    Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, taille_b_, versions_, replier_;
+    // Rangées des préréglages et des réglages : -1 selon la place (repliées dans
+    // une petite fenêtre, issue #36), 0 repliées, 1 dépliées par l'utilisateur.
+    int reglagesVisibles_ = -1;
     bool temoinEcrit_ = false, quitter_ = false;
     std::vector<Bouton> moteurs_, prereglages_, reglages_, scenes_;
     int ligneStatut_ = 0;
@@ -384,11 +387,22 @@ void Coquille::disposer(int w, int h) {
         moteurs_[i].choisi = sbx_moteurs[i] == config_.moteur;
         placer(moteurs_[i]);
     }
-    aLaLigne();
-
-    // Rangées 3 et 4 : préréglages du moteur, puis un bouton par réglage (clic : valeur suivante)
+    // Rangées 3 et 4 : préréglages du moteur, puis un bouton par réglage (clic : valeur suivante).
+    // Dans une petite fenêtre, elles se replient derrière le bouton « REGLAGES »
+    // pour laisser la place à la scène.
     const SbxMoteur& m = moteur();
-    prereglages_.resize(m.nb_prereglages > 1 ? std::size_t(m.nb_prereglages) : 0);
+    const bool aDesReglages = m.nb_prereglages > 1 || m.nb_reglages > 0;
+    const bool deplie = aDesReglages && (reglagesVisibles_ < 0 ? w >= 900 && h >= 560 : reglagesVisibles_ == 1);
+    replier_.r.w = 0;
+    if (aDesReglages) {
+        // Repliées, le bouton rappelle le préréglage en cours.
+        const int p = config_.prereglage();
+        bouton(replier_, deplie ? "REGLAGES -" : std::string("REGLAGES + : ") + (p >= 0 ? m.prereglages[p].nom : "PERSONNALISE"));
+        replier_.choisi = deplie;
+        placer(replier_);
+    }
+    aLaLigne();
+    prereglages_.resize(deplie && m.nb_prereglages > 1 ? std::size_t(m.nb_prereglages) : 0);
     const int prereglage = config_.prereglage();
     for (std::size_t i = 0; i < prereglages_.size(); ++i) {
         bouton(prereglages_[i], m.prereglages[i].nom);
@@ -396,8 +410,8 @@ void Coquille::disposer(int w, int h) {
         placer(prereglages_[i]);
     }
     if (!prereglages_.empty()) aLaLigne();
-    reglages_.resize(std::size_t(m.nb_reglages));
-    for (int i = 0; i < m.nb_reglages; ++i) {
+    reglages_.resize(deplie ? std::size_t(m.nb_reglages) : 0);
+    for (int i = 0; i < int(reglages_.size()); ++i) {
         const SbxReglage& r = m.reglages[i];
         bouton(reglages_[std::size_t(i)], std::string(r.nom) + " : " + r.libelles[config_.valeurs[std::size_t(i)]]);
         placer(reglages_[std::size_t(i)]);
@@ -467,6 +481,7 @@ void Coquille::cliquer(int x, int y) {
     else if (touche(eau_) && eau_.actif) pinceau_ = SBX_EAU;
     else if (touche(taille_b_)) { taille_ = (taille_ + 1) % int(std::size(tailles)); chargerScene(); }
     else if (touche(mesurer_)) lancerBanc();
+    else if (touche(replier_)) reglagesVisibles_ = replier_.choisi ? 0 : 1;
     else if (dans(vue_, x, y)) {
         peinture_ = true;
         if (monde_) { const auto p = camera_.pixel(vue_, x, y); moteur().deposer(monde_, p.x, p.y, pinceauRayon_, pinceau_); sale_ = true; }
@@ -500,6 +515,7 @@ void Coquille::dessiner(int sx, int sy) {
     for (auto* b : {&pause_, &pasAPas_, &ralentir_, &accelerer_, &sable_, &eau_, &taille_b_, &mesurer_, &aProposB_})
         dessinerBouton(r, *b, e, b == &sable_ ? 0xe3b77a : b == &eau_ ? 0x71c6cc : 0x8ea89d);
     for (auto& b : moteurs_) dessinerBouton(r, b, e, 0xe5bc80);
+    if (replier_.r.w) dessinerBouton(r, replier_, e, 0xc9b2e0);
     for (auto& b : prereglages_) dessinerBouton(r, b, e, 0xe5bc80);
     for (auto& b : reglages_) dessinerBouton(r, b, e, 0xc9b2e0);
     for (auto& b : scenes_) dessinerBouton(r, b, e);

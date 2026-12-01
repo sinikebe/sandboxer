@@ -7,7 +7,16 @@
 #include "sbx_moteur.h"
 
 static const float GRAVITE = 1e-4f, TAU = 0.6f;
-typedef struct { lbm s; int pret; } monde;
+typedef struct { lbm s; int pret; int32_t fuite; } monde;
+
+/* Essai du contrôle de masse (issue #18) : avec la variable d'environnement
+ * SBX_LBM_FUITE=n, chaque pas retire n unités de masse (UN = une cellule) à
+ * une cellule de fluide. sandboxer-regression doit alors échouer. */
+static void fuir(monde *m) {
+    lbm *S = &m->s;
+    for (int i = 0; i < S->n; i++)
+        if (S->t[i] == FLUIDE && S->m[i] >= m->fuite) { S->m[i] -= m->fuite; return; }
+}
 
 static void *creer(const SbxScene *sc, const int *valeurs) {
     (void)valeurs;
@@ -24,10 +33,15 @@ static void *creer(const SbxScene *sc, const int *valeurs) {
     if (m->pret) lbm_charge(&m->s, c);
     free(c);
     if (!m->pret) { free(m); return 0; }
+    const char *fuite = getenv("SBX_LBM_FUITE");
+    m->fuite = fuite ? (int32_t)atoi(fuite) : 0;
     return m;
 }
 static void detruire(void *p) { monde *m = (monde *)p; if (m && m->pret) lbm_libere(&m->s); free(m); }
-static void avancer(void *p, int n) { monde *m = (monde *)p; for (int i = 0; i < n; i++) lbm_pas(&m->s); }
+static void avancer(void *p, int n) {
+    monde *m = (monde *)p;
+    for (int i = 0; i < n; i++) { lbm_pas(&m->s); if (m->fuite > 0) fuir(m); }
+}
 /* Seul le sable se dépose, dans l'air sans masse d'eau : ajouter de l'eau
  * demanderait de créer des distributions et une interface. */
 static void deposer(void *p, int cx, int cy, int r, int mat) {
@@ -54,10 +68,12 @@ static void statistique(void *p, char *t, int n) {
     snprintf(t, (size_t)n, "MASSE EAU %lld", (long long)(lbm_masse(&((monde *)p)->s) / UN));
 }
 
+static int64_t masse_eau(void *p) { return lbm_masse(&((monde *)p)->s); }
+
 static const SbxPrereglage PREREGLAGES[] = { { "claude-lbm", "CLAUDE LBM", 0 } };
 
 const SbxMoteur sbx_moteur_lbm = {
     "lbm", "LBM", 0, SBX_BIT(SBX_AIR) | SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
     SBX_BIT(SBX_SABLE), 0, 0, 1, PREREGLAGES, "gravite 1e-4, tau 0.6",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, 0
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, 0, masse_eau
 };

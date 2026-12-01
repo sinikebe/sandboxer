@@ -88,6 +88,10 @@ typedef struct SbxMoteur {
     /* Réglage `indice` : nouveau < 0 le lit, sinon le fixe s'il est modifiable à
      * chaud. Renvoie la valeur en vigueur (inchangée si le changement est refusé). */
     int   (*reglage)(void *monde, int indice, int nouveau);
+    /* Facultatif : quantité d'eau exacte, dans l'unité entière du moteur, quand
+     * le nombre de pixels d'eau visibles ne la donne pas (LBM : masse
+     * fractionnaire). Elle ne doit jamais changer sans dépôt d'eau. */
+    int64_t (*masse_eau)(void *monde);
 } SbxMoteur;
 
 /* Registre généré par CMake à partir de moteurs.cmake */
