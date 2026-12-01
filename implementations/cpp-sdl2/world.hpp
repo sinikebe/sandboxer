@@ -37,6 +37,8 @@ private:
     void update(int x, int y, int source);
     void levelRow(int y);
     void exchange(int x, int y, int source, int dx, int dy);
+    void sink(int x, int y, int source, int dx);
+    bool confined(int cell) const;
 
     int width_;
     int height_;

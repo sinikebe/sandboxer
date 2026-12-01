@@ -1,0 +1,157 @@
+// Vérifications de régression sans fenêtre (utilisables en CI).
+//
+// Scénario « eau-sable » (issue #14) : scène « chute », graine 1, un dépôt de
+// sable par pas au-dessus du bassin (au point de la coquille, rayon du
+// pinceau : largeur / 384), puis un pas de simulation. Ensuite, des pas de
+// repos sans pinceau. Le sable doit traverser l'eau et la déplacer sans
+// l'entraîner le long du jet.
+//
+//   sandboxer-regression [--largeur 960] [--hauteur 540] [--pas 750] [--repos 500]
+//                        [--moteurs id,id] [--fils N] [--images prefixe]
+//
+// Colonnes (y croît vers le bas, « surface » = plus haute ligne contenant de l'eau) :
+//   depart   surface au début ;
+//   sans     surface après le même nombre de pas, sans pinceau ;
+//   jet      surface à la fin du versement ;
+//   repos    surface après les pas de repos ;
+//   haute    cellules d'eau dans le tiers supérieur du monde à la fin du
+//            versement (la surface de départ est à 64 % de la hauteur). Une
+//            bosse autour du jet reste en dessous, même dans les moteurs qui ne
+//            mettent pas l'eau à niveau ; une colonne d'eau le long du jet y
+//            monte ;
+//   eau      variation du nombre de cellules d'eau visibles ;
+//   sable    sable ajouté par le pinceau (cellules) ;
+//   masse    statistique du moteur au début et à la fin, s'il en donne une.
+// Échec si « haute » n'est pas nul, ou si le nombre de cellules d'eau change
+// (sauf Claude LBM : son compte visible dépend du remplissage de l'interface,
+// sa masse exacte est dans la colonne « masse »).
+#include "scenes.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+std::vector<std::string> decouper(const char* t) {
+    std::vector<std::string> r;
+    std::stringstream s(t);
+    std::string x;
+    while (std::getline(s, x, ',')) if (!x.empty()) r.push_back(x);
+    return r;
+}
+
+struct Etat {
+    int surface = -1;  // plus haute ligne avec de l'eau, -1 sans eau
+    long eau = 0, sable = 0;
+};
+
+Etat mesurer(const std::vector<std::uint8_t>& g, int w, int h) {
+    Etat e;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const std::uint8_t m = g[std::size_t(y) * w + x];
+            if (m == SBX_EAU) { ++e.eau; if (e.surface < 0) e.surface = y; }
+            else if (m == SBX_SABLE) ++e.sable;
+        }
+    return e;
+}
+
+long eauAuDessus(const std::vector<std::uint8_t>& g, int w, int limite) {
+    long n = 0;
+    for (int y = 0; y < limite; ++y)
+        for (int x = 0; x < w; ++x) n += g[std::size_t(y) * w + x] == SBX_EAU;
+    return n;
+}
+
+std::string statistique(const SbxMoteur& m, void* monde) {
+    if (!m.statistique) return "-";
+    char t[96] = {0};
+    m.statistique(monde, t, sizeof t);
+    return t;
+}
+
+void ecrireImage(const std::string& chemin, const std::vector<std::uint8_t>& g, int w, int h) {
+    static const unsigned char couleurs[4][3] = {{20, 20, 30}, {40, 110, 230}, {220, 190, 110}, {110, 110, 110}};
+    std::FILE* f = std::fopen(chemin.c_str(), "wb");
+    if (!f) return;
+    std::fprintf(f, "P6 %d %d 255\n", w, h);
+    for (std::uint8_t m : g) std::fwrite(couleurs[m & 3], 1, 3, f);
+    std::fclose(f);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    int w = 960, h = 540, pas = 750, repos = 500;
+    std::string images;  // préfixe des images PPM, vide : aucune
+    std::vector<std::string> ids;
+    for (int i = 1; i < argc; ++i) {
+        const char* a = argv[i];
+        const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
+        auto entier = [&](int& c) { if (!v) { std::fprintf(stderr, "%s attend une valeur\n", a); std::exit(2); } c = std::atoi(v); ++i; };
+        if (!std::strcmp(a, "--largeur")) entier(w);
+        else if (!std::strcmp(a, "--hauteur")) entier(h);
+        else if (!std::strcmp(a, "--pas")) entier(pas);
+        else if (!std::strcmp(a, "--repos")) entier(repos);
+        else if (!std::strcmp(a, "--fils")) { int n = 0; entier(n); sbx_fixer_fils(n); }
+        else if (!std::strcmp(a, "--moteurs") && v) { ids = decouper(v); ++i; }
+        else if (!std::strcmp(a, "--images") && v) { images = v; ++i; }
+        else { std::fprintf(stderr, "Option inconnue : %s\n", a); return 2; }
+    }
+    const sbx::Scene scene = sbx::construireScene(*sbx::trouverScene("chute"), w, h, 1);
+    const SbxScene contrat = scene.contrat();
+    const int px = w * 736 / 960, py = h * 9 / 540, rayon = w / 384 > 1 ? w / 384 : 1;
+
+    std::printf("Scénario eau-sable : chute %dx%d, %d pas avec un dépôt de sable par pas en (%d, %d), rayon %d, "
+                "puis %d pas de repos\n", w, h, pas, px, py, rayon, repos);
+    std::printf("%-18s %6s %6s %6s %6s %6s %6s %6s  %-34s %s\n", "moteur", "depart", "sans", "jet", "repos", "haute",
+                "eau", "sable", "masse (debut -> fin)", "verdict");
+    int echecs = 0;
+    std::vector<std::uint8_t> g(std::size_t(w) * h);
+    for (int k = 0; k < sbx_nb_moteurs; ++k) {
+        const SbxMoteur& m = *sbx_moteurs[k];
+        if (!ids.empty()) {
+            bool garde = false;
+            for (const auto& id : ids) garde |= id == m.id;
+            if (!garde) continue;
+        }
+        void* ref = m.creer(&contrat);
+        if (!ref) { std::printf("%-18s création impossible\n", m.id); ++echecs; continue; }
+        m.avancer(ref, pas);
+        m.materiaux(ref, g.data());
+        const Etat sans = mesurer(g, w, h);
+        m.detruire(ref);
+
+        void* monde = m.creer(&contrat);
+        m.materiaux(monde, g.data());
+        const Etat depart = mesurer(g, w, h);
+        const std::string masseDebut = statistique(m, monde);
+        for (int s = 0; s < pas; ++s) {
+            m.deposer(monde, px, py, rayon, SBX_SABLE);
+            m.avancer(monde, 1);
+        }
+        m.materiaux(monde, g.data());
+        const Etat jet = mesurer(g, w, h);
+        const long haute = eauAuDessus(g, w, h / 3);
+        if (!images.empty()) ecrireImage(images + m.id + "-jet.ppm", g, w, h);
+        m.avancer(monde, repos);
+        m.materiaux(monde, g.data());
+        const Etat fin = mesurer(g, w, h);
+        if (!images.empty()) ecrireImage(images + m.id + "-repos.ppm", g, w, h);
+        const std::string masse = masseDebut + " -> " + statistique(m, monde);
+        m.detruire(monde);
+
+        const bool lbm = !std::strcmp(m.id, "claude-lbm");
+        const bool masseOk = lbm || (jet.eau == depart.eau && fin.eau == depart.eau);
+        const bool ok = haute == 0 && masseOk;
+        echecs += !ok;
+        std::printf("%-18s %6d %6d %6d %6d %6ld %+6ld %6ld  %-34s %s\n", m.id, depart.surface, sans.surface,
+                    jet.surface, fin.surface, haute, fin.eau - depart.eau, fin.sable - depart.sable, masse.c_str(),
+                    ok ? "ok" : (masseOk ? "ECHEC eau dans le jet" : "ECHEC masse"));
+    }
+    return echecs ? 1 : 0;
+}
