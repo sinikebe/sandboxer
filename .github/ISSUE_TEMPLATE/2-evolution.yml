@@ -1,0 +1,26 @@
+name: Évolution
+description: Une nouvelle fonction, une amélioration ou un gain de performance
+title: "Zone — Résultat attendu, à l’infinitif"
+labels: ["type/évolution"]
+body:
+  - type: markdown
+    attributes:
+      value: "Pour un gain de performance, remplace le label par `type/performance`. Ajoute au moins une zone (`zone/…`) et un jalon."
+  - type: textarea
+    id: besoin
+    attributes:
+      label: Besoin
+      description: Ce qui manque aujourd’hui et pour qui.
+    validations:
+      required: true
+  - type: textarea
+    id: proposition
+    attributes:
+      label: Proposition
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Points à vérifier
+      value: "- [ ] "
