@@ -4,17 +4,42 @@ Une seule application par plateforme qui contient tous les moteurs du simulateur
 
 ## Moteurs
 
-| Identifiant | Moteur | Source |
-|---|---|---|
-| `cpp-pixels` | C++ pixels (« Sable et eau ») | `implementations/cpp-sdl2` |
-| `cpp-margolus-etat` | C++ Margolus avec état local et tuiles | `implementations/margolus-etat` |
-| `cpp-vases` | C++ vases communicants | `implementations/vases-communicants` |
-| `cpp-flux-tuile` | C++ tuiles actives, pression conservative et inertie locale (expérimental) | `implementations/flux-tuile` |
-| `claude-margolus` | Claude Margolus (version CPU) | `prototypes/claude` |
-| `claude-pression` | Claude Margolus + passe de pression | `prototypes/claude-pression` |
-| `claude-lbm` | Claude LBM à surface libre, sable en pixels | `prototypes/claude-lbm` |
+Un moteur par modèle physique ; ses variantes sont des réglages (issue [#33](https://github.com/sinikebe/sandboxer/issues/33)).
 
-Chaque moteur se branche par l’interface C [`moteurs/sbx_moteur.h`](moteurs/sbx_moteur.h). La liste des moteurs livrés est dans [`moteurs.cmake`](moteurs.cmake) : retirer un moteur revient à retirer sa ligne.
+| Moteur | Modèle | Réglages | Source |
+|---|---|---|---|
+| `margolus` | blocs de Margolus 2 × 2, table de transitions | `etat` non / oui · `tuiles` non / oui · `surface` non / oui · `niveau` aucun / union / flux | [`moteurs/margolus.cpp`](moteurs/margolus.cpp), règle dans `prototypes/claude/c/sim.h` |
+| `pixels` | solveur par pixels avec état local | `niveau` aucun / vases | [`moteurs/pixels.cpp`](moteurs/pixels.cpp), `implementations/cpp-sdl2`, `implementations/vases-communicants` |
+| `lbm` | Lattice Boltzmann à surface libre, sable en pixels | aucun | [`moteurs/lbm.c`](moteurs/lbm.c), `prototypes/claude-lbm` |
+
+Réglages du moteur `margolus` :
+
+| Réglage | Valeurs | Changement | Effet |
+|---|---|---|---|
+| `etat` (état local) | `non`, `oui` | à la création du monde | avec : température et humidité suivent chaque pixel ; ne change pas la grille de matériaux |
+| `tuiles` (tuiles actives de 32 × 32) | `non`, `oui` | à la création du monde | ne change pas la grille, seulement le coût |
+| `surface` (passe de surface, issue #14) | `non`, `oui` | à chaud | l’eau qu’un jet de sable soulève va à la surface du bassin |
+| `niveau` (mise à niveau de l’eau, issue #24) | `aucun`, `union` (nappes par union-find, période 4, débit 1/8), `flux` (flux par segments avec inertie, période 8 ou 32 au repos, débit 1/8) | à chaud | l’eau d’une même nappe se met à niveau |
+
+Un réglage « à la création » recharge la scène quand on le change ; un réglage « à chaud » se change pendant la simulation. Les réglages qui touchent la boucle interne (état, tuiles) sont des paramètres de modèle C++ fixés à la création du monde : ils ne coûtent aucun test par bloc.
+
+Les identifiants des sept anciens moteurs sont des préréglages : ils restent valables partout (ligne de commande, rapports) et donnent la même grille qu’avant, pixel pour pixel.
+
+| Préréglage | Configuration |
+|---|---|
+| `cpp-pixels` | `pixels` niveau=aucun |
+| `cpp-vases` | `pixels` niveau=vases |
+| `claude-margolus` | `margolus` etat=non tuiles=non surface=oui niveau=aucun |
+| `cpp-margolus-etat` | `margolus` etat=oui tuiles=oui surface=oui niveau=aucun |
+| `cpp-flux-tuile` | `margolus` etat=oui tuiles=oui surface=oui niveau=flux |
+| `claude-pression` | `margolus` etat=non tuiles=non surface=non niveau=union |
+| `claude-lbm` | `lbm` |
+
+Une configuration s’écrit comme un préréglage (`claude-pression`), un moteur seul (`margolus`, son préréglage par défaut) ou `moteur:reglage=valeur+reglage=valeur` (`margolus:etat=oui+niveau=union`, les réglages absents gardent la valeur du préréglage par défaut).
+
+Le moteur `margolus` utilise la graine de la scène ; les anciens moteurs C++ l’ignoraient (graine 1, celle du banc et des scènes de la coquille).
+
+Chaque moteur se branche par l’interface C [`moteurs/sbx_moteur.h`](moteurs/sbx_moteur.h) : une liste de réglages, une liste de préréglages, et la création d’un monde à partir d’une valeur par réglage. La liste des moteurs livrés est dans [`moteurs.cmake`](moteurs.cmake) : retirer un moteur revient à retirer sa ligne.
 
 ## Scènes communes
 
@@ -23,13 +48,13 @@ Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](mot
 ## Utilisation
 
 - Boutons du haut : pause, un pas, vitesse, matériau du pinceau, taille de la grille, mesure.
-- Deuxième rangée : moteur. Troisième rangée : scène, et le mode propre au moteur s’il en a un.
-- Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M, 0, 1, 2.
+- Deuxième rangée : moteur. Ensuite, les préréglages du moteur (les anciens moteurs), puis un bouton par réglage : un clic passe à la valeur suivante. Changer « état local » ou « tuiles actives » recharge la scène ; « passe de surface » et « mise à niveau » changent pendant la simulation. Le bouton « Réglages » replie ou déplie ces rangées ; elles sont repliées d’office dans une petite fenêtre (moins de 900 × 560), pour laisser la place à la scène, et le bouton rappelle alors le préréglage en cours. Dernière rangée : scène.
+- Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » lance le banc sur toutes les combinaisons moteur × scène du banc et copie le rapport dans le presse-papiers.
+- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (27 configurations × 2 scènes, soit 54 lignes), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
 
-Ligne de commande : `sandboxer [--moteur id] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
+Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
 ## Lanceur (Windows et Linux)
 
@@ -55,20 +80,27 @@ Les APK sont signés par une clé privée gardée dans les secrets de l’intég
 
 ## Banc de mesure
 
-`sandboxer-banc` mesure chaque moteur sans fenêtre : par défaut 960 × 540, graine 1, scènes `chute` et `nuage`, 200 pas d’échauffement puis 1 000 pas mesurés un par un hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas, et l’empreinte de la grille à la fin, identique pour tous les moteurs.
+`sandboxer-banc` mesure chaque préréglage sans fenêtre : par défaut 960 × 540, graine 1, scènes `chute` et `nuage`, 200 pas d’échauffement puis 1 000 pas mesurés un par un hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas, et l’empreinte de la grille à la fin, identique pour tous les moteurs.
 
 ```sh
 sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000] \
-               [--scenes chute,nuage] [--moteurs claude-margolus,cpp-vases] [--fils N] [--graine 1]
+               [--scenes chute,nuage] [--matrice | --moteurs claude-margolus,margolus:etat=oui+niveau=union] \
+               [--fils N] [--graine 1] [--liste]
 ```
+
+`--matrice` mesure toutes les combinaisons de réglages de tous les moteurs (24 pour `margolus`, 2 pour `pixels`, 1 pour `lbm`) au lieu des seuls préréglages. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.
+
+## Empreintes des préréglages
+
+`sandboxer-empreintes --verifier essais/empreintes-reference.tsv` rejoue les 684 simulations du fichier de référence. Il signale chaque cas manquant ou dupliqué et chaque différence d’empreinte. Les références proviennent des six anciens préréglages déterministes et de quatre configurations avec un mode coupé (branche `dev`, commit f8c2f7c). Elles couvrent six scènes, trois tailles (201 × 113, 320 × 180 et 960 × 540), 1, 2 et 4 fils et 400 pas. Les scénarios comprennent la simulation libre, des dépôts au pinceau et la remise en marche de la mise à niveau de l’eau. Chaque ligne porte l’empreinte des matériaux et celle de l’état (température et humidité de chaque pixel). `--ecrire` produit ces lignes pour les configurations données.
 
 ## Vérification de régression
 
-`sandboxer-regression` rejoue sans fenêtre le défaut de l’issue [#14](https://github.com/sinikebe/sandboxer/issues/14) : scène `chute`, un dépôt de sable par pas au-dessus du bassin pendant 750 pas, puis 500 pas de repos. Il échoue si de l’eau monte dans le tiers supérieur du monde le long du jet, si la surface du bassin n’est plus plane (relief de plus d’un douzième de la hauteur), ou si le nombre de cellules d’eau change (Claude LBM : masse exacte du moteur affichée à la place). Il donne aussi le temps moyen d’un pas pendant le versement. `--vitesse` reproduit la vitesse de lecture de la coquille (un dépôt par image, `0.5` : deux dépôts par pas, `4` : un dépôt tous les 4 pas) et `--x` déplace le jet. L’intégration continue le lance à 960 × 540, à 320 × 180 et à 1920 × 1080, où le pinceau plus large verse un jet épais.
+`sandboxer-regression` rejoue sans fenêtre le défaut de l’issue [#14](https://github.com/sinikebe/sandboxer/issues/14) : scène `chute`, un dépôt de sable par pas au-dessus du bassin pendant 750 pas, puis 500 pas de repos. Il échoue si de l’eau monte dans le tiers supérieur du monde le long du jet, si la surface du bassin n’est plus plane (relief de plus d’un douzième de la hauteur), ou si la quantité d’eau change : le nombre de cellules d’eau, ou, pour un moteur qui en donne une (LBM), la masse exacte en unités entières, comparée au début, à la fin du versement et à la fin du repos. La variable d’environnement `SBX_LBM_FUITE=n` retire `n` unités de masse par pas au moteur LBM pour vérifier que ce contrôle échoue bien ; l’intégration continue le fait. Il donne aussi le temps moyen d’un pas pendant le versement. `--vitesse` reproduit la vitesse de lecture de la coquille (un dépôt par image, `0.5` : deux dépôts par pas, `4` : un dépôt tous les 4 pas) et `--x` déplace le jet. L’intégration continue le lance à 960 × 540, à 320 × 180 et à 1920 × 1080, où le pinceau plus large verse un jet épais.
 
 ```sh
 sandboxer-regression [--largeur 960] [--hauteur 540] [--pas 750] [--repos 500] [--vitesse 1] [--x 736]
-                     [--moteurs id,id] [--fils N] [--images prefixe]
+                     [--moteurs configuration,configuration] [--fils N] [--images prefixe]
 ```
 
 ## Compiler
