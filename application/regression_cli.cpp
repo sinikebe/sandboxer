@@ -19,14 +19,21 @@
 //            bosse autour du jet reste en dessous, même dans les moteurs qui ne
 //            mettent pas l'eau à niveau ; une colonne d'eau le long du jet y
 //            monte ;
+//   relief   écart entre la plus haute et la plus basse surface du bassin
+//            (colonnes qui avaient de l'eau au début) à la fin du versement :
+//            l'eau réelle reste plane, une bosse ou un cône autour du jet le
+//            fait monter ;
 //   eau      variation du nombre de cellules d'eau visibles ;
 //   sable    sable ajouté par le pinceau (cellules) ;
+//   ms/pas   temps moyen d'un pas pendant le versement (pinceau compris) ;
 //   masse    statistique du moteur au début et à la fin, s'il en donne une.
-// Échec si « haute » n'est pas nul, ou si le nombre de cellules d'eau change
+// Échec si « haute » n'est pas nul, si « relief » dépasse hauteur / 12, ou si le nombre de cellules d'eau change
 // (sauf Claude LBM : son compte visible dépend du remplissage de l'interface,
 // sa masse exacte est dans la colonne « masse »).
 #include "scenes.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -83,6 +90,15 @@ void ecrireImage(const std::string& chemin, const std::vector<std::uint8_t>& g, 
     std::fclose(f);
 }
 
+// Plus haute ligne d'eau de chaque colonne, -1 sans eau.
+std::vector<int> surfaces(const std::vector<std::uint8_t>& g, int w, int h) {
+    std::vector<int> r(w, -1);
+    for (int x = 0; x < w; ++x)
+        for (int y = 0; y < h; ++y)
+            if (g[std::size_t(y) * w + x] == SBX_EAU) { r[x] = y; break; }
+    return r;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -108,8 +124,8 @@ int main(int argc, char** argv) {
 
     std::printf("Scénario eau-sable : chute %dx%d, %d pas avec un dépôt de sable par pas en (%d, %d), rayon %d, "
                 "puis %d pas de repos\n", w, h, pas, px, py, rayon, repos);
-    std::printf("%-18s %6s %6s %6s %6s %6s %6s %6s  %-34s %s\n", "moteur", "depart", "sans", "jet", "repos", "haute",
-                "eau", "sable", "masse (debut -> fin)", "verdict");
+    std::printf("%-18s %6s %6s %6s %6s %6s %6s %6s %6s %7s  %-34s %s\n", "moteur", "depart", "sans", "jet", "repos", "haute",
+                "relief", "eau", "sable", "ms/pas", "masse (debut -> fin)", "verdict");
     int echecs = 0;
     std::vector<std::uint8_t> g(std::size_t(w) * h);
     for (int k = 0; k < sbx_nb_moteurs; ++k) {
@@ -129,14 +145,24 @@ int main(int argc, char** argv) {
         void* monde = m.creer(&contrat);
         m.materiaux(monde, g.data());
         const Etat depart = mesurer(g, w, h);
+        const std::vector<int> bassin = surfaces(g, w, h);
         const std::string masseDebut = statistique(m, monde);
+        const auto t0 = std::chrono::steady_clock::now();
         for (int s = 0; s < pas; ++s) {
             m.deposer(monde, px, py, rayon, SBX_SABLE);
             m.avancer(monde, 1);
         }
+        const double msPas = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / pas;
         m.materiaux(monde, g.data());
         const Etat jet = mesurer(g, w, h);
         const long haute = eauAuDessus(g, w, h / 3);
+        int haut = h, bas = -1;
+        {
+            const std::vector<int> fin = surfaces(g, w, h);
+            for (int x = 0; x < w; ++x)
+                if (bassin[x] >= 0 && fin[x] >= 0) { haut = std::min(haut, fin[x]); bas = std::max(bas, fin[x]); }
+        }
+        const int relief = bas >= haut ? bas - haut : 0;
         if (!images.empty()) ecrireImage(images + m.id + "-jet.ppm", g, w, h);
         m.avancer(monde, repos);
         m.materiaux(monde, g.data());
@@ -147,11 +173,12 @@ int main(int argc, char** argv) {
 
         const bool lbm = !std::strcmp(m.id, "claude-lbm");
         const bool masseOk = lbm || (jet.eau == depart.eau && fin.eau == depart.eau);
-        const bool ok = haute == 0 && masseOk;
+        const bool plat = relief <= h / 12;
+        const bool ok = haute == 0 && plat && masseOk;
         echecs += !ok;
-        std::printf("%-18s %6d %6d %6d %6d %6ld %+6ld %6ld  %-34s %s\n", m.id, depart.surface, sans.surface,
-                    jet.surface, fin.surface, haute, fin.eau - depart.eau, fin.sable - depart.sable, masse.c_str(),
-                    ok ? "ok" : (masseOk ? "ECHEC eau dans le jet" : "ECHEC masse"));
+        std::printf("%-18s %6d %6d %6d %6d %6ld %6d %+6ld %6ld %7.3f  %-34s %s\n", m.id, depart.surface, sans.surface,
+                    jet.surface, fin.surface, haute, relief, fin.eau - depart.eau, fin.sable - depart.sable, msPas, masse.c_str(),
+                    ok ? "ok" : !masseOk ? "ECHEC masse" : haute ? "ECHEC eau dans le jet" : "ECHEC bosse");
     }
     return echecs ? 1 : 0;
 }

@@ -15,9 +15,10 @@
  *    à 45°). Le sable est un obstacle (rebond) pour l'eau. Quand un grain prend
  *    la place d'une cellule d'eau, tout l'état de cette cellule (type, masse,
  *    distributions) remonte dans la case libérée : un pixel d'eau monte d'une
- *    case, comme dans besoin.md. Pas pour l'eau de surface ou prise dans un
- *    jet de sable (issue #14) : sa masse passe à l'interface voisine, ou le
- *    grain l'emporte (grain mouillé) et la rend à l'eau qu'il touche.
+ *    case, comme dans besoin.md. Pas à la surface d'un bassin ni dans un jet
+ *    de sable (issue #14) : le grain emporte la masse d'eau et la verse au
+ *    point le plus bas de la surface voisine, ou la rend à l'eau qu'il
+ *    touche.
  *  - Gouttes isolées : une cellule d'interface sans voisine FLUIDE ne peut pas
  *    se déplacer en LBM (aucun voisin avec qui échanger de la masse). Elle est
  *    alors traitée comme un pixel qui tombe, par les mêmes blocs de Margolus.
@@ -509,6 +510,80 @@ static void rend_eau_des_grains(lbm *s) {
 }
 #undef PORE
 
+/* Surface de l'eau autour de la colonne du grain g (issue #14) : on suit la
+ * plus haute cellule d'eau colonne par colonne, jusqu'à PORTEE colonnes de
+ * chaque côté, en traversant au plus 3 colonnes de sable (le jet) et en
+ * s'arrêtant au rivage ou à la roche. Renvoie la cellule d'interface de
+ * surface la plus basse (la plus proche à égalité, côté droit d'abord aux
+ * pas pairs), ou -1. */
+#define PORTEE 256
+static int surface_basse(const lbm *s, int g) {
+    const int L = s->L, gx = g % L, gy = g / L;
+    int best = -1, bestRow = -1, first = (s->pas & 2) ? 1 : -1;
+    int row[2] = {gy, gy}, sable[2] = {0, 0}, ouvert[2] = {1, 1};
+    for (int d = 1; d <= PORTEE && (ouvert[0] | ouvert[1]); d++)
+        for (int k = 0; k < 2; k++) {
+            if (!ouvert[k]) continue;
+            int c = gx + (k ? -first : first) * d, r = row[k];
+            if (c < 1 || c > s->w) { ouvert[k] = 0; continue; }
+            uint8_t t = s->t[r * L + c];
+            if (t == SABLE_L) { if (++sable[k] > 3) ouvert[k] = 0; continue; }
+            sable[k] = 0;
+            if (est_eau(t)) {
+                while (r > 1 && est_eau(s->t[(r - 1) * L + c])) r--;
+            } else if (t == GAZ) {
+                while (r + 1 < s->hp - 1 && s->t[(r + 1) * L + c] == GAZ) r++;
+                if (!est_eau(s->t[(r + 1) * L + c])) { ouvert[k] = 0; continue; }   /* rivage */
+                r++;
+            } else { ouvert[k] = 0; continue; }
+            row[k] = r;
+            int i = r * L + c;
+            if (s->t[i] == INTERF && s->t[i - L] == GAZ && r > bestRow) { bestRow = r; best = i; }
+        }
+    return best;
+}
+#undef PORTEE
+
+/* Verse la masse des grains mouillés au point le plus bas de la surface
+ * voisine ; sans surface reliée, dans le gaz juste au-dessus du grain. Passe séquentielle (lignes dans l'ordre) : déterministe, sans
+ * course. Une interface trop pleine se convertit au pas suivant et fait
+ * monter la surface à cet endroit ; le versement suivant va alors ailleurs,
+ * et la nappe monte couche par couche. */
+static void porte_a_la_surface(lbm *s) {
+    const int L = s->L;
+    for (int y = 1; y < s->hp - 1; y++) {
+        if (!s->act[y]) continue;
+        for (int x = y * L + 1; x < y * L + L - 1; x++) {
+            if (s->t[x] != SABLE_L || s->m[x] <= 0) continue;
+            int v = surface_basse(s, x);
+            if (v >= 0) {
+                s->m[v] += s->m[x];
+                s->m[x] = 0;
+                s->eps[v] = fminf(fmaxf(s->m[v] / (s->rho[v] * UNF), 0.f), 1.f);
+            } else if (s->t[x - L] == GAZ) {
+                /* pas de surface reliée (paquet d'eau d'un nuage) : l'eau
+                 * remonte dans la case au-dessus du grain, comme avant */
+                float *F = s->f[s->cur];
+                int32_t m = s->m[x] < UN ? s->m[x] : UN;
+                int c = x - L;
+                for (int q = 0; q < 9; q++) F[FI(q, c, y - 1)] = feq(q, 1.f, 0.f, 0.f);
+                s->t[c] = INTERF; s->rho[c] = 1.f; s->m[c] = m; s->eps[c] = m / UNF;
+                s->m[x] -= m;
+            }
+        }
+    }
+}
+
+/* Air libre sur la ligne de la case a (issue #14) : au moins 10 cases de gaz
+ * sur les 12 voisines (6 de chaque côté). Vrai juste au-dessus de la surface
+ * d'un bassin, même avec le jet ; faux dans un mélange dense de sable et
+ * d'eau. Ne lit que la ligne du bloc, traitée par le même fil. */
+static inline int air_libre(const lbm *s, int a) {
+    int n = 0;
+    for (int d = 1; d <= 6; d++) n += (s->t[a - d] == GAZ) + (s->t[a + d] == GAZ);
+    return n >= 10;
+}
+
 /* Eau prise dans un jet (issue #14) : sur la ligne de la cellule, la suite
  * de cases qui ne sont pas du gaz (sable, eau) est courte : moins de 16 cases,
  * bordée de gaz des deux côtés. C'est le cas d'un jet de sable, d'une goutte
@@ -571,29 +646,32 @@ static void phase_ca(lbm *s) {
 #define WT(k) POIDS[s->t[ci[p[k]]]]
 #define MB(k) (s->mob[ci[p[k]]] & 1)
 #define SW(a, b) (tmp = p[a], p[a] = p[b], p[b] = tmp)
-/* Un grain qui entre dans l'eau (issue #14). Dans la masse d'eau, ou dans
- * de l'eau enfermée, l'eau remonte dans la case libérée (besoin.md). Une
- * cellule d'eau à la surface, ou prise entre les grains d'un jet de sable
- * (eau_a_l_air), n'est pas remontée : le grain suivant la remonterait encore,
- * jusqu'en haut du jet. La masse de la cellule d'eau passe alors à sa voisine
- * d'interface du bloc (même ligne) si celle-ci borde une masse d'eau (pas une
- * goutte : elle porterait deux cellules d'eau en une), qui se remplit et fait monter la surface
- * par les conversions habituelles. Sans cette voisine, le grain emporte la
- * masse (grain mouillé, rendue par rend_eau_des_grains, ou par
- * donne_au_fluide quand il s'enfonce dans la masse d'eau). La case libérée
- * devient du gaz. */
-#define ENTRE(a, b) (s->t[ci[p[a]]] == SABLE_L && est_eau(s->t[ci[p[b]]]) && eau_a_l_air(s, ci[p[b]]))
+/* Un grain qui entre dans l'eau (issue #14). Dans la masse d'eau, dans de
+ * l'eau enfermée et dans un mélange dense de sable et d'eau, l'eau remonte
+ * dans la case libérée (besoin.md). À la surface d'une nappe (interface qui
+ * borde l'eau fluide) ou dans un jet de sable (eau_a_l_air), la case libérée
+ * est dans l'air : y remonter l'eau ferait une bosse autour du jet, et le
+ * grain suivant la remonterait encore, jusqu'en haut du jet. */
 #define NAPPE(c) (s->t[ci[p[c]]] == INTERF && (s->mob[ci[p[c]]] & 4))
-#define CEDE(a, b, c) (s->m[ci[p[NAPPE(c) ? c : a]]] += s->m[ci[p[b]]], mouille |= !NAPPE(c), \
+#define ENTRE(a, b) (s->t[ci[p[a]]] == SABLE_L && est_eau(s->t[ci[p[b]]]) && \
+                     ((NAPPE(b) && air_libre(s, ci[a])) || eau_a_l_air(s, ci[p[b]])))
+#define CEDE(b, c) (s->m[ci[p[c]]] += s->m[ci[p[b]]], \
+                    s->m[ci[p[b]]] = 0, s->t[ci[p[b]]] = GAZ, s->eps[ci[p[b]]] = 0.f)
+#define EMPORTE(a, b) (s->m[ci[p[a]]] += s->m[ci[p[b]]], mouille = 1, \
                        s->m[ci[p[b]]] = 0, s->t[ci[p[b]]] = GAZ, s->eps[ci[p[b]]] = 0.f)
 #define DONNE(a, b) (s->t[ci[p[a]]] == SABLE_L && s->m[ci[p[a]]] && s->t[ci[p[b]]] == FLUIDE ? \
                      donne_au_fluide(s, ci[p[a]], ci[p[b]], y + (p[b] >> 1)) : (void)0)
-/* Ordre des choix quand ENTRE : la masse va à une voisine d'interface qui
- * borde une masse d'eau (CEDE) ; sinon la cellule d'eau est poussée de côté
- * dans le gaz du bloc, à la même hauteur, d'où elle tombe (ROT) ; sinon le
- * grain emporte la masse. Une goutte (interface sans voisine fluide) n'est
- * jamais emportée ni versée dans une autre : sans gaz à côté, le grain prend
- * sa place si elle est posée (tas, fond), et attend si elle tombe encore. */
+/* Quand ENTRE, à la surface d'un bassin (nappe, air libre au-dessus), le
+ * grain emporte la masse de la cellule d'eau (EMPORTE) et la case libérée
+ * devient du gaz ; porte_a_la_surface verse ensuite cette masse au point le
+ * plus bas de la surface voisine, comme l'eau réelle qui répartit le volume
+ * déplacé sur toute sa surface. Ailleurs (jet, paquet d'eau en l'air), la
+ * masse va d'abord à la voisine du bloc si elle borde une masse d'eau (CEDE),
+ * sinon la cellule d'eau est poussée de côté dans le gaz du bloc, à la même
+ * hauteur, d'où elle tombe (ROT) ; sinon le grain l'emporte. Une goutte
+ * (interface sans voisine fluide) n'est jamais emportée : sans gaz à côté, le
+ * grain prend sa place si elle est posée (tas, fond), et attend si elle tombe
+ * encore. */
 #define GOUTTE(b) (s->t[ci[p[b]]] == INTERF && !(s->mob[ci[p[b]]] & 4))
 #define POSEE(b) (!(s->mob[ci[p[b]]] & 1))
 /* a reçoit c, b reçoit a, c reçoit b */
@@ -602,9 +680,10 @@ static void phase_ca(lbm *s) {
  * cote : c peut recevoir la goutte poussée de côté (chute verticale) */
 #define TOMBE(a, b, c, cote) do {                                              \
                 if (!ENTRE(a, b)) { DONNE(a, b); SW(a, b); }                    \
-                else if (!GOUTTE(b) && NAPPE(c)) { CEDE(a, b, c); SW(a, b); }   \
+                else if (NAPPE(b) && air_libre(s, ci[a])) { EMPORTE(a, b); SW(a, b); } \
+                else if (!GOUTTE(b) && NAPPE(c)) { CEDE(b, c); SW(a, b); }      \
                 else if ((cote) && WT(c) == 0) ROT(a, b, c);                   \
-                else if (!GOUTTE(b)) { CEDE(a, b, c); SW(a, b); }               \
+                else if (!GOUTTE(b)) { EMPORTE(a, b); SW(a, b); }               \
                 else if (POSEE(b)) SW(a, b);                                    \
             } while (0)
             if (MB(0) && WT(0) > WT(2)) TOMBE(0, 2, 3, 1);
@@ -615,6 +694,7 @@ static void phase_ca(lbm *s) {
 #undef MB
 #undef SW
 #undef ENTRE
+#undef EMPORTE
 #undef CEDE
 #undef GOUTTE
 #undef POSEE
@@ -630,7 +710,7 @@ static void phase_ca(lbm *s) {
     }
     if (o) s->ligne_ca[0] = 0;
     s->ca_echanges += ech;
-    if (mouille) rend_eau_des_grains(s);
+    if (mouille) { porte_a_la_surface(s); rend_eau_des_grains(s); }
     /* réparation : une cellule fluide voisine du gaz devient interface */
     #pragma omp parallel for schedule(dynamic, 8)
     for (int y = 1; y < s->hp - 1; y++) {

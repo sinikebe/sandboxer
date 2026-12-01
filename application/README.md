@@ -63,7 +63,7 @@ sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1
 
 ## Vérification de régression
 
-`sandboxer-regression` rejoue sans fenêtre le défaut de l’issue [#14](https://github.com/sinikebe/sandboxer/issues/14) : scène `chute`, un dépôt de sable par pas au-dessus du bassin pendant 750 pas, puis 500 pas de repos. Il échoue si de l’eau monte dans le tiers supérieur du monde le long du jet, ou si le nombre de cellules d’eau change (Claude LBM : masse exacte du moteur affichée à la place). L’intégration continue le lance à 960 × 540 et à 320 × 180.
+`sandboxer-regression` rejoue sans fenêtre le défaut de l’issue [#14](https://github.com/sinikebe/sandboxer/issues/14) : scène `chute`, un dépôt de sable par pas au-dessus du bassin pendant 750 pas, puis 500 pas de repos. Il échoue si de l’eau monte dans le tiers supérieur du monde le long du jet, si la surface du bassin n’est plus plane (relief de plus d’un douzième de la hauteur), ou si le nombre de cellules d’eau change (Claude LBM : masse exacte du moteur affichée à la place). Il donne aussi le temps moyen d’un pas pendant le versement. L’intégration continue le lance à 960 × 540 et à 320 × 180.
 
 ```sh
 sandboxer-regression [--largeur 960] [--hauteur 540] [--pas 750] [--repos 500] [--moteurs id,id] [--fils N] [--images prefixe]
