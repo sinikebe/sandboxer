@@ -19,9 +19,15 @@ Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Mar
 
 Les documents de conception et les problèmes se rédigent dans des issues GitHub du dépôt, et non plus dans des fichiers Markdown de `conception/`. Une issue par sujet, avec son contexte, les choix faits et une liste de points à vérifier. Les anciens fichiers de `conception/` ont été migrés dans les issues #19 à #28 (besoin : #19, choix techniques : #20) ; les nouvelles décisions et remarques vont dans les issues.
 
+Les issues se ferment quand le code arrive dans `main`. Une pull request vers `dev` cite chaque issue qu’elle corrige entièrement avec un mot-clé de fermeture dans sa description (« Closes #12 ») ; sinon écrire « Refs #12 » et dire ce qui reste. La pull request de `dev` vers `main` reprend les lignes « Closes » de toutes les pull requests qu’elle apporte : c’est à cette fusion que GitHub ferme les issues.
+
+## Notes de mise à jour dans les messages de commit
+
+Chaque commit porte une note de mise à jour dans son message, sous le titre et une ligne vide. Elle comprend deux rubriques en langage simple, écrites pour la personne qui teste l’application : « Ce qui change : » (ce qui est différent à l’écran ou dans le comportement) et « À quoi s’attendre : » (ce qu’il faut regarder ou essayer, et les limites connues). Pour un commit sans effet sur l’application, par exemple un document, écrire « Ce qui change : rien dans l’application » et résumer le changement en une phrase. L’application de test affiche ces notes dans son historique.
+
 ## Objets GitHub : labels, jalons, liens et modèles
 
-Tout objet créé sur GitHub (issue, pull request, release, tag, jalon) utilise les fonctions de GitHub qui servent à le classer et à le relier aux autres. Un objet sans label ni jalon est un oubli à corriger, y compris sur un objet créé par quelqu’un d’autre.
+Utilise les fonctions de GitHub adaptées à chaque objet pour le classer et le relier aux autres. Chaque issue et chaque pull request doit porter les labels et le jalon définis ci-dessous. Complète ce classement lorsque tu constates un oubli, même sur une contribution existante. Pour les releases et les tags, suis la section « Releases et tags ».
 
 ### Labels
 
@@ -48,8 +54,7 @@ Chaque issue et chaque pull request est rattachée à un jalon (milestone), qui 
 
 ### Liens entre issues et pull requests
 
-- Une pull request cite chaque issue traitée : « Closes #n » si elle la corrige entièrement, « Refs #n » sinon. Le titre de la pull request rappelle l’issue principale.
-- Les issues se ferment quand le code arrive dans `main`. GitHub ne lit « Closes #n » que sur une pull request vers la branche par défaut : la pull request de `dev` vers `main` reprend donc toutes les lignes « Closes #n » des pull requests qu’elle transporte. Ne ferme pas une issue à la main parce que sa correction est dans `dev`.
+- Les mots-clés « Closes #n » et « Refs #n » suivent la règle de la section « Conception et problèmes ». Le titre de la pull request rappelle l’issue principale. Ne ferme pas une issue à la main parce que sa correction est dans `dev`.
 - Une issue de suivi (`type/suivi`) liste ses issues dans une liste de cases à cocher « - [ ] #n », pour que GitHub affiche l’avancement.
 - Cite les issues, pull requests et commits par leur numéro ou leur identifiant (#n, SHA) plutôt que par une description, pour que GitHub crée les renvois.
 
@@ -64,7 +69,3 @@ Les releases et leurs tags sont créés par l’intégration continue, un par bu
 ### Tableaux de projet
 
 Pas de tableau de projet (GitHub Projects) pour l’instant : les labels, les jalons et les issues de suivi suffisent à la taille actuelle. Quand un tableau sera utile, il sera décrit ici.
-
-## Notes de mise à jour dans les messages de commit
-
-Chaque commit porte une note de mise à jour dans son message, sous le titre et une ligne vide. Elle comprend deux rubriques en langage simple, écrites pour la personne qui teste l’application : « Ce qui change : » (ce qui est différent à l’écran ou dans le comportement) et « À quoi s’attendre : » (ce qu’il faut regarder ou essayer, et les limites connues). Pour un commit sans effet sur l’application, par exemple un document, écrire « Ce qui change : rien dans l’application » et résumer le changement en une phrase. L’application de test affiche ces notes dans son historique.
