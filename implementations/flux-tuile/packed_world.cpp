@@ -176,9 +176,9 @@ void PackedWorld::wakeOpposite(int tileX, int tileY, int phase, const TileUpdate
 
 // Match the Margolus surface pass without expanding the compact cells into a
 // full material grid. Each lookup reads the material bits of one cell.
-int PackedWorld::destinationLiftedWater(int x, int y, std::uint32_t salt, int& top) const {
+int PackedWorld::destinationLiftedWater(int x, int y, std::uint32_t salt, int& top, long& budget) const {
     const auto at = [&](int cx, int cy) { return materialAtIndex(cy * width_ + cx); };
-    if (at(x, y) != Material::Water) return -1;
+    if (at(x, y) != Material::Water || budget <= 0) return -1;
     int row = y - 1;
     for (; row >= 0; --row) {
         const auto material = at(x, row);
@@ -202,6 +202,7 @@ int PackedWorld::destinationLiftedWater(int x, int y, std::uint32_t salt, int& t
     for (int distance = 1; distance <= PORTEE_SURFACE && (open[0] || open[1]); ++distance)
         for (int side = 0; side < 2; ++side) {
             if (!open[side]) continue;
+            if (--budget < 0) return -1;
             const int cx = x + (side == 0 ? first : -first) * distance;
             if (cx < 0 || cx >= width_) { open[side] = false; continue; }
             int cy = rows[side];
@@ -237,13 +238,15 @@ void PackedWorld::placeLiftedWater(std::uint32_t tick) {
     lifted_.clear();
     for (const auto& tile : liftedByTile_)
         lifted_.insert(lifted_.end(), tile.begin(), tile.end());
-    if (lifted_.empty()) return;
+    // Too many cases for a stream (a falling cloud): skip, as surface.h does.
+    if (lifted_.empty() || static_cast<long>(lifted_.size()) * CAS_PAR_COLONNE > width_) return;
     std::sort(lifted_.begin(), lifted_.end());
     const auto salt = sel_surface(1, tick);
+    long budget = static_cast<long>(BUDGET_SURFACE) * width_;
     for (int cell : lifted_) {
         const int x = cell % width_, y = cell / width_;
         int top;
-        const int to = destinationLiftedWater(x, y, salt, top);
+        const int to = destinationLiftedWater(x, y, salt, top, budget);
         if (to < 0) continue;
         const std::uint32_t water = cells_[cell], air = cells_[to];
         cells_[to] = water;

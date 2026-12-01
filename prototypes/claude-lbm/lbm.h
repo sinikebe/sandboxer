@@ -52,6 +52,7 @@ typedef struct {
     int off[9];          /* décalage mémoire de la voisine x + c_q */
     uint8_t *t, *nt, *drap, *pres, *mob, *ligne_conv, *ligne_ca, *ligne_eau, *act;
     uint8_t *leve, *ligne_leve; /* eau soulevée par un grain (issue #14) */
+    uint8_t *ligne_don;  /* lignes qui ont un grain donneur (rend_eau_des_grains) */
     int32_t *m, *exc;
     uint8_t *nrec;
     float *rho, *eps, *epsn, *f[2];
@@ -62,6 +63,7 @@ typedef struct {
     /* compteurs de diagnostic */
     long conv_pas, ca_echanges;
     long mouilles;       /* grains de sable qui portent encore de l'eau */
+    long budget_surface; /* colonnes que surface_basse peut encore visiter ce pas */
 } lbm;
 
 static inline int est_eau(uint8_t t) { return t == INTERF || t == FLUIDE; }
@@ -79,7 +81,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
     s->t = calloc(n, 1); s->nt = calloc(n, 1); s->drap = calloc(n, 1); s->pres = calloc(n, 1); s->mob = calloc(n, 1);
     s->ligne_conv = calloc(s->hp, 1); s->ligne_ca = calloc(s->hp, 1);
     s->ligne_eau = calloc(s->hp, 1); s->act = calloc(s->hp, 1);
-    s->leve = calloc(n, 1); s->ligne_leve = calloc(s->hp, 1);
+    s->leve = calloc(n, 1); s->ligne_leve = calloc(s->hp, 1); s->ligne_don = calloc(s->hp, 1);
     s->m = calloc(n, 4); s->exc = calloc(n, 4); s->nrec = calloc(n, 1);
     s->rho = calloc(n, 4); s->eps = calloc(n, 4); s->epsn = calloc(n, 4);
     s->f[0] = calloc((size_t)9 * n, 4); s->f[1] = calloc((size_t)9 * n, 4);
@@ -87,7 +89,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
 }
 static void lbm_libere(lbm *s) {
     free(s->t); free(s->nt); free(s->drap); free(s->pres); free(s->mob); free(s->ligne_conv); free(s->ligne_ca); free(s->ligne_eau); free(s->act);
-    free(s->leve); free(s->ligne_leve);
+    free(s->leve); free(s->ligne_leve); free(s->ligne_don);
     free(s->m); free(s->exc); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
 }
 static inline int idx(const lbm *s, int x, int y) { return (y + 1) * s->L + (x + 1); }
@@ -465,23 +467,29 @@ static void rend_eau_des_grains(lbm *s) {
     const int L = s->L;
     float *F = s->f[s->cur];
     long reste = 0;
+    /* ligne_don : lignes où un grain donne ; les passes suivantes ne
+     * regardent que ces lignes et leurs voisines */
     #pragma omp parallel for schedule(dynamic, 8) reduction(+:reste)
-    for (int y = 1; y < s->hp - 1; y++)
+    for (int y = 1; y < s->hp - 1; y++) {
+        uint8_t don = 0;
         if (s->act[y]) for (int x = y * L + 1; x < y * L + L - 1; x++) {
             if (s->t[x] != SABLE_L || !s->m[x]) continue;
             int k = 0;
             for (int q = 1; q < 9; q++) k += receveuse(s, x, q);
-            if (k) { s->exc[x] = s->m[x]; s->nrec[x] = (uint8_t)k; continue; }
+            if (k) { s->exc[x] = s->m[x]; s->nrec[x] = (uint8_t)k; don = 1; continue; }
             for (int q = 1; q < 9; q++) k += fluide_receveuse(s, x, q);
             if (k && s->m[x] > 0) {
                 int32_t e = s->m[x] < k * PORE ? s->m[x] : k * PORE;
-                s->exc[x] = e; s->nrec[x] = (uint8_t)(k | 0x80);
+                s->exc[x] = e; s->nrec[x] = (uint8_t)(k | 0x80); don = 1;
                 if (e < s->m[x]) reste++;
             } else reste++;
         }
+        s->ligne_don[y] = don;
+    }
+    s->ligne_don[0] = s->ligne_don[s->hp - 1] = 0;
     #pragma omp parallel for schedule(dynamic, 8)
     for (int y = 1; y < s->hp - 1; y++)
-        if (s->act[y - 1] | s->act[y] | s->act[y + 1]) for (int x = y * L + 1; x < y * L + L - 1; x++) {
+        if (s->ligne_don[y - 1] | s->ligne_don[y] | s->ligne_don[y + 1]) for (int x = y * L + 1; x < y * L + L - 1; x++) {
             uint8_t t = s->t[x];
             if (t == SABLE_L) { s->m[x] -= s->exc[x]; continue; }
             if (!est_eau(t)) continue;
@@ -508,7 +516,7 @@ static void rend_eau_des_grains(lbm *s) {
             if (t == INTERF) s->eps[x] = fminf(fmaxf(s->m[x] / (s->rho[x] * UNF), 0.f), 1.f);
         }
     #pragma omp parallel for schedule(dynamic, 8)
-    for (int y = 1; y < s->hp - 1; y++) if (s->act[y]) memset(s->exc + y * L, 0, sizeof(int32_t) * (size_t)L);
+    for (int y = 1; y < s->hp - 1; y++) if (s->ligne_don[y]) memset(s->exc + y * L, 0, sizeof(int32_t) * (size_t)L);
     s->mouilles = reste;
 }
 #undef PORE
@@ -519,15 +527,19 @@ static void rend_eau_des_grains(lbm *s) {
  * large) et en s'arrêtant au rivage ou à la roche. Renvoie la cellule
  * d'interface de surface d'une masse d'eau (voisine fluide, pas une goutte)
  * la plus basse (la plus proche à égalité, côté droit d'abord aux pas
- * pairs), ou -1. */
+ * pairs), ou -1. Au plus 16 colonnes visitées par colonne du monde et par
+ * pas (budget_surface) : un nuage de sable et d'eau demanderait des milliers
+ * de parcours. Budget épuisé : -2. */
 #define PORTEE 512
-static int surface_basse(const lbm *s, int g) {
+static int surface_basse(lbm *s, int g) {
     const int L = s->L, gx = g % L, gy = g / L;
     int best = -1, bestRow = -1, first = (s->pas & 2) ? 1 : -1;
+    if (s->budget_surface <= 0) return -2;
     int row[2] = {gy, gy}, sable[2] = {0, 0}, ouvert[2] = {1, 1};
     for (int d = 1; d <= PORTEE && (ouvert[0] | ouvert[1]); d++)
         for (int k = 0; k < 2; k++) {
             if (!ouvert[k]) continue;
+            if (--s->budget_surface < 0) return -2;
             int c = gx + (k ? -first : first) * d, r = row[k];
             if (c < 1 || c > s->w) { ouvert[k] = 0; continue; }
             uint8_t t = s->t[r * L + c];
@@ -565,6 +577,7 @@ static void porte_a_la_surface(lbm *s) {
         for (int x = y * L + 1; x < y * L + L - 1; x++) {
             if (s->t[x] != SABLE_L || s->m[x] <= 0) continue;
             int v = surface_basse(s, x);
+            if (v == -2) return;         /* budget épuisé : les grains gardent l'eau */
             if (v >= 0) {
                 s->m[v] += s->m[x];
                 s->m[x] = 0;
@@ -695,8 +708,9 @@ static void phase_ca(lbm *s) {
     long ech = 0;
     /* grains mouillés restés sans receveuse : réessai tous les 16 pas de sable */
     int mouille = s->mouilles != 0 && (s->pas / s->ca_chaque) % 16 == 0;
-    int leves = 0;
-    #pragma omp parallel for schedule(dynamic, 4) reduction(+:ech) reduction(|:mouille) reduction(|:leves)
+    long leves = 0;
+    s->budget_surface = 16L * s->w;
+    #pragma omp parallel for schedule(dynamic, 4) reduction(+:ech) reduction(|:mouille) reduction(+:leves)
     for (int y = o; y < s->hp - 1; y += 2) {
         int bouge = 0, leve = 0;
         if (!(s->act[y] | s->act[y + 1])) { s->ligne_ca[y] = 0; s->ligne_ca[y + 1] = 0; continue; }
@@ -746,7 +760,7 @@ static void phase_ca(lbm *s) {
                 if (!ENTRE(a, b)) {                                             \
                     DONNE(a, b);                                                \
                     if (s->t[ci[p[a]]] == SABLE_L && est_eau(s->t[ci[p[b]]]))   \
-                        s->leve[ci[a]] = 1, leve = 1;                           \
+                        s->leve[ci[a]] = 1, leve++;                             \
                     SW(a, b);                                                   \
                 }                                                               \
                 else if (NAPPE(b) && air_libre(s, ci[a])) { EMPORTE(a, b); SW(a, b); } \
@@ -774,13 +788,18 @@ static void phase_ca(lbm *s) {
             if (p[0] != 0 || p[1] != 1 || p[2] != 2) { deplace_etat(s, ci, p); bouge = 1; ech++; }
             egoutte(s, ci, y, 0);
         }
-        if (leve) { s->ligne_leve[y] = 1; leves = 1; }
+        if (leve) { s->ligne_leve[y] = 1; leves += leve; }
         s->ligne_ca[y] = (uint8_t)bouge;
         s->ligne_ca[y + 1] = (uint8_t)bouge;
     }
     if (o) s->ligne_ca[0] = 0;
     s->ca_echanges += ech;
-    if (leves) place_eau_soulevee(s);
+    /* plus d'un cas pour deux colonnes : un nuage qui tombe, pas un jet ;
+     * la passe est sautée pour ce pas (comme surface.h) */
+    if (leves * 2 > s->w) {
+        for (int y = 1; y < s->hp - 1; y++)
+            if (s->ligne_leve[y]) { s->ligne_leve[y] = 0; memset(s->leve + y * L, 0, (size_t)L); }
+    } else if (leves) place_eau_soulevee(s);
     if (mouille) { porte_a_la_surface(s); rend_eau_des_grains(s); }
     /* réparation : une cellule fluide voisine du gaz devient interface */
     #pragma omp parallel for schedule(dynamic, 8)

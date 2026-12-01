@@ -107,6 +107,7 @@ bool World::confined(int cell) const {
 // Returns -1 when the water has no surface nearby (enclosed water).
 int World::surfaceSpot(int tx, int ty, int first) const {
     constexpr int kSurfaceReach = 512, kStreamSand = 16;
+    if (surfaceBudget_ <= 0) return -1;
     const auto at = [&](int c, int r) { return materials_[r * width_ + c]; };
     int top = ty;
     while (top > 0 && at(tx, top - 1) == Material::Water) --top;
@@ -116,6 +117,7 @@ int World::surfaceSpot(int tx, int ty, int first) const {
     for (int d = 1; d <= kSurfaceReach && (open[0] || open[1]); ++d) {
         for (int k = 0; k < 2; ++k) {
             if (!open[k]) continue;
+            if (--surfaceBudget_ < 0) return -1;
             const int s = k == 0 ? first : -first;
             const int c = tx + s * d;
             if (c < 0 || c >= width_) { open[k] = false; continue; }
@@ -163,10 +165,11 @@ void World::sink(int x, int y, int source, int dx) {
     const auto water = [&](int cell) { return materials_[cell] == Material::Water; };
     // Under water the grain's column above it reaches water before air (sand
     // pile, stream inside the pool): there the freed cell must refill with
-    // water, not leave an air bubble. The scan goes up the whole column: a
-    // wide brush pours a dense stream, many cells of sand above the surface.
+    // water, not leave an air bubble. A wide brush pours a dense stream, many
+    // cells of sand above the surface: 64 cells of sand count as a stream
+    // (the scan stops there, each cell being on another row of memory).
     bool underWater = false;
-    for (int r = y - 1; r >= 0; --r) {
+    for (int r = y - 1; r >= 0 && r >= y - 64; --r) {
         const auto m = materials_[r * width_ + x];
         if (m == Material::Air) break;
         if (m != Material::Sand) { underWater = true; break; }
@@ -296,6 +299,7 @@ bool World::copyLastMoveMask(std::vector<std::uint8_t>& mask) const {
 
 void World::step() {
     ++tick_;
+    surfaceBudget_ = 16L * width_;
     if (++stamp_ == 0) {
         std::fill(moved_.begin(), moved_.end(), 0);
         ++stamp_;

@@ -41,7 +41,7 @@ private:
     void wakeOpposite(int tileX, int tileY, int phase, const TileUpdate& change);
     BlockUpdate stepBlock(int x, int y, std::uint32_t salt, std::vector<int>& lifted);
     TileUpdate stepTile(int tileX, int tileY, int phase, std::uint32_t salt, std::vector<int>& lifted);
-    int destinationLiftedWater(int x, int y, std::uint32_t salt, int& top) const;
+    int destinationLiftedWater(int x, int y, std::uint32_t salt, int& top, long& budget) const;
     void placeLiftedWater(std::uint32_t tick);
 
     int width_;

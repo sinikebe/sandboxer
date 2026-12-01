@@ -27,6 +27,14 @@
 
 enum { PORTEE_SURFACE = 512, SABLE_TRAVERSE = 16, HAUTEUR_JET = 16 };
 
+/* Limites de la passe. Un jet dans un bassin soulève l'eau en quelques
+ * dizaines de cases par pas ; un nuage de sable et d'eau qui tombe ou du
+ * sable qui coule dans tout un bassin, en des dizaines de milliers. Au-delà
+ * d'un cas pour CAS_PAR_COLONNE colonnes du monde, la passe est sautée pour ce
+ * pas, et au plus BUDGET_SURFACE colonnes par colonne du monde sont visitées
+ * par pas. Dans les deux cas, l'eau reste où elle est, comme avant. */
+enum { BUDGET_SURFACE = 16, CAS_PAR_COLONNE = 2 };
+
 /* LEVE[s << 4 | aléa] : cases du haut du bloc (bit 0 : a, bit 1 : b) où l'eau
  * prend la place d'un grain. */
 static uint8_t LEVE[4096];
@@ -48,14 +56,16 @@ static inline void construire_surface(void) {
  * l'eau, descend dans l'air, traverse au plus SABLE_TRAVERSE grains (un jet,
  * même large), s'arrête
  * sur la rive ou la roche. Rend l'indice de la case d'air au-dessus de l'eau
- * la plus basse (la plus proche à égalité), ou -1. */
+ * la plus basse (la plus proche à égalité), ou -1 (aussi quand *budget,
+ * décompté à chaque colonne, est épuisé). */
 static inline int surface_basse_vue(const uint8_t *c, int ligne, int w, int h,
-                                    int tx, int ty, int premier) {
+                                    int tx, int ty, int premier, long *budget) {
     int meilleur = -1, ligneMeilleure = -1;
     int rang[2] = { ty, ty }, sable[2] = { 0, 0 }, ouvert[2] = { 1, 1 };
     for (int d = 1; d <= PORTEE_SURFACE && (ouvert[0] || ouvert[1]); d++)
         for (int k = 0; k < 2; k++) {
             if (!ouvert[k]) continue;
+            if (--*budget < 0) return -1;
             const int x = tx + (k == 0 ? premier : -premier) * d;
             if (x < 0 || x >= w) { ouvert[k] = 0; continue; }
             int r = rang[k];
@@ -91,8 +101,8 @@ static inline int surface_basse_vue(const uint8_t *c, int ligne, int w, int h,
  * Rend l'indice de la case d'air où va l'eau, ou -1 si elle reste là : sous
  * l'eau, loin de tout bassin, ou sans surface pas plus haute que le jet. */
 static inline int destination_eau_soulevee(const uint8_t *c, int ligne, int w, int h,
-                                           int x, int y, uint32_t sel, int *haut) {
-    if (c[y * ligne + x] != EAU) return -1;
+                                           int x, int y, uint32_t sel, int *haut, long *budget) {
+    if (c[y * ligne + x] != EAU || *budget <= 0) return -1;
     int r = y - 1;
     for (; r >= 0; r--) {
         const uint8_t m = c[r * ligne + x];
@@ -109,7 +119,7 @@ static inline int destination_eau_soulevee(const uint8_t *c, int ligne, int w, i
     }
     if (!bassin) return -1;
     const int cote = (hash32((uint32_t)(y * w + x) ^ sel) & 1u) ? 1 : -1;
-    const int d = surface_basse_vue(c, ligne, w, h, x, y, cote);
+    const int d = surface_basse_vue(c, ligne, w, h, x, y, cote, budget);
     return d >= 0 && d / ligne >= *haut ? d : -1;
 }
 
@@ -119,15 +129,18 @@ static inline uint32_t sel_surface(uint32_t graine, uint32_t pas) {
 
 /* Passe séquentielle sur la grille de sim.h. leve (ligne * hp octets) marque
  * les cases où l'eau a pris la place d'un grain ; lignes (hp octets), les
- * lignes de blocs qui en ont. Les deux sont remis à zéro. */
+ * lignes de blocs qui en ont ; cas, leur nombre. Les deux sont remis à zéro. */
 static inline void placer_eau_soulevee(grille *g, uint32_t graine, uint32_t pas,
-                                       uint8_t *leve, uint8_t *lignes) {
+                                       uint8_t *leve, uint8_t *lignes, long cas) {
     const uint32_t sel = sel_surface(graine, pas);
     uint8_t *c0 = cellule(g, 0, 0);
+    long budget = (long)BUDGET_SURFACE * g->w;
+    const int sauter = cas * CAS_PAR_COLONNE > g->w;
     for (int y = 1; y <= g->h; y++) {
         if (!lignes[y]) continue;
         lignes[y] = 0;
         uint8_t *l = leve + y * g->ligne;
+        if (sauter) { __builtin_memset(l, 0, (size_t)g->ligne); continue; }
         for (int x = 1; x <= g->w; x++) {
             /* Sauter 8 cases sans marque d'un coup. */
             if (!(x & 7)) {
@@ -137,7 +150,7 @@ static inline void placer_eau_soulevee(grille *g, uint32_t graine, uint32_t pas,
             if (!l[x]) continue;
             leve[y * g->ligne + x] = 0;
             int haut;
-            const int d = destination_eau_soulevee(c0, g->ligne, g->w, g->h, x - 1, y - 1, sel, &haut);
+            const int d = destination_eau_soulevee(c0, g->ligne, g->w, g->h, x - 1, y - 1, sel, &haut, &budget);
             if (d < 0) continue;
             /* Rotation : l'eau va en d, le jet descend d'une case, l'air de d
              * prend la place du haut du jet. */
@@ -153,6 +166,7 @@ static inline void pas_reference_surface(grille *g, uint32_t graine, uint32_t pa
                                          uint8_t *leve, uint8_t *lignes) {
     int o = (int)(pas & 1u);
     uint32_t sel = sel_du_pas(graine, pas);
+    long cas = 0;
     for (int y = o; y + 1 < g->hp; y += 2) {
         uint8_t *l0 = g->c + y * g->ligne, *l1 = l0 + g->ligne;
         for (int x = o; x + 1 < g->ligne; x += 2) {
@@ -161,12 +175,12 @@ static inline void pas_reference_surface(grille *g, uint32_t graine, uint32_t pa
                        alea_bloc(sel, (uint32_t)(y * g->ligne + x)));
             uint32_t r = l0[x] | l0[x + 1] << 2 | l1[x] << 4 | l1[x + 1] << 6;
             unsigned m = leve_bloc(s, r);
-            if (m & 1u) leve[y * g->ligne + x] = 1;
-            if (m & 2u) leve[y * g->ligne + x + 1] = 1;
+            if (m & 1u) leve[y * g->ligne + x] = 1, cas++;
+            if (m & 2u) leve[y * g->ligne + x + 1] = 1, cas++;
             if (m) lignes[y] = 1;
         }
     }
-    placer_eau_soulevee(g, graine, pas, leve, lignes);
+    placer_eau_soulevee(g, graine, pas, leve, lignes, cas);
 }
 
 /* Table + saut des blocs inertes, puis la passe de surface. Avec OpenMP, les
@@ -176,8 +190,9 @@ static inline void pas_table_surface(grille *g, uint32_t graine, uint32_t pas,
                                      uint8_t *leve, uint8_t *lignes) {
     int o = (int)(pas & 1u);
     uint32_t sel = sel_du_pas(graine, pas);
+    long cas = 0;
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(static)
+    #pragma omp parallel for schedule(static) reduction(+:cas)
 #endif
     for (int y = o; y < g->hp - 1; y += 2) {
         uint8_t *l0 = g->c + y * g->ligne, *l1 = l0 + g->ligne;
@@ -190,14 +205,14 @@ static inline void pas_table_surface(grille *g, uint32_t graine, uint32_t pas,
             l0[x] = r & 3; l0[x + 1] = (r >> 2) & 3;
             l1[x] = (r >> 4) & 3; l1[x + 1] = (uint8_t)(r >> 6);
             if (LEVE[i]) {
-                if (LEVE[i] & 1u) leve[y * g->ligne + x] = 1;
-                if (LEVE[i] & 2u) leve[y * g->ligne + x + 1] = 1;
+                if (LEVE[i] & 1u) leve[y * g->ligne + x] = 1, cas++;
+                if (LEVE[i] & 2u) leve[y * g->ligne + x + 1] = 1, cas++;
                 marque = 1;
             }
         }
         if (marque) lignes[y] = 1;
     }
-    placer_eau_soulevee(g, graine, pas, leve, lignes);
+    placer_eau_soulevee(g, graine, pas, leve, lignes, cas);
 }
 
 #endif

@@ -209,14 +209,19 @@ void World::wakeOppositeTiles(int tileX, int tileY, int phase, const TileUpdate&
 // lowest point of the surface nearby instead (surface.h, same order and result
 // as the C engine).
 void World::placeLiftedWater(std::uint32_t tick) {
-    if (lifted_.empty()) return;
+    // Too many cases for a stream (a falling cloud): skip, as surface.h does.
+    if (lifted_.empty() || static_cast<long>(lifted_.size()) * CAS_PAR_COLONNE > width_) {
+        lifted_.clear();
+        return;
+    }
     std::sort(lifted_.begin(), lifted_.end());
     const std::uint32_t salt = sel_surface(1, tick);
     const auto* cells = reinterpret_cast<const std::uint8_t*>(materials_.data());
+    long budget = static_cast<long>(BUDGET_SURFACE) * width_;
     for (int cell : lifted_) {
         const int x = cell % width_, y = cell / width_;
         int top;
-        const int to = destination_eau_soulevee(cells, width_, width_, height_, x, y, salt, &top);
+        const int to = destination_eau_soulevee(cells, width_, width_, height_, x, y, salt, &top, &budget);
         if (to < 0) continue;
         // The water goes to the surface, the stream above it drops one cell and
         // the air from the surface takes the top of the stream.
