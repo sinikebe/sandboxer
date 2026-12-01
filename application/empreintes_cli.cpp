@@ -219,9 +219,9 @@ int main(int argc, char** argv) {
     for (const auto& l : voulues)
         if (!vus.count(cle(l))) {
             ++echecs;
-            if (++manquantes <= 20) std::printf("MANQUE\t%s\n", cle(l).c_str());
+            ++manquantes;
+            std::printf("MANQUE\t%s\n", cle(l).c_str());
         }
-    if (manquantes > 20) std::printf("MANQUE\t... et %d autres\n", manquantes - 20);
     std::printf("Couverture : %zu références attendues, %d manquantes\n", voulues.size(), manquantes);
     std::printf("%d lignes rejouées, %d échecs\n", lignes, echecs);
     return echecs ? 1 : 0;

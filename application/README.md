@@ -92,7 +92,7 @@ sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1
 
 ## Empreintes des préréglages
 
-`sandboxer-empreintes --verifier essais/empreintes-reference.tsv` rejoue les 684 simulations du fichier de référence et échoue si une grille diffère. Le fichier a été produit par les sept anciens moteurs (branche `dev`, commit f8c2f7c), dans leur mode par défaut et mode coupé : six scènes, trois tailles (201 × 113, 320 × 180, 960 × 540), 1, 2 et 4 fils, 400 pas, avec trois scénarios (simulation libre, dépôts de sable et d’eau au pinceau, mise à niveau remise en cours de simulation). Chaque ligne porte l’empreinte des matériaux et celle de l’état (température et humidité de chaque pixel). `--ecrire` produit ces lignes pour les configurations données.
+`sandboxer-empreintes --verifier essais/empreintes-reference.tsv` rejoue les 684 simulations du fichier de référence. Il signale chaque cas manquant ou dupliqué et chaque différence d’empreinte. Les références proviennent des six anciens préréglages déterministes et de quatre configurations avec un mode coupé (branche `dev`, commit f8c2f7c). Elles couvrent six scènes, trois tailles (201 × 113, 320 × 180 et 960 × 540), 1, 2 et 4 fils et 400 pas. Les scénarios comprennent la simulation libre, des dépôts au pinceau et la remise en marche de la mise à niveau de l’eau. Chaque ligne porte l’empreinte des matériaux et celle de l’état (température et humidité de chaque pixel). `--ecrire` produit ces lignes pour les configurations données.
 
 ## Vérification de régression
 
