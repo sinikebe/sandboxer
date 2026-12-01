@@ -19,8 +19,6 @@ Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Mar
 
 Les documents de conception et les problèmes se rédigent dans des issues GitHub du dépôt, et non plus dans des fichiers Markdown de `conception/`. Une issue par sujet, avec son contexte, les choix faits et une liste de points à vérifier. Les anciens fichiers de `conception/` ont été migrés dans les issues #19 à #28 (besoin : #19, choix techniques : #20) ; les nouvelles décisions et remarques vont dans les issues.
 
-Quand une pull request corrige une issue, sa description la lie avec un mot-clé de fermeture, un par issue : « Closes #12 ». L’issue est alors fermée à la fusion : par GitHub pour une fusion dans `main`, par le workflow `.github/workflows/fermer-issues.yml` pour une fusion dans `dev`. N’utiliser le mot-clé que si l’issue est entièrement corrigée ; sinon écrire « Refs #12 » et dire ce qui reste.
-
 ## Notes de mise à jour dans les messages de commit
 
 Chaque commit porte une note de mise à jour dans son message, sous le titre et une ligne vide. Elle comprend deux rubriques en langage simple, écrites pour la personne qui teste l’application : « Ce qui change : » (ce qui est différent à l’écran ou dans le comportement) et « À quoi s’attendre : » (ce qu’il faut regarder ou essayer, et les limites connues). Pour un commit sans effet sur l’application, par exemple un document, écrire « Ce qui change : rien dans l’application » et résumer le changement en une phrase. L’application de test affiche ces notes dans son historique.
