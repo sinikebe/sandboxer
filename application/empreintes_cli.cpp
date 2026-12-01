@@ -1,9 +1,12 @@
 // Empreintes de référence des configurations (issue #33), sans fenêtre.
 //
-// Chaque préréglage doit redonner, pixel pour pixel, la grille de l'ancien
-// moteur dont il porte le nom. Le fichier essais/empreintes-reference.tsv a été
-// produit par les sept anciens moteurs (branche dev, commit f8c2f7c), dans leur
-// mode par défaut et mode coupé ; ce programme rejoue chaque ligne et compare.
+// Le fichier essais/empreintes-reference.tsv fixe la grille attendue de chaque
+// préréglage ; ce programme rejoue chaque ligne et compare. Pixels et LBM : les
+// lignes viennent des anciens moteurs (branche dev, commit f8c2f7c), que les
+// préréglages doivent redonner pixel pour pixel. Margolus : sa règle a changé
+// (issue #40), les lignes ont été relevées sur le nouveau moteur avec --ecrire.
+// Quand un changement voulu modifie des grilles, régénérer les lignes
+// concernées avec --ecrire et vérifier que les autres ne bougent pas.
 //
 //   sandboxer-empreintes --verifier essais/empreintes-reference.tsv
 //   sandboxer-empreintes --ecrire [--moteurs config,config]
