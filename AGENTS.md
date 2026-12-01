@@ -52,6 +52,16 @@ Chaque issue et chaque pull request est rattachée à un jalon (milestone), qui 
 - Une pull request est assignée à `sinikebe`, qui la relit. GitHub refuse de demander une relecture à l’auteur d’une pull request, et celles des agents sont créées sous son compte : l’assignation en tient lieu.
 - Une issue est assignée à `sinikebe` quand elle attend une action de sa part (`attente/décision`, `attente/appareil`). L’assignation est retirée avec le label d’attente.
 
+### Relectures plutôt que commentaires
+
+Pour donner un avis sur une pull request, utilise une relecture GitHub (review) et non un simple commentaire :
+
+- les remarques qui portent sur une ligne se placent sur cette ligne, avec une suggestion de code quand la correction tient en quelques lignes ;
+- la relecture se termine par un verdict : approbation, demande de changements, ou « commentaire » avec la conclusion écrite dans son texte ;
+- on répond à une remarque dans son fil, et on marque le fil comme résolu une fois la correction poussée.
+
+Quand la relecture n’est pas possible, reviens au simple commentaire. C’est le cas quand GitHub refuse le verdict (il n’accepte ni approbation ni demande de changements de la part de l’auteur de la pull request, et les agents écrivent sous le compte de `sinikebe` : essaie alors la relecture de type « commentaire », qui garde les remarques sur les lignes), quand la remarque ne porte sur aucune ligne du diff (par exemple un échec de l’intégration continue), et sur une issue, qui n’a pas de relecture.
+
 ### Liens entre issues et pull requests
 
 - Les mots-clés « Closes #n » et « Refs #n » suivent la règle de la section « Conception et problèmes ». Le titre de la pull request rappelle l’issue principale. Ne ferme pas une issue à la main parce que sa correction est dans `dev`.
