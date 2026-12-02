@@ -69,7 +69,7 @@ typedef struct {
     uint32_t pas;        /* pas d'eau (LBM) faits */
     uint32_t pas_ca;     /* pas de sable (blocs de Margolus) faits */
     uint32_t sel_graine; /* graine de la scène, mêlée à l'aléa du vol du sable (0 : prototypes) */
-    int surface_gauche, surface_droite; /* colonnes reliées par le dernier parcours de surface_basse */
+    int *relie;          /* par colonne : ligne de la dernière case servie par la surface en cache, ou -1 */
     /* repos : l'eau s'endort après CALME_PAS pas d'eau sans conversion, sans
      * déplacement de sable ou de goutte près d'elle et sous la vitesse
      * V_CALME ; elle n'est alors plus calculée. Un déplacement près de l'eau
@@ -98,7 +98,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
     s->ligne_conv = calloc(s->hp, 1); s->ligne_ca = calloc(s->hp, 1);
     s->ligne_eau = calloc(s->hp, 1); s->act = calloc(s->hp, 1);
     s->garde = calloc(n, 1); s->col3 = calloc(n, 1); s->noy = calloc(n, 1);
-    s->leve = calloc(n, 1); s->ligne_leve = calloc(s->hp, 1); s->ligne_don = calloc(s->hp, 1);
+    s->leve = calloc(n, 1); s->relie = calloc(s->L, sizeof(int)); s->ligne_leve = calloc(s->hp, 1); s->ligne_don = calloc(s->hp, 1);
     s->m = calloc(n, 4); s->exc = calloc(n, 4); s->nrec = calloc(n, 1);
     s->rho = calloc(n, 4); s->eps = calloc(n, 4); s->epsn = calloc(n, 4);
     s->f[0] = calloc((size_t)9 * n, 4); s->f[1] = calloc((size_t)9 * n, 4);
@@ -106,7 +106,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
 }
 static void lbm_libere(lbm *s) {
     free(s->t); free(s->nt); free(s->drap); free(s->pres); free(s->mob); free(s->ligne_conv); free(s->ligne_ca); free(s->ligne_eau); free(s->act);
-    free(s->leve); free(s->ligne_leve); free(s->garde); free(s->col3); free(s->noy); free(s->ligne_don);
+    free(s->leve); free(s->relie); free(s->ligne_leve); free(s->garde); free(s->col3); free(s->noy); free(s->ligne_don);
     free(s->m); free(s->exc); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
 }
 static inline int idx(const lbm *s, int x, int y) { return (y + 1) * s->L + (x + 1); }
@@ -612,7 +612,6 @@ static int surface_basse(lbm *s, int g) {
     int best = -1, bestRow = -1, first = (s->pas_ca & 2) ? 1 : -1;
     if (s->budget_surface <= 0) return -2;
     int row[2] = {gy, gy}, sable[2] = {0, 0}, ouvert[2] = {1, 1};
-    s->surface_gauche = s->surface_droite = gx;
     for (int d = 1; d <= PORTEE && (ouvert[0] | ouvert[1]); d++)
         for (int k = 0; k < 2; k++) {
             if (!ouvert[k]) continue;
@@ -630,9 +629,6 @@ static int surface_basse(lbm *s, int g) {
                 r++;
             } else { ouvert[k] = 0; continue; }
             row[k] = r;
-            /* colonnes reliées à g : le parcours ne franchit ni roche ni rivage */
-            if (c < s->surface_gauche) s->surface_gauche = c;
-            if (c > s->surface_droite) s->surface_droite = c;
             int i = r * L + c;
             /* surface d'une masse d'eau (voisine fluide), pas une goutte */
             if (s->t[i] == INTERF && s->t[i - L] == GAZ && r > bestRow && (float)s->m[i] < s->rho[i] * UNF) {
@@ -694,6 +690,28 @@ static void porte_a_la_surface(lbm *s) {
     }
 }
 
+/* La case x est-elle dans le même bassin que les cases déjà servies par la
+ * surface en cache ? Oui s'il existe un chemin sans roche jusqu'à l'une
+ * d'elles : le long de la ligne de x (64 colonnes au plus de chaque côté),
+ * puis en remontant une colonne (16 lignes au plus) jusqu'à la dernière case
+ * servie de cette colonne (relie). Deux volumes étanches peuvent occuper les
+ * mêmes colonnes (cloison en escalier, bassins superposés) : ni la colonne ni
+ * la distance ne suffisent à dire que la destination est la bonne. */
+static int meme_bassin(lbm *s, int x) {
+    const int L = s->L, cx = x % L, y = x / L;
+    for (int sens = -1; sens <= 1; sens += 2)
+        for (int d = sens < 0 ? 0 : 1; d <= 64; d++) {
+            int c = cx + sens * d;
+            if (c < 1 || c > s->w || s->t[y * L + c] == ROCHE_L) break;
+            int r = s->relie[c];
+            if (r < 0 || y - r > 16) continue;
+            int libre = 1;
+            for (int z = r + 1; z < y && libre; z++) libre = s->t[z * L + c] != ROCHE_L;
+            if (libre) { s->relie[cx] = y; return 1; }
+        }
+    return 0;
+}
+
 /* Eau soulevée par le sable (issues #14 et #48). Quand un grain prend la place
  * d'une cellule d'eau par l'échange habituel, l'eau monte dans la case du
  * grain (marquée dans leve). Si cette case est au-dessus de la surface la
@@ -704,7 +722,7 @@ static void porte_a_la_surface(lbm *s) {
  * Passe séquentielle (lignes dans l'ordre) : déterministe. */
 static void place_eau_soulevee(lbm *s) {
     const int L = s->L;
-    int cache_v = -1, cache_x = 0, cache_g = 0, cache_d = -1;
+    int cache_v = -1, cache_x = 0;
     for (int y = 1; y < s->hp - 1; y++) {
         if (!s->ligne_leve[y]) continue;
         s->ligne_leve[y] = 0;
@@ -722,16 +740,16 @@ static void place_eau_soulevee(lbm *s) {
              * d'eau de moins de 32) dépendaient de la taille du monde
              * (issue #48). La surface trouvée pour une case voisine sert
              * encore tant qu'elle n'est pas trop pleine : un parcours par
-             * jet, pas par case. Seulement pour une case d'une colonne que
-             * ce parcours a reliée à la surface : derrière un mur de roche
-             * ou un rivage, c'est un autre bassin, et son eau ne doit pas
-             * changer de bassin. */
+             * jet, pas par case. Seulement pour une case du même bassin
+             * que celles que cette surface a déjà servies (meme_bassin) :
+             * l'eau ne doit pas changer de bassin à travers la roche. */
             int v = cache_v;
-            if (v < 0 || abs(x % L - cache_x) > 64 || x % L < cache_g || x % L > cache_d || s->t[v] != INTERF || s->t[v - L] != GAZ ||
-                (float)s->m[v] >= 3.f * s->rho[v] * UNF) {
+            if (v < 0 || abs(x % L - cache_x) > 64 || s->t[v] != INTERF || s->t[v - L] != GAZ ||
+                (float)s->m[v] >= 3.f * s->rho[v] * UNF || !meme_bassin(s, x)) {
                 v = surface_basse(s, x);
                 cache_v = v; cache_x = x % L;
-                cache_g = s->surface_gauche; cache_d = s->surface_droite;
+                for (int c = 0; c < L; c++) s->relie[c] = -1;
+                s->relie[cache_x] = y;
             }
             if (v < 0 || v / L <= y + 1) continue;
             s->m[v] += s->m[x];

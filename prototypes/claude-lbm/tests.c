@@ -90,6 +90,43 @@ static void test_deux_bassins(void) {
     lbm_libere(&s);
 }
 
+/* Deux bassins étanches superposés : une cloison en escalier fait qu'ils
+ * occupent en partie les mêmes colonnes. Un pinceau de sable dans chacun ;
+ * la masse de chaque bassin est vérifiée à chaque pas (seconde relecture de
+ * la pull request 54). */
+static void test_bassins_superposes(void) {
+    enum { W = 80, H = 88, PAS = 400 };
+    static uint8_t c[W * H];
+    #define SOL(x) ((x) < 40 ? 24 : 76)
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int roche = y == SOL(x) || (39 <= x && x <= 40 && 24 <= y && y <= 76);
+            int eau = y < SOL(x) ? y >= (x <= 40 ? 12 : 54) : y >= 33;
+            c[y * W + x] = roche ? 3 : eau ? 1 : 0;
+        }
+    lbm s; lbm_init(&s, W, H, 0.054f / H, 2.0f);
+    lbm_charge(&s, c);
+    s.sel_graine = hash_ca(1u);
+    int64_t h0 = 0, ecart = 0; int pas_ecart = -1;
+    for (int p = 0; p <= PAS; p++) {
+        int64_t haut = 0;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (y < SOL(x)) haut += s.m[idx(&s, x, y)];
+        if (!p) h0 = haut;
+        if (haut != h0 && pas_ecart < 0) { pas_ecart = p; ecart = haut - h0; }
+        if (p == PAS) break;
+        for (int k = 0; k < 2; k++)
+            for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++)
+                if (dx * dx + dy * dy <= 4) lbm_depose_sable(&s, 8 + dx, (k ? 28 : 5) + dy);
+        for (int k = 0; k < 4; k++) lbm_pas_eau(&s);
+        lbm_pas_sable(&s);
+    }
+    #undef SOL
+    printf("bassins superposés : masse du bassin du haut %s", pas_ecart < 0 ? "identique\n" : "CHANGÉE");
+    if (pas_ecart >= 0) printf(" de %+lld au pas %d\n", (long long)ecart, pas_ecart);
+    VERIFIE(pas_ecart < 0, "de l'eau a changé de bassin à travers la cloison");
+    lbm_libere(&s);
+}
+
 /* Un grain déposé au-dessus d'une eau qui dort doit tomber, quelle que soit
  * la phase des blocs au moment du dépôt (revue de la pull request 54). */
 static void test_grain_eau_dormante(void) {
@@ -122,6 +159,7 @@ static void test_grain_eau_dormante(void) {
 int main(void) {
     test_conteneur();
     test_deux_bassins();
+    test_bassins_superposes();
     test_grain_eau_dormante();
     test_barrage(200, 100, 5000);
     printf(echecs ? "%d échec(s)\n" : "tous les tests passent\n", echecs);

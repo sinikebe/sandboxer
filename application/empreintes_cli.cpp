@@ -146,25 +146,48 @@ bool attendues(const std::vector<std::string>& ids, std::vector<Ligne>& lignes, 
     return true;
 }
 
-// Contrat : créé sans valeurs, un moteur prend son premier préréglage. Rend le
-// nombre de réglages qui en diffèrent.
+// Contrat : créé sans valeurs, un moteur prend son premier préréglage. Un
+// moteur qui sait relire ses réglages (reglage, facultatif) est comparé valeur
+// par valeur ; tous sont comparés par la grille obtenue après 100 pas, sur la
+// même scène et la même graine, avec et sans les valeurs du premier préréglage.
+// Rend le nombre d'écarts.
 int verifierDefauts() {
     int echecs = 0;
-    const sbx::Scene s = sbx::construireScene(*sbx::trouverScene("chute"), 64, 36, 1);
+    const int w = 64, h = 36;
+    const sbx::Scene s = sbx::construireScene(*sbx::trouverScene("chute"), w, h, 1);
     const SbxScene contrat = s.contrat();
+    sbx_fixer_fils(1);
     for (int k = 0; k < sbx_nb_moteurs; ++k) {
         const SbxMoteur& m = *sbx_moteurs[k];
-        void* monde = m.creer(&contrat, nullptr);
-        if (!monde) { ++echecs; std::printf("DEFAUT\t%s\tcréation impossible sans valeurs\n", m.id); continue; }
-        for (int i = 0; i < m.nb_reglages; ++i) {
-            const int obtenu = m.reglage(monde, i, -1), voulu = m.prereglages[0].valeurs[i];
-            if (obtenu == voulu) continue;
+        void* defaut = m.creer(&contrat, nullptr);
+        void* premier = m.creer(&contrat, m.prereglages[0].valeurs);
+        if (!defaut || !premier) {
             ++echecs;
-            std::printf("DEFAUT\t%s\t%s\tobtenu %s, préréglage %s : %s\n", m.id, m.reglages[i].id,
-                        obtenu >= 0 && obtenu < m.reglages[i].nb_valeurs ? m.reglages[i].valeurs[obtenu] : "?",
-                        m.prereglages[0].id, m.reglages[i].valeurs[voulu]);
+            std::printf("DEFAUT\t%s\tcréation impossible %s\n", m.id, defaut ? "avec le premier préréglage" : "sans valeurs");
+            if (defaut) m.detruire(defaut);
+            if (premier) m.detruire(premier);
+            continue;
         }
-        m.detruire(monde);
+        if (m.reglage)
+            for (int i = 0; i < m.nb_reglages; ++i) {
+                const int obtenu = m.reglage(defaut, i, -1), voulu = m.prereglages[0].valeurs[i];
+                if (obtenu == voulu) continue;
+                ++echecs;
+                std::printf("DEFAUT\t%s\t%s\tobtenu %s, préréglage %s : %s\n", m.id, m.reglages[i].id,
+                            obtenu >= 0 && obtenu < m.reglages[i].nb_valeurs ? m.reglages[i].valeurs[obtenu] : "?",
+                            m.prereglages[0].id, m.reglages[i].valeurs[voulu]);
+            }
+        std::vector<std::uint8_t> a(std::size_t(w) * h), b(a.size());
+        m.avancer(defaut, 100);
+        m.avancer(premier, 100);
+        m.materiaux(defaut, a.data());
+        m.materiaux(premier, b.data());
+        if (a != b) {
+            ++echecs;
+            std::printf("DEFAUT\t%s\tgrille différente du préréglage %s après 100 pas\n", m.id, m.prereglages[0].id);
+        }
+        m.detruire(defaut);
+        m.detruire(premier);
     }
     return echecs;
 }
