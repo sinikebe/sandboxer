@@ -30,6 +30,9 @@ struct Node {
 class World {
     static constexpr double gravity = .035, dt = .11, bulkWater = 12., bulkSand = 24., shearModulus = 7.;
 
+    // Dynamic shear viscosity in grid units (water density = 1).
+    static constexpr double waterViscosity = .015;
+
   public:
     multi::Domain domain;
 
@@ -95,9 +98,9 @@ class World {
         }
         p.stress = {p.deviator - pressure, p.shear, p.shear, -p.deviator - pressure};
         if (!phase) {
-            p.stress.xx += .35 * a.xx;
-            p.stress.yy += .35 * a.yy;
-            p.stress.xy = p.stress.yx = .175 * (a.xy + a.yx);
+            p.stress.xx += 2 * waterViscosity * a.xx;
+            p.stress.yy += 2 * waterViscosity * a.yy;
+            p.stress.xy = p.stress.yx = waterViscosity * (a.xy + a.yx);
         }
     }
     void scatter() {
@@ -124,8 +127,9 @@ class World {
                     const double m = w * p.mass;
                     n.mass += m;
                     n.volume += w * v;
-                    n.velocity +=
-                        (p.velocity + p.affine.apply(domain.centre(k) - p.pos) * (phase ? 1. : .15)) * m;
+                    // Transfer the full local velocity gradient in both phases. Discarding
+                    // the affine part damps liquid motion on every grid round trip.
+                    n.velocity += (p.velocity + p.affine.apply(domain.centre(k) - p.pos)) * m;
                     n.force -= p.stress.apply(grad) * v;
                 });
             }
