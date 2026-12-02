@@ -44,6 +44,7 @@ enum { REMPLIE = 1, VIDEE = 2 };
 static const int CX[9] = {0, 1, 0, -1, 0, 1, -1, -1, 1};
 static const int CY[9] = {0, 0, 1, 0, -1, 1, 1, -1, -1}; /* y vers le bas */
 static const int OPP[9] = {0, 3, 4, 1, 2, 7, 8, 5, 6};
+static const int MIROIR[9] = {0, 3, 2, 1, 4, 6, 5, 8, 7}; /* même c_y, c_x opposé */
 static const float W9[9] = {4.f / 9, 1.f / 9, 1.f / 9, 1.f / 9, 1.f / 9,
                             1.f / 36, 1.f / 36, 1.f / 36, 1.f / 36};
 
@@ -52,6 +53,7 @@ typedef struct {
     int off[9];          /* décalage mémoire de la voisine x + c_q */
     uint8_t *t, *nt, *drap, *pres, *mob, *ligne_conv, *ligne_ca, *ligne_eau, *act;
     uint8_t *leve, *ligne_leve; /* eau soulevée par un grain (issue #14) */
+    uint8_t *garde;      /* C3 : cellules converties qui restent interface */
     uint8_t *ligne_don;  /* lignes qui ont un grain donneur (rend_eau_des_grains) */
     int32_t *m, *exc;
     uint8_t *nrec;
@@ -81,6 +83,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
     s->t = calloc(n, 1); s->nt = calloc(n, 1); s->drap = calloc(n, 1); s->pres = calloc(n, 1); s->mob = calloc(n, 1);
     s->ligne_conv = calloc(s->hp, 1); s->ligne_ca = calloc(s->hp, 1);
     s->ligne_eau = calloc(s->hp, 1); s->act = calloc(s->hp, 1);
+    s->garde = calloc(n, 1);
     s->leve = calloc(n, 1); s->ligne_leve = calloc(s->hp, 1); s->ligne_don = calloc(s->hp, 1);
     s->m = calloc(n, 4); s->exc = calloc(n, 4); s->nrec = calloc(n, 1);
     s->rho = calloc(n, 4); s->eps = calloc(n, 4); s->epsn = calloc(n, 4);
@@ -89,7 +92,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
 }
 static void lbm_libere(lbm *s) {
     free(s->t); free(s->nt); free(s->drap); free(s->pres); free(s->mob); free(s->ligne_conv); free(s->ligne_ca); free(s->ligne_eau); free(s->act);
-    free(s->leve); free(s->ligne_leve); free(s->ligne_don);
+    free(s->leve); free(s->ligne_leve); free(s->garde); free(s->ligne_don);
     free(s->m); free(s->exc); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
 }
 static inline int idx(const lbm *s, int x, int y) { return (y + 1) * s->L + (x + 1); }
@@ -224,7 +227,20 @@ static long phase_flux(lbm *s) {
                     float wg = (tx == INTERF && ty == INTERF) ? 0.5f * (ex + s->eps[yv]) : 1.f;
                     dm += (int32_t)(wg * (a - fo[o]) * UNF);
                 } else if (ty >= SABLE_L) {
-                    fi[q] = fo[o];                                   /* rebond */
+                    /* Paroi verticale (solide à côté et en diagonale) : réflexion
+                     * miroir. La distribution vient de la voisine du dessus ou
+                     * du dessous, qui l'a envoyée vers la paroi ; l'échange de
+                     * masse avec elle est calculé de la même façon des deux
+                     * côtés. Sans cela un film d'une cellule restait collé au
+                     * mur pendant des dizaines de milliers de pas (issue #48).
+                     * Ailleurs (fond, coins, voisine sans eau) : rebond. */
+                    int nv = x - CY[q] * L;
+                    if (CX[q] && CY[q] && s->t[x - CX[q]] >= SABLE_L && est_eau(s->t[nv])) {
+                        float a = S[FI(MIROIR[q], nv, y - CY[q])];
+                        fi[q] = a;
+                        float wg = (tx == INTERF && s->t[nv] == INTERF) ? 0.5f * (ex + s->eps[nv]) : 1.f;
+                        dm += (int32_t)(wg * (a - fo[o]) * UNF);
+                    } else fi[q] = fo[o];                            /* rebond */
                 } else {
                     fi[q] = feq(q, 1.f, ux0, uy0) + feq(o, 1.f, ux0, uy0) - fo[o]; /* gaz : pression 1 */
                 }
@@ -311,7 +327,7 @@ static void phase_conversion(lbm *s) {
     }
     /* C3 : excédent de chaque cellule convertie et nombre de receveuses.
      * Une cellule vidée sans receveuse reste interface (la masse ne se perd pas). */
-    for (int iter = 0, change = 1; change && iter < 8; iter++) {
+    for (int change = 1; change; ) {   /* se termine : nt ne fait que passer à INTERF */
         change = 0;
         #pragma omp parallel for schedule(dynamic, 8) reduction(|:change)
         POUR_CELLULES(y, x) {
@@ -322,10 +338,18 @@ static void phase_conversion(lbm *s) {
             if (e) {
                 for (int q = 1; q < 9; q++) k += s->nt[x + s->off[q]] == INTERF;
                 /* vidée, ou enfermée en déficit, sans receveuse : reste interface */
-                if (k == 0 && (d == VIDEE || e < 0)) { s->nt[x] = INTERF; e = 0; change = 1; }
+                if (k == 0 && (d == VIDEE || e < 0)) { s->garde[x] = 1; e = 0; change = 1; }
                 else if (k == 0) e = 0;
             }
             s->exc[x] = e; s->nrec[x] = (uint8_t)k;
+        }
+        /* Les cellules qui restent interface changent de type après la passe :
+         * pendant la passe, les voisines lisent encore l'ancien type, et le
+         * résultat ne dépend pas de l'ordre des fils (issue #48). Le tour
+         * suivant recompte les receveuses avec les nouveaux types. */
+        if (change) {
+            #pragma omp parallel for schedule(dynamic, 8)
+            POUR_CELLULES(y, x) if (s->garde[x]) { s->garde[x] = 0; s->nt[x] = INTERF; }
         }
     }
     /* C4 : chaque receveuse rassemble sa part ; reste entier à la première
@@ -478,10 +502,12 @@ static void rend_eau_des_grains(lbm *s) {
             for (int q = 1; q < 9; q++) k += receveuse(s, x, q);
             if (k) { s->exc[x] = s->m[x]; s->nrec[x] = (uint8_t)k; don = 1; continue; }
             for (int q = 1; q < 9; q++) k += fluide_receveuse(s, x, q);
-            if (k && s->m[x] > 0) {
-                int32_t e = s->m[x] < k * PORE ? s->m[x] : k * PORE;
+            if (k) {
+                /* une masse négative (dette prise à une interface en cours de
+                 * vidage) se rend de la même façon */
+                int32_t e = s->m[x] > k * PORE ? k * PORE : s->m[x] < -k * PORE ? -k * PORE : s->m[x];
                 s->exc[x] = e; s->nrec[x] = (uint8_t)(k | 0x80); don = 1;
-                if (e < s->m[x]) reste++;
+                if (e != s->m[x]) reste++;
             } else reste++;
         }
         s->ligne_don[y] = don;
@@ -575,22 +601,40 @@ static void porte_a_la_surface(lbm *s) {
     for (int y = 1; y < s->hp - 1; y++) {
         if (!s->act[y]) continue;
         for (int x = y * L + 1; x < y * L + L - 1; x++) {
-            if (s->t[x] != SABLE_L || s->m[x] <= 0) continue;
+            if (s->t[x] != SABLE_L || s->m[x] == 0) continue;
             int v = surface_basse(s, x);
             if (v == -2) return;         /* budget épuisé : les grains gardent l'eau */
             if (v >= 0) {
                 s->m[v] += s->m[x];
                 s->m[x] = 0;
                 s->eps[v] = fminf(fmaxf(s->m[v] / (s->rho[v] * UNF), 0.f), 1.f);
-            } else if (s->t[x - L] == GAZ) {
-                /* pas de surface reliée (paquet d'eau d'un nuage) : l'eau
-                 * remonte dans la case au-dessus du grain, comme avant */
-                float *F = s->f[s->cur];
+                continue;
+            }
+            /* Pas de surface reliée (paquet d'eau d'un nuage, grain enfoui
+             * dans un tas) : l'eau remonte la colonne de sable jusqu'à la
+             * première case qui n'est pas du sable. Dans le gaz, elle y forme
+             * une goutte ; dans l'eau, elle s'y ajoute. Un grain enfoui ne
+             * garde donc plus son eau (issue #48). */
+            int c = x - L, yc = y - 1;
+            while (s->t[c] == SABLE_L) { c -= L; yc--; }
+            float *F = s->f[s->cur];
+            if (s->t[c] == GAZ && s->m[x] > 0) {
                 int32_t m = s->m[x] < UN ? s->m[x] : UN;
-                int c = x - L;
-                for (int q = 0; q < 9; q++) F[FI(q, c, y - 1)] = feq(q, 1.f, 0.f, 0.f);
+                for (int q = 0; q < 9; q++) F[FI(q, c, yc)] = feq(q, 1.f, 0.f, 0.f);
                 s->t[c] = INTERF; s->rho[c] = 1.f; s->m[c] = m; s->eps[c] = m / UNF;
                 s->m[x] -= m;
+                s->ligne_eau[yc] = 1; s->ligne_ca[yc] = 1;
+            } else if (s->t[c] == INTERF) {
+                s->m[c] += s->m[x];
+                s->m[x] = 0;
+                s->eps[c] = fminf(fmaxf(s->m[c] / (s->rho[c] * UNF), 0.f), 1.f);
+            } else if (s->t[c] == FLUIDE && s->rho[c] < 1.08f) {
+                int32_t don = s->m[x], plafond = (int32_t)(0.10f * UNF);
+                if (don > plafond) don = plafond;
+                if (don < -plafond) don = -plafond;
+                float k = 1.f + don / (s->rho[c] * UNF);
+                for (int q = 0; q < 9; q++) F[FI(q, c, yc)] *= k;
+                s->rho[c] *= k; s->m[c] += don; s->m[x] -= don;
             }
         }
     }
@@ -677,6 +721,16 @@ static inline int eau_a_l_air(const lbm *s, int b) {
     return 1;
 }
 
+/* Aléa du vol du sable : hachage (pas, position du bloc), sans état partagé,
+ * même résultat quel que soit le nombre de fils (lowbias32, comme sim.h). */
+static inline uint32_t hash_ca(uint32_t x) {
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+static inline uint32_t alea_ca(uint32_t sel, uint32_t indice) { return hash_ca(indice ^ sel); }
+
 static void phase_ca(lbm *s) {
     const int L = s->L;
     /* Lignes à examiner : près de l'eau, ou près d'un déplacement au pas
@@ -699,12 +753,23 @@ static void phase_ca(lbm *s) {
              * grain mouillé (rend_eau_des_grains) ; bit 2 : interface qui borde
              * une masse d'eau (voisine fluide), pas une goutte. Lus avant les
              * déplacements : pas de course entre blocs. */
-            uint8_t bord = 0;
+            uint8_t bord = 0, bulle = 0;
             if (t == INTERF) for (int q = 1; q < 9; q++) if (s->t[x + s->off[q]] == FLUIDE) { bord = 1; break; }
-            s->mob[x] = (uint8_t)(mb | (t == FLUIDE && s->rho[x] < 1.08f) << 1 | bord << 2);
+            /* bit 3 : bulle, une interface sans gaz autour, sous une cellule
+             * fluide. Elle ne peut ni se remplir ni se vider (aucune voisine
+             * pour combler son déficit) : elle remonte d'une case par pas,
+             * comme une bulle, jusqu'à la surface où elle se fond dans
+             * l'interface. Sans cela elle restait prise dans l'eau pour
+             * toujours, affichée comme un point d'air (issue #48). */
+            if (t == INTERF && s->t[x - L] == FLUIDE) {
+                bulle = 1;
+                for (int q = 1; q < 9; q++) if (s->t[x + s->off[q]] == GAZ) { bulle = 0; break; }
+            }
+            s->mob[x] = (uint8_t)(mb | (t == FLUIDE && s->rho[x] < 1.08f) << 1 | bord << 2 | bulle << 3);
         }
     }
     int o = (int)(s->pas / s->ca_chaque & 1u);
+    const uint32_t sel = hash_ca(0x5ab1eu ^ hash_ca(s->pas));
     long ech = 0;
     /* grains mouillés restés sans receveuse : réessai tous les 16 pas de sable */
     int mouille = s->mouilles != 0 && (s->pas / s->ca_chaque) % 16 == 0;
@@ -716,7 +781,7 @@ static void phase_ca(lbm *s) {
         if (!(s->act[y] | s->act[y + 1])) { s->ligne_ca[y] = 0; s->ligne_ca[y + 1] = 0; continue; }
         for (int x = y * L + o; x + 1 < y * L + L; x += 2) {
             int ci[4] = {x, x + 1, x + L, x + L + 1};
-            if (!((s->mob[ci[0]] | s->mob[ci[1]] | s->mob[ci[2]] | s->mob[ci[3]]) & 1)) {
+            if (!((s->mob[ci[0]] | s->mob[ci[1]] | s->mob[ci[2]] | s->mob[ci[3]]) & 9)) {
                 if (s->mouilles) egoutte(s, ci, y, 1);
                 continue;
             }
@@ -769,10 +834,30 @@ static void phase_ca(lbm *s) {
                 else if (!GOUTTE(b)) { EMPORTE(a, b); SW(a, b); }               \
                 else if (POSEE(b)) SW(a, b);                                    \
             } while (0)
+            /* Vol du sable (règle de Margolus de l'issue #40) : un grain seul
+             * en haut du bloc, sans rien de solide à côté, dessous ni en
+             * diagonale, part en diagonale 1 fois sur 4 dans l'air et 3 fois
+             * sur 4 dans l'eau. Le sable qui se détache d'une pile s'en
+             * éloigne au lieu de tomber le long de la paroi : une tour
+             * s'écroule vite et un jet se disperse. */
+#define LIBRE(k) (s->t[ci[k]] < SABLE_L)
+#define VOL(a, v, b, d) (s->t[ci[a]] == SABLE_L && MB(a) && LIBRE(v) && LIBRE(b) && LIBRE(d) && \
+                         (int)(alea_ca(sel, (uint32_t)x) & 3u) < (s->t[ci[d]] == GAZ ? 1 : 3))
+            if (VOL(0, 1, 2, 3)) TOMBE(0, 3, 2, 0);
+            else if (VOL(1, 0, 3, 2)) TOMBE(1, 2, 3, 0);
+            if (p[0] == 0 && p[1] == 1 && p[2] == 2) {
             if (MB(0) && WT(0) > WT(2)) TOMBE(0, 2, 3, 1);
             if (MB(1) && WT(1) > WT(3)) TOMBE(1, 3, 2, 1);
             if (MB(0) && WT(0) > WT(3) && WT(0) > WT(1)) TOMBE(0, 3, 2, 0);
             else if (MB(1) && WT(1) > WT(2) && WT(1) > WT(0)) TOMBE(1, 2, 3, 0);
+            }
+#undef LIBRE
+#undef VOL
+            /* bulles : la cellule du bas remonte sous une cellule fluide */
+            if (p[0] == 0 && p[1] == 1 && p[2] == 2) {
+                if ((s->mob[ci[2]] & 8) && s->t[ci[0]] == FLUIDE) SW(0, 2);
+                if ((s->mob[ci[3]] & 8) && s->t[ci[1]] == FLUIDE) SW(1, 3);
+            }
 #undef WT
 #undef MB
 #undef SW
