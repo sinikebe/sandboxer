@@ -4,9 +4,10 @@ using Engine = multi::Bridge<liquid::World>;
 static void stats(void *ptr, char *text, int size) {
     auto &world = *static_cast<liquid::World *>(ptr);
     const auto b = world.budget();
-    std::snprintf(text, size, "EAU %.2f SABLE %.2f E %.6g CHALEUR DE CONTACT %.5g",
+    std::snprintf(text, size,
+                  "EAU %.2f SABLE %.2f E %.6g CHALEUR AMORT. EAU %.5g PARTICULES EAU %d GRAINS %zu",
                   double(b.water) / multi::quantum, double(b.sand) / multi::quantum, b.energy,
-                  world.dampingHeat());
+                  world.dampingHeat(), world.waterParticleCount(), world.grainCount());
 }
 static const SbxPrereglage presets[] = {{"liquidfun", "LIQUIDFUN", nullptr}};
 extern "C" const SbxMoteur sbx_moteur_lf = {
@@ -19,7 +20,7 @@ extern "C" const SbxMoteur sbx_moteur_lf = {
     nullptr,
     1,
     presets,
-    "LiquidFun 1.1.0, eau et poudre, masses de contact distinctes, 72x42 max",
+    "LiquidFun 1.1.0 pour l'eau, grains anguleux Box2D avec frottement, 72x42 max",
     Engine::create,
     Engine::destroy,
     Engine::step,

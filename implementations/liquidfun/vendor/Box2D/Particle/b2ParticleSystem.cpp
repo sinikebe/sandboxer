@@ -2668,7 +2668,7 @@ void b2ParticleSystem::UpdateBodyContacts()
 				float32 invBI = bI > 0 ? 1 / bI : 0;
 				float32 invAm =
 					m_system->m_flagsBuffer.data[a] &
-					b2_wallParticle ? 0 : m_system->GetParticleInvMass();
+					b2_wallParticle ? 0 : m_system->ContactInvMass(a, b);
 				b2Vec2 rp = ap - bp;
 				float32 rpn = b2Cross(rp, n);
 				float32 invM = invAm + invBm + invBI * rpn * rpn;
@@ -2812,6 +2812,21 @@ void b2ParticleSystem::SolveCollision(const b2TimeStep& step)
 					output.fraction * input.p2 +
 					b2_linearSlop * n;
 				b2Vec2 v = m_step.inv_dt * (p - ap);
+                // Sandboxer: resolve a swept impact against a moving grain in
+                // relative velocity, including its rotational effective mass.
+                if (body->GetType() == b2_dynamicBody && m_system->m_def.parcelInvMass)
+                {
+                    b2Vec2 direction = av - v;
+                    const float32 correction = direction.Normalize();
+                    if (correction > 0)
+                    {
+                        const float32 arm = b2Cross(ap - body->GetWorldCenter(), direction);
+                        const float32 invMass = m_system->ContactInvMass(a, body) +
+                                                body->m_invMass + body->m_invI * arm * arm;
+                        m_system->ApplyBodyImpulse(a, body, ap, (correction / invMass) * direction, true);
+                    }
+                    return;
+                }
 				m_system->m_velocityBuffer.data[a] = v;
 				b2Vec2 f = m_step.inv_dt *
 					m_system->GetParticleMass() * (av - v);
@@ -3182,6 +3197,31 @@ void b2ParticleSystem::ApplyPairImpulse(int32 a, int32 b, const b2Vec2& deltaA, 
     else { va += deltaA; vb -= deltaA; }
 }
 
+// Sandboxer: dynamic fixtures exchange equal and opposite impulses with the
+// actual parcel mass. Fixed walls retain the native pure-water solve.
+float32 b2ParticleSystem::ContactInvMass(int32 index, const b2Body* body) const
+{
+    return m_def.parcelInvMass && body->GetType() == b2_dynamicBody
+        ? m_def.parcelInvMass(m_def.pairContext, index) : GetParticleInvMass();
+}
+
+void b2ParticleSystem::ApplyBodyImpulse(int32 index, b2Body* body, const b2Vec2& point,
+                                        const b2Vec2& impulseToBody, bool damping)
+{
+    b2Vec2& velocity = m_velocityBuffer.data[index];
+    const b2Vec2 waterBefore = velocity;
+    const bool report = m_def.bodyContactWork && body->GetType() == b2_dynamicBody;
+    const b2Vec2 bodyBefore = report ? body->GetLinearVelocityFromWorldPoint(point) : b2Vec2_zero;
+    velocity -= ContactInvMass(index, body) * impulseToBody;
+    body->ApplyLinearImpulse(impulseToBody, point, true);
+    if (report)
+    {
+        const float32 waterWork = -0.5f * b2Dot(impulseToBody, waterBefore + velocity);
+        const float32 bodyWork = 0.5f * b2Dot(impulseToBody, bodyBefore + body->GetLinearVelocityFromWorldPoint(point));
+        m_def.bodyContactWork(m_def.pairContext, index, body, waterWork, bodyWork, damping);
+    }
+}
+
 void b2ParticleSystem::SolvePressure(const b2TimeStep& step)
 {
 	// calculates pressure as a linear function of density
@@ -3230,8 +3270,7 @@ void b2ParticleSystem::SolvePressure(const b2TimeStep& step)
 		b2Vec2 p = m_positionBuffer.data[a];
 		float32 h = m_accumulationBuffer[a] + pressurePerWeight * w;
 		b2Vec2 f = velocityPerPressure * w * m * h * n;
-		m_velocityBuffer.data[a] -= GetParticleInvMass() * f;
-		b->ApplyLinearImpulse(f, p, true);
+		ApplyBodyImpulse(a, b, p, f, false);
 	}
 	for (int32 k = 0; k < m_contactBuffer.GetCount(); k++)
 	{
@@ -3268,8 +3307,7 @@ void b2ParticleSystem::SolveDamping(const b2TimeStep& step)
 			float32 damping =
 				b2Max(linearDamping * w, b2Min(- quadraticDamping * vn, 0.5f));
 			b2Vec2 f = damping * m * vn * n;
-			m_velocityBuffer.data[a] += GetParticleInvMass() * f;
-			b->ApplyLinearImpulse(-f, p, true);
+			ApplyBodyImpulse(a, b, p, -f, true);
 		}
 	}
 	for (int32 k = 0; k < m_contactBuffer.GetCount(); k++)

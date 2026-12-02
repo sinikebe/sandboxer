@@ -3,4 +3,6 @@ https://github.com/google/liquidfun/tree/f38db7c627c3dc5ec879d726e16fa5a12ad6e47
 The portable C++ implementation is included. The original notices accompany the source.
 Sandboxer changes in Particle/b2ParticleSystem.h and .cpp introduce an optional
 per-pair impulse callback for pressure, impact damping and powder contacts.
-With no callback the upstream equal-mass update is used.
+The optional dynamic-fixture hooks use the actual water parcel mass, apply a
+reciprocal impact impulse and report both partners’ mechanical contact work.
+With no callbacks the upstream particle and rigid-body updates are used.

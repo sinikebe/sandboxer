@@ -154,11 +154,15 @@ struct b2ParticleSystemDef
 {
     // Sandboxer extension: optional material-dependent mass and local contact work.
     typedef void (*PairImpulse)(void*, int32, int32, const b2Vec2&, b2Vec2&, b2Vec2&, bool);
+    typedef float32 (*ParcelInvMass)(void*, int32);
+    typedef void (*BodyContactWork)(void*, int32, b2Body*, float32, float32, bool);
+    ParcelInvMass parcelInvMass;
+    BodyContactWork bodyContactWork;
     PairImpulse pairImpulse;
     void* pairContext;
 	b2ParticleSystemDef()
 	{
-		pairImpulse = NULL; pairContext = NULL;
+		pairImpulse = NULL; pairContext = NULL; parcelInvMass = NULL; bodyContactWork = NULL;
 		strictContactCheck = false;
 		density = 1.0f;
 		gravityScale = 1.0f;
@@ -985,6 +989,9 @@ private:
 	void ComputeWeight();
 	void SolvePressure(const b2TimeStep& step);
 	void SolveDamping(const b2TimeStep& step);
+    float32 ContactInvMass(int32 index, const b2Body* body) const;
+    void ApplyBodyImpulse(int32 index, b2Body* body, const b2Vec2& point,
+                          const b2Vec2& impulseToBody, bool damping);
     void ApplyPairImpulse(int32 a, int32 b, const b2Vec2& deltaA, bool damping);
 	void SolveRigidDamping();
 	void SolveExtraDamping();
