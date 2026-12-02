@@ -23,7 +23,8 @@
 //            (changement d'un réglage à chaud).
 // --verifier échoue (code 1) si une empreinte diffère, si une ligne est en
 // double, ou s'il manque dans le fichier une des simulations que --ecrire
-// produit pour les préréglages déterministes.
+// produit pour les préréglages déterministes. Il vérifie aussi qu'un moteur
+// créé sans valeurs prend bien son premier préréglage.
 #include "configuration.hpp"
 #include "scenes.hpp"
 
@@ -145,6 +146,29 @@ bool attendues(const std::vector<std::string>& ids, std::vector<Ligne>& lignes, 
     return true;
 }
 
+// Contrat : créé sans valeurs, un moteur prend son premier préréglage. Rend le
+// nombre de réglages qui en diffèrent.
+int verifierDefauts() {
+    int echecs = 0;
+    const sbx::Scene s = sbx::construireScene(*sbx::trouverScene("chute"), 64, 36, 1);
+    const SbxScene contrat = s.contrat();
+    for (int k = 0; k < sbx_nb_moteurs; ++k) {
+        const SbxMoteur& m = *sbx_moteurs[k];
+        void* monde = m.creer(&contrat, nullptr);
+        if (!monde) { ++echecs; std::printf("DEFAUT\t%s\tcréation impossible sans valeurs\n", m.id); continue; }
+        for (int i = 0; i < m.nb_reglages; ++i) {
+            const int obtenu = m.reglage(monde, i, -1), voulu = m.prereglages[0].valeurs[i];
+            if (obtenu == voulu) continue;
+            ++echecs;
+            std::printf("DEFAUT\t%s\t%s\tobtenu %s, préréglage %s : %s\n", m.id, m.reglages[i].id,
+                        obtenu >= 0 && obtenu < m.reglages[i].nb_valeurs ? m.reglages[i].valeurs[obtenu] : "?",
+                        m.prereglages[0].id, m.reglages[i].valeurs[voulu]);
+        }
+        m.detruire(monde);
+    }
+    return echecs;
+}
+
 std::string cle(const Ligne& l) {
     return l.config + "\t" + l.scene + "\t" + std::to_string(l.largeur) + "\t" + std::to_string(l.hauteur) + "\t" +
            std::to_string(l.fils) + "\t" + l.scenario + "\t" + std::to_string(l.pas);
@@ -226,6 +250,9 @@ int main(int argc, char** argv) {
             ++manquantes;
             std::printf("MANQUE\t%s\n", cle(l).c_str());
         }
+    const int defauts = verifierDefauts();
+    echecs += defauts;
+    std::printf("Préréglage par défaut : %d moteurs créés sans valeurs, %d écarts\n", sbx_nb_moteurs, defauts);
     std::printf("Couverture : %zu références attendues, %d manquantes\n", voulues.size(), manquantes);
     std::printf("%d lignes rejouées, %d échecs\n", lignes, echecs);
     return echecs ? 1 : 0;

@@ -1,6 +1,6 @@
 /* Moteur LBM (préréglage « claude-lbm ») : eau en Lattice Boltzmann à surface libre, sable en
- * pixels (prototype prototypes/claude-lbm). Le chargeur ne connaît que l'air,
- * l'eau et le sable : la roche intérieure devient de l'air. */
+ * pixels (prototype prototypes/claude-lbm). La roche de la scène est
+ * chargée telle quelle : une paroi pour l'eau comme pour le sable (issue #48). */
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../prototypes/claude-lbm/lbm.h"
@@ -45,11 +45,15 @@ static void *creer(const SbxScene *sc, const int *valeurs) {
     }
     for (size_t i = 0; i < n; i++) {
         uint8_t v = sc->materiaux[i];
-        c[i] = v == SBX_SABLE ? 2 : v == SBX_EAU ? 1 : 0;
+        c[i] = v == SBX_ROCHE ? 3 : v == SBX_SABLE ? 2 : v == SBX_EAU ? 1 : 0;
     }
     lbm_init(&m->s, sc->largeur, sc->hauteur, GRAVITE_FOIS_HAUTEUR / (float)sc->hauteur, TAUS[m->v[R_VISCOSITE]]);
     m->pret = m->s.f[1] != 0;
-    if (m->pret) lbm_charge(&m->s, c);
+    if (m->pret) {
+        lbm_charge(&m->s, c);
+        /* La graine de la scène choisit le tirage du vol du sable. */
+        m->s.sel_graine = hash_ca((uint32_t)sc->graine);
+    }
     free(c);
     if (!m->pret) { free(m); return 0; }
     const char *fuite = getenv("SBX_LBM_FUITE");
@@ -83,8 +87,7 @@ static void deposer(void *p, int cx, int cy, int r, int mat) {
     for (int y = cy - r; y <= cy + r; y++)
         for (int x = cx - r; x <= cx + r; x++) {
             if (x < 0 || y < 0 || x >= S->w || y >= S->h || (x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) continue;
-            int i = idx(S, x, y);
-            if (S->t[i] == GAZ && S->m[i] == 0) { S->t[i] = SABLE_L; S->ligne_ca[y + 1] = 1; }
+            lbm_depose_sable(S, x, y);
         }
 }
 static void materiaux(void *p, uint8_t *o) { lbm_matiere(&((monde *)p)->s, o); }
@@ -93,7 +96,7 @@ static int inspecter(void *p, int x, int y, SbxPixel *px) {
     if (x < 0 || y < 0 || x >= S->w || y >= S->h) return 0;
     int i = idx(S, x, y);
     uint8_t t = S->t[i];
-    px->materiau = t == SABLE_L ? SBX_SABLE : (t == FLUIDE || (t == INTERF && S->eps[i] >= 0.5f)) ? SBX_EAU : SBX_AIR;
+    px->materiau = t == ROCHE_L ? SBX_ROCHE : t == SABLE_L ? SBX_SABLE : (t == FLUIDE || (t == INTERF && S->eps[i] >= 0.5f)) ? SBX_EAU : SBX_AIR;
     px->a_etat = 0; px->temperature = 0; px->humidite = 0;
     return 1;
 }
@@ -115,7 +118,7 @@ static const int V_DEFAUT[] = {CADENCE_DEFAUT, TAU_DEFAUT};
 static const SbxPrereglage PREREGLAGES[] = { { "claude-lbm", "CLAUDE LBM", V_DEFAUT } };
 
 const SbxMoteur sbx_moteur_lbm = {
-    "lbm", "LBM", SBX_DETERMINISTE, SBX_BIT(SBX_AIR) | SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
+    "lbm", "LBM", SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "gravite 0.054 / hauteur ; cadence : 1, 2 ou 4 pas d eau par pas ; viscosite : tau 0.6, 1.0, 2.0 ; eau au repos non calculee",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau

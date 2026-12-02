@@ -159,6 +159,7 @@ int etalement(const std::vector<sbx::Configuration>& configs) {
         if (!monde) { std::printf("%-18s création impossible\n", nom.c_str()); ++echecs; continue; }
         m.materiaux(monde, g.data());
         const Etat depart = mesurer(g, w, h);
+        const std::int64_t masse0 = m.masse_eau ? m.masse_eau(monde) : 0;
         int pas = 0, marche = h;
         while (pas < maximum && marche > 2) {
             m.avancer(monde, 25);
@@ -169,9 +170,11 @@ int etalement(const std::vector<sbx::Configuration>& configs) {
         const Etat fin = mesurer(g, w, h);
         int sommet = h;
         for (int i = 0; i < w * h; ++i) if (g[std::size_t(i)] == SBX_SABLE) { sommet = i / w; break; }
+        const std::int64_t masse1 = m.masse_eau ? m.masse_eau(monde) : 0;
         m.detruire(monde);
-        // LBM : le compte d'eau visible dépend du remplissage de l'interface.
-        const bool compte = fin.sable == depart.sable && (m.masse_eau || fin.eau == depart.eau);
+        // LBM : le compte d'eau visible dépend du remplissage de l'interface,
+        // c'est sa masse exacte qui ne doit pas changer.
+        const bool compte = fin.sable == depart.sable && (m.masse_eau ? masse1 == masse0 : fin.eau == depart.eau);
         const bool lent = marche > 2 || pas > limite;
         const bool ok = compte && !lent;
         echecs += !ok;
@@ -197,6 +200,7 @@ int niveau(const std::vector<sbx::Configuration>& configs) {
         if (!monde) { std::printf("%-18s création impossible\n", nom.c_str()); ++echecs; continue; }
         m.materiaux(monde, g.data());
         const Etat depart = mesurer(g, w, h);
+        const std::int64_t masse0 = m.masse_eau ? m.masse_eau(monde) : 0;
         int pas = 0, ecart = h;
         while (pas < maximum && ecart > 2) {
             m.avancer(monde, 25);
@@ -209,8 +213,9 @@ int niveau(const std::vector<sbx::Configuration>& configs) {
             ecart = colonnes == w ? bas - haut : h;
         }
         const Etat fin = mesurer(g, w, h);
+        const std::int64_t masse1 = m.masse_eau ? m.masse_eau(monde) : 0;
         m.detruire(monde);
-        const bool compte = m.masse_eau || fin.eau == depart.eau;
+        const bool compte = m.masse_eau ? masse1 == masse0 : fin.eau == depart.eau;
         const bool lent = ecart > 2 || pas > limite;
         const bool tolere = lent && !std::strcmp(m.id, "lbm");
         const bool ok = compte && (!lent || tolere);

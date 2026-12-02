@@ -58,7 +58,7 @@ Chaque moteur se branche par l’interface C [`moteurs/sbx_moteur.h`](moteurs/sb
 
 ## Scènes communes
 
-Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](moteurs/scenes.cpp)) : besoin, chute de sable, nuage dense, barrage, U ouvert, U fermé. Une scène fixe les dimensions, le matériau et l’état initial de chaque pixel et la graine. Si un moteur ne sait pas représenter un matériau de la scène, l’application l’affiche (exemple : Claude LBM remplace la roche par de l’air).
+Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](moteurs/scenes.cpp)) : besoin, chute de sable, nuage dense, barrage, U ouvert, U fermé. Une scène fixe les dimensions, le matériau et l’état initial de chaque pixel et la graine. Si un moteur ne sait pas représenter un matériau de la scène, l’application l’affiche ; les trois moteurs actuels chargent les quatre matériaux, y compris la roche dans LBM (issue [#48](https://github.com/sinikebe/sandboxer/issues/48)).
 
 ## Utilisation
 

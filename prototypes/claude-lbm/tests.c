@@ -1,5 +1,6 @@
 /* Tests du prototype LBM. Retourne 0 si tout passe. */
 #include <stdio.h>
+#include <string.h>
 #include "lbm.h"
 
 static int echecs = 0;
@@ -60,8 +61,68 @@ static void test_barrage(int w, int h, int pas) {
     lbm_libere(&s); free(c);
 }
 
+/* Deux bassins séparés par un mur de roche sur toute la hauteur, un jet de
+ * sable dans chacun : l'eau soulevée par un jet ne doit pas passer dans
+ * l'autre bassin (revue de la pull request 54). */
+static void test_deux_bassins(void) {
+    enum { W = 80, H = 88, MUR = 39 };
+    static uint8_t c[W * H];
+    memset(c, 0, sizeof c);
+    for (int y = H / 2; y < H; y++) for (int x = 0; x < W; x++) if (x != MUR && x != MUR + 1) c[y * W + x] = 1;
+    lbm s; lbm_init(&s, W, H, 0.054f / H, 2.0f);
+    lbm_charge(&s, c);
+    for (int y = 0; y < H; y++) for (int x = MUR; x <= MUR + 1; x++) s.t[idx(&s, x, y)] = ROCHE_L;
+    int64_t g0 = 0, d0 = 0, ecart = 0; int pas_ecart = -1;
+    for (int p = 0; p <= 400; p++) {
+        int64_t g = 0, d = 0;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) *(x < MUR ? &g : &d) += s.m[idx(&s, x, y)];
+        if (!p) { g0 = g; d0 = d; }
+        if (d != d0 && pas_ecart < 0) { pas_ecart = p; ecart = d - d0; }
+        if (p == 400) break;
+        lbm_depose_sable(&s, 20, 2); lbm_depose_sable(&s, 60, 2);
+        for (int k = 0; k < 4; k++) lbm_pas_eau(&s);
+        lbm_pas_sable(&s);
+        (void)g0;
+    }
+    printf("deux bassins : masse du bassin droit %s", pas_ecart < 0 ? "identique\n" : "CHANGÉE");
+    if (pas_ecart >= 0) printf(" de %+lld au pas %d\n", (long long)ecart, pas_ecart);
+    VERIFIE(pas_ecart < 0, "de l'eau a changé de bassin à travers le mur");
+    lbm_libere(&s);
+}
+
+/* Un grain déposé au-dessus d'une eau qui dort doit tomber, quelle que soit
+ * la phase des blocs au moment du dépôt (revue de la pull request 54). */
+static void test_grain_eau_dormante(void) {
+    enum { W = 40, H = 180 };
+    static uint8_t c[W * H];
+    for (int decalage = 0; decalage < 2; decalage++) {
+        memset(c, 0, sizeof c);
+        for (int y = 130; y < H; y++) for (int x = 0; x < W; x++) c[y * W + x] = 1;
+        lbm s; lbm_init(&s, W, H, 0.054f / H, 2.0f);
+        lbm_charge(&s, c);
+        int p = 0;
+        for (; p < 5000 + decalage || !s.dort; p++) {
+            if (p > 20000) break;
+            for (int k = 0; k < 4; k++) lbm_pas_eau(&s);
+            lbm_pas_sable(&s);
+        }
+        VERIFIE(s.dort, "l'eau ne s'est pas endormie");
+        VERIFIE(lbm_depose_sable(&s, 20, 127), "dépôt refusé");
+        for (int q = 0; q < 10; q++) {
+            for (int k = 0; k < 4; k++) lbm_pas_eau(&s);
+            lbm_pas_sable(&s);
+        }
+        int reste = s.t[idx(&s, 20, 127)] == SABLE_L;
+        printf("grain sur eau dormante (dépôt au pas %d) : %s\n", p, reste ? "RESTÉ EN L'AIR" : "tombé");
+        VERIFIE(!reste, "le grain est resté en l'air");
+        lbm_libere(&s);
+    }
+}
+
 int main(void) {
     test_conteneur();
+    test_deux_bassins();
+    test_grain_eau_dormante();
     test_barrage(200, 100, 5000);
     printf(echecs ? "%d échec(s)\n" : "tous les tests passent\n", echecs);
     return echecs != 0;

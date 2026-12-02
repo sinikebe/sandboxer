@@ -87,6 +87,11 @@ jobs:
           ./build/sandboxer-banc --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
       - name: Matrice du bouton Mesurer et de la CLI (issue 33)
         run: xvfb-run -a -s '-screen 0 1280x800x24' python3 application/essais/banc_interface.py build
+      - name: Tests des moteurs Pixels et LBM
+        # Sortie d'eau commune à deux nappes, bassins séparés par un mur, grain posé sur une eau au repos.
+        run: |
+          make -C implementations/vases-communicants test
+          make -C prototypes/claude-lbm tests && ./prototypes/claude-lbm/tests
       - name: Empreintes des préréglages (issue 33)
         run: ./build/sandboxer-empreintes --verifier application/essais/empreintes-reference.tsv
       - name: Régression eau et sable (issue 14)

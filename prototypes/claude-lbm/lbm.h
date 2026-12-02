@@ -68,6 +68,8 @@ typedef struct {
     int ca_chaque;       /* lbm_pas : un pas de sable tous les ca_chaque pas d'eau */
     uint32_t pas;        /* pas d'eau (LBM) faits */
     uint32_t pas_ca;     /* pas de sable (blocs de Margolus) faits */
+    uint32_t sel_graine; /* graine de la scène, mêlée à l'aléa du vol du sable (0 : prototypes) */
+    int surface_gauche, surface_droite; /* colonnes reliées par le dernier parcours de surface_basse */
     /* repos : l'eau s'endort après CALME_PAS pas d'eau sans conversion, sans
      * déplacement de sable ou de goutte près d'elle et sous la vitesse
      * V_CALME ; elle n'est alors plus calculée. Un déplacement près de l'eau
@@ -122,7 +124,7 @@ static void lbm_charge(lbm *s, const uint8_t *c) {
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
             uint8_t v = c[y * w + x];
-            s->t[idx(s, x, y)] = v == 2 ? SABLE_L : v == 1 ? FLUIDE : GAZ;
+            s->t[idx(s, x, y)] = v == 3 ? ROCHE_L : v == 2 ? SABLE_L : v == 1 ? FLUIDE : GAZ;
         }
     for (int x = 0; x < w; x++) {
         int prof = 0;
@@ -610,6 +612,7 @@ static int surface_basse(lbm *s, int g) {
     int best = -1, bestRow = -1, first = (s->pas_ca & 2) ? 1 : -1;
     if (s->budget_surface <= 0) return -2;
     int row[2] = {gy, gy}, sable[2] = {0, 0}, ouvert[2] = {1, 1};
+    s->surface_gauche = s->surface_droite = gx;
     for (int d = 1; d <= PORTEE && (ouvert[0] | ouvert[1]); d++)
         for (int k = 0; k < 2; k++) {
             if (!ouvert[k]) continue;
@@ -627,6 +630,9 @@ static int surface_basse(lbm *s, int g) {
                 r++;
             } else { ouvert[k] = 0; continue; }
             row[k] = r;
+            /* colonnes reliées à g : le parcours ne franchit ni roche ni rivage */
+            if (c < s->surface_gauche) s->surface_gauche = c;
+            if (c > s->surface_droite) s->surface_droite = c;
             int i = r * L + c;
             /* surface d'une masse d'eau (voisine fluide), pas une goutte */
             if (s->t[i] == INTERF && s->t[i - L] == GAZ && r > bestRow && (float)s->m[i] < s->rho[i] * UNF) {
@@ -698,7 +704,7 @@ static void porte_a_la_surface(lbm *s) {
  * Passe séquentielle (lignes dans l'ordre) : déterministe. */
 static void place_eau_soulevee(lbm *s) {
     const int L = s->L;
-    int cache_v = -1, cache_x = 0;
+    int cache_v = -1, cache_x = 0, cache_g = 0, cache_d = -1;
     for (int y = 1; y < s->hp - 1; y++) {
         if (!s->ligne_leve[y]) continue;
         s->ligne_leve[y] = 0;
@@ -716,12 +722,16 @@ static void place_eau_soulevee(lbm *s) {
              * d'eau de moins de 32) dépendaient de la taille du monde
              * (issue #48). La surface trouvée pour une case voisine sert
              * encore tant qu'elle n'est pas trop pleine : un parcours par
-             * jet, pas par case. */
+             * jet, pas par case. Seulement pour une case d'une colonne que
+             * ce parcours a reliée à la surface : derrière un mur de roche
+             * ou un rivage, c'est un autre bassin, et son eau ne doit pas
+             * changer de bassin. */
             int v = cache_v;
-            if (v < 0 || abs(x % L - cache_x) > 64 || s->t[v] != INTERF || s->t[v - L] != GAZ ||
+            if (v < 0 || abs(x % L - cache_x) > 64 || x % L < cache_g || x % L > cache_d || s->t[v] != INTERF || s->t[v - L] != GAZ ||
                 (float)s->m[v] >= 3.f * s->rho[v] * UNF) {
                 v = surface_basse(s, x);
                 cache_v = v; cache_x = x % L;
+                cache_g = s->surface_gauche; cache_d = s->surface_droite;
             }
             if (v < 0 || v / L <= y + 1) continue;
             s->m[v] += s->m[x];
@@ -814,7 +824,7 @@ static int phase_ca(lbm *s) {
         }
     }
     int o = (int)(s->pas_ca & 1u);
-    const uint32_t sel = hash_ca(0x5ab1eu ^ hash_ca(s->pas_ca));
+    const uint32_t sel = hash_ca(0x5ab1eu ^ s->sel_graine ^ hash_ca(s->pas_ca));
     long ech = 0;
     /* grains mouillés restés sans receveuse : réessai tous les 16 pas de sable */
     int mouille = s->mouilles != 0 && s->pas_ca % 16 == 0;
@@ -922,8 +932,9 @@ static int phase_ca(lbm *s) {
         if (leve) { s->ligne_leve[y] = 1; leves += leve; }
         if (bouge)
             for (int d = -3; d <= 4; d++) { int z = y + d; if (z >= 0 && z < s->hp) pres_eau |= s->ligne_eau[z]; }
-        s->ligne_ca[y] = (uint8_t)bouge;
-        s->ligne_ca[y + 1] = (uint8_t)bouge;
+        /* une ligne marquée 2 par un dépôt reste marquée une phase de plus */
+        s->ligne_ca[y] = (uint8_t)(bouge ? 1 : s->ligne_ca[y] > 1);
+        s->ligne_ca[y + 1] = (uint8_t)(bouge ? 1 : s->ligne_ca[y + 1] > 1);
     }
     if (o) s->ligne_ca[0] = 0;
     s->ca_echanges += ech;
@@ -981,14 +992,27 @@ static void lbm_pas(lbm *s) {
     if (s->dort ? 1 : s->pas % s->ca_chaque == 0) lbm_pas_sable(s);
 }
 
+/* Dépose un grain de sable dans une case de gaz sans masse d'eau (pinceau).
+ * Rend 1 si le grain est posé. */
+static int lbm_depose_sable(lbm *s, int x, int y) {
+    if (x < 0 || y < 0 || x >= s->w || y >= s->h) return 0;
+    int i = idx(s, x, y);
+    if (s->t[i] != GAZ || s->m[i] != 0) return 0;
+    s->t[i] = SABLE_L;
+    /* 2 : la ligne reste à examiner pendant les deux phases des blocs. Dans
+     * la première, le grain peut être en bas de son bloc, où il ne bouge pas. */
+    s->ligne_ca[y + 1] = 2;
+    return 1;
+}
+
 /* ---- mesures ---- */
-/* Grille visible 0 air, 1 eau (fluide, ou interface remplie à moitié), 2 sable. */
+/* Grille visible 0 air, 1 eau (fluide, ou interface remplie à moitié), 2 sable, 3 roche. */
 static void lbm_matiere(const lbm *s, uint8_t *c) {
     for (int y = 0; y < s->h; y++)
         for (int x = 0; x < s->w; x++) {
             int i = idx(s, x, y);
             uint8_t t = s->t[i];
-            c[y * s->w + x] = t == SABLE_L ? 2 : (t == FLUIDE || (t == INTERF && s->eps[i] >= 0.5f)) ? 1 : 0;
+            c[y * s->w + x] = t == ROCHE_L ? 3 : t == SABLE_L ? 2 : (t == FLUIDE || (t == INTERF && s->eps[i] >= 0.5f)) ? 1 : 0;
         }
 }
 static int64_t lbm_masse(const lbm *s) {   /* somme exacte, en unités de UN */
