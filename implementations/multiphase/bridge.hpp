@@ -1,6 +1,5 @@
 #pragma once
 #include "domain.hpp"
-#include <new>
 
 // The same callbacks power the launcher, inspector, brush, and both benchmarks.
 namespace multi {
@@ -8,7 +7,11 @@ template <class World> struct Bridge {
     static void *create(const SbxScene *s, const int *settings) {
         if (!s || !s->materiaux || s->largeur < 1 || s->hauteur < 1)
             return nullptr;
-        return new (std::nothrow) World(*s, settings);
+        try {
+            return new World(*s, settings);
+        } catch (...) {
+            return nullptr;
+        }
     }
     static void destroy(void *w) { delete static_cast<World *>(w); }
     static void step(void *w, int n) {
@@ -16,7 +19,13 @@ template <class World> struct Bridge {
         for (int i = 0; i < n; ++i)
             a.step();
     }
-    static void add(void *w, int x, int y, int r, int m) { static_cast<World *>(w)->add(x, y, r, m); }
+    static void add(void *w, int x, int y, int r, int m) {
+        try {
+            static_cast<World *>(w)->add(x, y, r, m);
+        } catch (...) {
+            std::fputs("Dépôt de matière interrompu par le moteur.\n", stderr);
+        }
+    }
     static void draw(void *w, uint8_t *out) { static_cast<World *>(w)->draw(out); }
     static int inspect(void *w, int x, int y, SbxPixel *p) {
         auto &a = *static_cast<World *>(w);

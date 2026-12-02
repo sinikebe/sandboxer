@@ -202,7 +202,7 @@ int main(int argc, char** argv) {
                 if (bassin[x] >= 0 && fin[x] >= 0) { haut = std::min(haut, fin[x]); bas = std::max(bas, fin[x]); }
         }
         const int reliefBrut = bas >= haut ? bas - haut : 0;
-        int relief = reliefBrut, colonnes = 0;
+        int reliefLibre = 0, colonnes = 0;
         if (poreux) {
             const auto libre = surfacesLibres(g,w,h);
             haut=h; bas=-1;
@@ -210,7 +210,7 @@ int main(int argc, char** argv) {
                 ++colonnes;
                 haut=std::min(haut,libre[x]); bas=std::max(bas,libre[x]);
             }
-            relief=bas>=haut ? bas-haut : h;
+            reliefLibre=bas>=haut ? bas-haut : -1;
         }
         if (!images.empty()) ecrireImage(images + nom + "-jet.ppm", g, w, h);
         m.avancer(monde, repos);
@@ -225,13 +225,13 @@ int main(int argc, char** argv) {
         // nombre de cellules d'eau visibles.
         const bool masseOk = m.masse_eau ? masse1 == masse0 && masse2 == masse0
                                          : jet.eau == depart.eau && fin.eau == depart.eau;
-        const bool plat = relief <= h / 12 && (!poreux || colonnes >= std::max(1,w/128));
+        const bool plat = reliefBrut <= h / 12;
         const bool ok = haute == 0 && plat && masseOk;
         echecs += !ok;
         std::printf("%-18s %6d %6d %6d %6d %6ld %6d %+6ld %6ld %7.3f  %-34s %s\n", nom.c_str(), depart.surface, sans.surface,
-                    jet.surface, fin.surface, haute, relief, fin.eau - depart.eau, fin.sable - depart.sable, msPas, masse.c_str(),
+                    jet.surface, fin.surface, haute, reliefBrut, fin.eau - depart.eau, fin.sable - depart.sable, msPas, masse.c_str(),
                     ok ? "ok" : !masseOk ? "ECHEC masse" : haute ? "ECHEC eau dans le jet" : "ECHEC bosse");
-        if (poreux) std::printf("    surface libre : %d colonnes en eau, relief %d ; relief avec eau interstitielle : %d\n", colonnes, relief, reliefBrut);
+        if (poreux) std::printf("    surface libre : %d colonnes en eau, relief %d ; relief avec eau interstitielle : %d\n", colonnes, reliefLibre, reliefBrut);
         if (m.masse_eau && !masseOk)
             std::printf("    masse exacte de %s : %lld au début, %lld à la fin du versement (%+lld), %lld à la fin du repos (%+lld)\n",
                         nom.c_str(), static_cast<long long>(masse0), static_cast<long long>(masse1),

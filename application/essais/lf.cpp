@@ -1,5 +1,6 @@
 #include "../../implementations/liquidfun/world.hpp"
 #include "../../implementations/multiphase/verify.hpp"
+#include "../../implementations/multiphase/bridge.hpp"
 namespace {
 using multi::require;
 void advance(liquid::World &world, int count) {
@@ -121,6 +122,66 @@ int settledBath(bool withSand) {
     return *middle;
 }
 
+void flatBed(int w, int h) {
+    std::vector<uint8_t> grid(size_t(w) * h);
+    const int top = h / 2, bed = 2 * h / 3;
+    for (int y = top; y < h; ++y)
+        std::fill_n(grid.begin() + size_t(y) * w, w, y < bed ? SBX_EAU : SBX_SABLE);
+    SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1};
+    liquid::World world(scene, nullptr);
+    const auto initial = world.budget();
+    int previous = 0;
+    for (int step : {0, 500, 2000, 6000}) {
+        advance(world, step - previous);
+        previous = step;
+        conserved(world, initial);
+        world.temperatures([&](double t) {
+            require(std::isfinite(t) && std::abs(t - 200.) <= 6.,
+                    "température de chaque paquet et grain dans le bassin au repos");
+        });
+        world.draw(grid.data());
+        for (int m : {SBX_SABLE, SBX_EAU}) {
+            const auto first = std::find(grid.begin(), grid.end(), m);
+            const int y = int((first - grid.begin()) / w);
+            const int expected = m == SBX_SABLE ? bed : top;
+            require(std::abs(y - expected) <= std::ceil(.5 * world.domain.dy),
+                    "la surface au repos doit rester à moins d’une demi-maille de son niveau initial");
+            const auto visible = std::count(grid.begin(), grid.end(), m);
+            const auto volume = (m == SBX_SABLE ? initial.sand : initial.water) / multi::quantum;
+            require(std::abs(double(visible) / volume - 1.) <= (m == SBX_SABLE ? .015 : .08),
+                    "l’eau et le sable au repos doivent rester visibles à leur volume");
+        }
+    }
+}
+
+void allocationFailure() {
+    struct FailingWorld {
+        FailingWorld(const SbxScene &, const int *) { throw std::bad_alloc(); }
+        FailingWorld() = default;
+        void add(int, int, int, int) { throw std::bad_alloc(); }
+    } failed;
+    uint8_t air = SBX_AIR;
+    SbxScene scene{1, 1, &air, nullptr, nullptr, 1};
+    using Api = multi::Bridge<FailingWorld>;
+    require(!Api::create(&scene, nullptr), "la création doit signaler une allocation impossible");
+    Api::add(&failed, 0, 0, 0, SBX_SABLE);
+}
+
+void brushCapacity() {
+    // At this aspect ratio the physical grid is 72 by 1. Single-pixel deposits
+    // can reach the limit while there is still empty space in the scene.
+    const int w = 1152, h = 8;
+    std::vector<uint8_t> grid(w * h, SBX_AIR);
+    SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1};
+    liquid::World world(scene, nullptr);
+    for (int x = 1; x < w - 80; x += 3)
+        world.add(x, 3, 0, SBX_SABLE);
+    require(world.refusedBrushes() > 0 && world.grainCount() == 4 * world.domain.initial.size(),
+            "les dépôts de sable sont bornés et le refus est signalé");
+    const auto before = world.budget();
+    world.add(w - 40, 4, 3, SBX_SABLE);
+    conserved(world, before);
+}
 // A partially filled water parcel hits a free, off-centre grain in zero gravity.
 // Compare reported contact work to measured kinetic energy, including spin.
 void weightedImpact() {
@@ -169,6 +230,10 @@ int main() {
     multi::verify<liquid::World>();
     weightedImpact();
     singlePixelBrush();
+    flatBed(96, 64);
+    flatBed(1920, 1080);
+    brushCapacity();
+    allocationFailure();
     dryPile();
     require(singleGrainAfterDamBreak(true) > singleGrainAfterDamBreak(false) + 40,
             "le courant doit entraîner le grain");

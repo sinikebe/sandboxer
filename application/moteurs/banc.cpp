@@ -94,6 +94,8 @@ void Banc::terminer() {
     std::vector<std::uint8_t> m(std::size_t(p_.largeur) * p_.hauteur);
     moteur.materiaux(monde_, m.data());
     r.empreinte = empreinte(m.data(), m.size());
+    char resolution[120]{};
+    if (moteur.resolution) moteur.resolution(monde_, resolution, sizeof resolution);
     moteur.detruire(monde_);
     monde_ = nullptr;
     if (!temps_.empty()) {
@@ -106,6 +108,10 @@ void Banc::terminer() {
     }
     const Scene scene = construireScene(*t.scene, p_.largeur, p_.hauteur, p_.graine);
     r.remarque = decrireIncompatibilites(moteur, incompatibilites(scene, moteur));
+    if (*resolution) {
+        if (!r.remarque.empty()) r.remarque += " / ";
+        r.remarque += resolution;
+    }
     resultats_.push_back(r);
     ++courante_;
 }

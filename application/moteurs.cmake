@@ -7,5 +7,3 @@ set(SBX_MOTEURS
     lbm         moteurs/lbm.c
     lf    moteurs/lf.cpp
 )
-
-set(SBX_PROTOTYPE "liquidfun")
