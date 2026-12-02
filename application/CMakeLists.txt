@@ -83,7 +83,6 @@ add_library(sbx_moteurs STATIC
     ${SBX_SOURCES_MOTEURS} ${SBX_SOURCES_IMPLEMENTATIONS}
     moteurs/scenes.cpp moteurs/configuration.cpp moteurs/banc.cpp moteurs/fils.c
     ${CMAKE_BINARY_DIR}/genere/registre.c ${CMAKE_BINARY_DIR}/genere/historique.c)
-target_compile_definitions(sbx_moteurs PUBLIC SBX_PROTOTYPE="${SBX_PROTOTYPE}")
 target_include_directories(sbx_moteurs PUBLIC moteurs ${CMAKE_BINARY_DIR}/genere)
 if(MSVC)
   target_compile_options(sbx_moteurs PRIVATE /O2)

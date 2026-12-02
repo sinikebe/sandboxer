@@ -5,7 +5,7 @@ static const SbxPrereglage presets[] = {{"mpm-biphasique", "MPM BIPHASIQUE", nul
 extern "C" const SbxMoteur sbx_moteur_mpm = {
     "mpm-biphasique",
     "MPM BIPHASIQUE",
-    SBX_ETAT_LOCAL | SBX_MILIEU_POREUX,
+    SBX_ETAT_LOCAL,
     SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
     0,
@@ -21,4 +21,4 @@ extern "C" const SbxMoteur sbx_moteur_mpm = {
     Engine::inspect,
     Engine::stats,
     nullptr,
-    Engine::water};
+    nullptr};

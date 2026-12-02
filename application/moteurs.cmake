@@ -5,7 +5,5 @@ set(SBX_MOTEURS
     margolus    moteurs/margolus.cpp
     pixels      moteurs/pixels.cpp
     lbm         moteurs/lbm.c
-    mpm    moteurs/mpm.cpp
+    mpm         moteurs/mpm.cpp
 )
-
-set(SBX_PROTOTYPE "mpm-biphasique")
