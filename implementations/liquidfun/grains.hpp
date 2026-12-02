@@ -1,5 +1,5 @@
 #pragma once
-#include "../multiphase/points.hpp"
+#include "rock.hpp"
 #include <Box2D/Box2D.h>
 
 namespace liquid {
@@ -93,43 +93,52 @@ class Grains : public b2ContactListener {
         orientation = 1664525u * orientation + 1013904223u;
         create(p, shape, float(orientation >> 8) * (b2_pi / 16777216.f));
     }
-    void load(const SbxScene &scene, double gravity) {
+    void fitted(const SourceBatch &source, double gravity) {
         // Fit each grain inside the source pixels of its own cell. A flat bed
         // tiles edge to edge, including the partially filled row at its surface.
-        struct Bounds {
-            int x0, y0, x1, y1;
-        };
-        std::vector<Bounds> bounds(domain.initial.size(), {domain.width, domain.height, 0, 0});
-        for (int y = 0; y < domain.height; ++y)
-            for (int x = 0; x < domain.width; ++x) {
-                if (scene.materiaux[size_t(y) * domain.width + x] != SBX_SABLE)
-                    continue;
-                auto &b = bounds[domain.index(domain.position(x, y))];
-                b.x0 = std::min(b.x0, x);
-                b.y0 = std::min(b.y0, y);
-                b.x1 = std::max(b.x1, x + 1);
-                b.y1 = std::max(b.y1, y + 1);
-            }
-        for (size_t i = 0; i < bounds.size(); ++i) {
-            const auto &c = domain.initial[i];
-            const int n = c.count[SBX_SABLE];
-            if (!n)
-                continue;
-            const auto &b = bounds[i];
-            const double scale = std::sqrt(double(n) / ((b.x1 - b.x0) * (b.y1 - b.y0)));
-            const double hx = .5 * scale * (b.x1 - b.x0) / domain.dx;
-            const double hy = .5 * scale * (b.y1 - b.y0) / domain.dy;
-            auto pos = c.centre[SBX_SABLE] / n;
-            // Limit the shift about the true centroid to the unoccupied width.
-            const double cx = .5 * (b.x0 + b.x1) / domain.dx, cy = .5 * (b.y0 + b.y1) / domain.dy;
-            const double mx = .5 * (1 - scale) * (b.x1 - b.x0) / domain.dx;
-            const double my = .5 * (1 - scale) * (b.y1 - b.y0) / domain.dy;
-            pos = {std::clamp(pos.x, cx - mx, cx + mx), std::clamp(pos.y, cy - my, cy + my)};
-            b2PolygonShape shape;
-            shape.SetAsBox(float(hx), float(hy));
-            shape.m_radius = float(std::min({.5 * b2_linearSlop, .05 * hx, .05 * hy}));
-            create(multi::point(domain, pos, n, density, c.temperature[SBX_SABLE] / n, gravity), shape, 0);
+        const auto &b = source.bounds;
+        const int n = source.count;
+        const double scale = std::sqrt(double(n) / ((b.x1 - b.x0) * (b.y1 - b.y0)));
+        const double hx = .5 * scale * (b.x1 - b.x0) / domain.dx;
+        const double hy = .5 * scale * (b.y1 - b.y0) / domain.dy;
+        auto pos = source.sum / n;
+        // Limit the shift about the true centroid to the unoccupied width.
+        const double cx = .5 * (b.x0 + b.x1) / domain.dx, cy = .5 * (b.y0 + b.y1) / domain.dy;
+        const double mx = .5 * (1 - scale) * (b.x1 - b.x0) / domain.dx;
+        const double my = .5 * (1 - scale) * (b.y1 - b.y0) / domain.dy;
+        pos = {std::clamp(pos.x, cx - mx, cx + mx), std::clamp(pos.y, cy - my, cy + my)};
+        b2PolygonShape shape;
+        shape.SetAsBox(float(hx), float(hy));
+        shape.m_radius = float(std::min({.5 * b2_linearSlop, .05 * hx, .05 * hy}));
+        create(multi::point(domain, pos, n, density, source.heat / n, gravity), shape, 0);
+    }
+    void load(const SbxScene &scene, const RockLayout &rock, double gravity) {
+        // A cell can contain grains on both sides of the same thin wall.
+        std::vector<SourceBatch> inputs;
+        for (const auto r : rock.open) {
+            const int first = domain.index(domain.position(r.x0, r.y0));
+            const int last = domain.index(domain.position(r.x1 - 1, r.y1 - 1));
+            const int cols = last % domain.nx - first % domain.nx + 1,
+                      rows = last / domain.nx - first / domain.nx + 1;
+            std::vector<SourceBatch> cells(cols * rows);
+            for (int y = r.y0; y < r.y1; ++y)
+                for (int x = r.x0; x < r.x1; ++x) {
+                    const size_t i = size_t(y) * domain.width + x;
+                    if (scene.materiaux[i] != SBX_SABLE)
+                        continue;
+                    const auto p = domain.position(x, y);
+                    const int k = domain.index(p);
+                    cells[(k / domain.nx - first / domain.nx) * cols + k % domain.nx - first % domain.nx].add(
+                        x, y, p, scene.temperature ? scene.temperature[i] : 200);
+                }
+            for (const auto &c : cells)
+                if (c.count)
+                    inputs.push_back(c);
         }
+        // Reserve before publishing any pointers to Box2D in a fragmented scene.
+        grains.reserve(std::max(limit(), inputs.size()));
+        for (const auto &c : inputs)
+            fitted(c, gravity);
     }
     void reindex() const {
         for (auto &bin : bins)
@@ -199,7 +208,13 @@ class Grains : public b2ContactListener {
         }
     }
     size_t size() const { return grains.size(); }
-    size_t limit() const { return 4 * domain.initial.size(); }
+    template <class F> void visit(F sample) const {
+        for (const auto &g : grains) {
+            const auto p = g.body->GetWorldCenter();
+            sample(multi::Vec{p.x, p.y}, g.pixels);
+        }
+    }
+    size_t limit() const { return std::max(4 * domain.initial.size(), grains.size()); }
     template <class F> void temperatures(double gravity, F sample) const {
         for (const auto &g : grains)
             sample(g.temperature(gravity, domain.ny));

@@ -1,5 +1,7 @@
 #pragma once
 #include "grains.hpp"
+#include "water_field.hpp"
+#include <map>
 #include <new>
 
 namespace liquid {
@@ -16,13 +18,14 @@ class World {
     multi::Domain domain;
 
   private:
+    RockLayout rock;
     b2World simulation;
     Grains sand;
     b2ParticleSystem *system;
     std::vector<Parcel> parcels;
     double dissipated = 0;
     size_t refused = 0;
-    mutable std::vector<multi::Sample> field;
+    mutable WaterField field;
     mutable std::vector<std::vector<int>> dilute;
     mutable bool dirty = true;
 
@@ -81,17 +84,9 @@ class World {
         box(w + .5, h / 2, .5, h / 2 + 1);
         box(w / 2, -.5, w / 2, .5);
         box(w / 2, h + .5, w / 2, .5);
-        for (int y = 0; y < domain.ny; ++y)
-            for (int x = 0; x < domain.nx;) {
-                if (domain.rockFill(y * domain.nx + x) < .2) {
-                    ++x;
-                    continue;
-                }
-                const int begin = x;
-                while (x < domain.nx && domain.rockFill(y * domain.nx + x) >= .2)
-                    ++x;
-                box((begin + x) * .5, y + .5, (x - begin) * .5, .5);
-            }
+        for (auto r : rock.solid)
+            box(.5 * (r.x0 + r.x1) / domain.dx, .5 * (r.y0 + r.y1) / domain.dy,
+                .5 * (r.x1 - r.x0) / domain.dx, .5 * (r.y1 - r.y0) / domain.dy);
     }
     void addWater(const multi::Point &p) {
         b2ParticleDef def;
@@ -139,22 +134,22 @@ class World {
         if (!dirty)
             return;
         sand.reindex();
-        std::fill(field.begin(), field.end(), multi::Sample{});
+        field.clear();
         for (auto &b : dilute)
             b.clear();
         const b2Vec2 *positions = system->GetPositionBuffer();
         for (int i = 0; i < system->GetParticleCount(); ++i) {
             const auto &parcel = parcels[i];
             const double volume = parcel.pixels / domain.area, temperature = sensible(i);
-            multi::cic(domain, vec(positions[i]), [&](int k, double w, Vec) {
-                field[k].volume += w * volume;
-                field[k].thermal += w * volume * temperature;
+            const auto p = vec(positions[i]);
+            multi::cic(domain, p, [&](int k, double w, Vec) {
+                field.deposit(k, int(p.x * domain.dx), int(p.y * domain.dy), w * volume, temperature);
             });
         }
         for (int i = 0; i < system->GetParticleCount(); ++i) {
             const auto &parcel = parcels[i];
             const auto pos = vec(positions[i]);
-            if (field[domain.index(pos)].volume < .65) {
+            if (sparse(pos)) {
                 const double r = std::sqrt(parcel.pixels / (domain.area * multi::pi));
                 domain.cellsNear(pos, r, [&](int k) { dilute[k].push_back(i); });
             }
@@ -163,6 +158,20 @@ class World {
     }
 
     static constexpr double waterSurface = .43;
+    bool sparse(Vec pos) const {
+        return field.at(domain.index(pos), int(pos.x * domain.dx), int(pos.y * domain.dy)).volume < .65;
+    }
+    multi::Sample density(int x, int y) const {
+        multi::Sample result{};
+        multi::cic(domain, domain.position(x, y), [&](int k, double w, Vec) {
+            if (!w)
+                return;
+            const auto s = field.at(k, x, y);
+            result.volume += w * s.volume;
+            result.thermal += w * s.thermal;
+        });
+        return result;
+    }
     void drawWater(uint8_t *out) const {
         // The CIC field is linear between adjacent grid centres on a scanline.
         // Solve its threshold once per interval and fill whole spans of water.
@@ -173,7 +182,9 @@ class World {
             const double fy = gy - j;
             const int top = std::clamp(j, 0, domain.ny - 1) * domain.nx;
             const int bottom = std::clamp(j + 1, 0, domain.ny - 1) * domain.nx;
-            auto at = [&](int x) { return (1 - fy) * field[top + x].volume + fy * field[bottom + x].volume; };
+            auto at = [&](int x) {
+                return (1 - fy) * field.total[top + x].volume + fy * field.total[bottom + x].volume;
+            };
             auto column = [&](double gridX) {
                 return std::clamp(int(std::ceil(gridX * domain.dx - .5)), 0, domain.width);
             };
@@ -188,7 +199,15 @@ class World {
                         end = std::clamp(
                             int(std::floor((i + .5 + (waterSurface - a) / (b - a)) * domain.dx - .5)) + 1,
                             begin, domain.width);
-                    std::fill(row + begin, row + end, SBX_EAU);
+                    const int left = std::max(0, i), right = std::min(domain.nx - 1, i + 1);
+                    if (field.separated(top + left) || field.separated(top + right) ||
+                        field.separated(bottom + left) || field.separated(bottom + right)) {
+                        for (int x = begin; x < end; ++x)
+                            if (density(x, y).volume >= waterSurface)
+                                row[x] = SBX_EAU;
+                    } else {
+                        std::fill(row + begin, row + end, SBX_EAU);
+                    }
                 }
                 a = b;
             }
@@ -197,7 +216,7 @@ class World {
         const b2Vec2 *positions = system->GetPositionBuffer();
         for (int i = 0; i < system->GetParticleCount(); ++i) {
             const auto p = vec(positions[i]);
-            if (field[domain.index(p)].volume >= .65)
+            if (!sparse(p))
                 continue;
             const double r2 = parcels[i].pixels / (domain.area * multi::pi), r = std::sqrt(r2);
             const int y0 = std::max(0, int(std::ceil((p.y - r) * domain.dy - .5)));
@@ -207,7 +226,12 @@ class World {
                 const double span = std::sqrt(std::max(0., r2 - dy * dy));
                 const int x0 = std::max(0, int(std::ceil((p.x - span) * domain.dx - .5)));
                 const int x1 = std::min(domain.width - 1, int(std::floor((p.x + span) * domain.dx - .5)));
-                if (x0 <= x1)
+                if (field.near(p)) {
+                    auto *row = out + size_t(y) * domain.width;
+                    for (int x = x0; x <= x1; ++x)
+                        if (field.clearTo(p, x, y))
+                            row[x] = SBX_EAU;
+                } else if (x0 <= x1)
                     std::fill_n(out + size_t(y) * domain.width + x0, x1 - x0 + 1, SBX_EAU);
             }
         }
@@ -215,16 +239,26 @@ class World {
 
   public:
     World(const SbxScene &s, const int *)
-        : domain(s, 72, 42), simulation({0, float(gravity)}), sand(domain, simulation, s.graine),
-          field(domain.nx * domain.ny), dilute(field.size()) {
+        : domain(s, 72, 42), rock(domain), simulation({0, float(gravity)}),
+          sand(domain, simulation, s.graine), field(domain, !rock.solid.empty()),
+          dilute(domain.initial.size()) {
         walls();
+        std::vector<multi::Point> water;
+        if (rock.solid.empty()) {
+            water = multi::stratified(domain, s, SBX_EAU, 1., gravity);
+        } else {
+            for (auto r : rock.open)
+                sampleWater(domain, s, r, [&](Vec pos, int count, double temperature) {
+                    water.push_back(multi::point(domain, pos, count, 1., temperature, gravity));
+                });
+        }
         b2ParticleSystemDef def;
         // At small canvas sizes each stratum can contain less than one source
         // pixel. Match the interaction radius to the actual sampling density.
         const double samples = std::min(2., domain.dx) * std::min(2., domain.dy);
         def.radius = float(2. / (3. * std::sqrt(samples)));
         def.destroyByAge = false;
-        def.maxCount = int(8 * domain.initial.size());
+        def.maxCount = int(std::max(8 * domain.initial.size(), water.size()));
         parcels.reserve(def.maxCount);
         def.dampingStrength = .8f;
         def.parcelInvMass = invWaterMass;
@@ -232,9 +266,9 @@ class World {
         def.pairContext = this;
         def.pairImpulse = contact;
         system = simulation.CreateParticleSystem(&def);
-        for (const auto &p : multi::stratified(domain, s, SBX_EAU, 1., gravity))
+        for (const auto &p : water)
             addWater(p);
-        sand.load(s, gravity);
+        sand.load(s, rock, gravity);
     }
     void step() {
         simulation.Step(float(dt), 6, 3, 2);
@@ -253,14 +287,11 @@ class World {
         for (int i : dilute[domain.index(p)]) {
             const auto &parcel = parcels[i];
             const Vec offset = p - vec(positions[i]);
-            if (multi::dot(offset, offset) <= parcel.pixels / (domain.area * multi::pi))
+            if (multi::dot(offset, offset) <= parcel.pixels / (domain.area * multi::pi) &&
+                field.clearTo(vec(positions[i]), x, y))
                 return {SBX_EAU, 1, int16_t(std::clamp(sensible(i), -32768., 32767.)), 0};
         }
-        multi::Sample sample{};
-        multi::cic(domain, p, [&](int k, double w, Vec) {
-            sample.volume += w * field[k].volume;
-            sample.thermal += w * field[k].thermal;
-        });
+        const auto sample = density(x, y);
         if (sample.volume < waterSurface)
             return {SBX_AIR, 0, 0, 0};
         return {SBX_EAU, 1, int16_t(std::clamp(sample.thermal / sample.volume, -32768., 32767.)), 0};
@@ -277,21 +308,12 @@ class World {
     void add(int x, int y, int r, int m) {
         if (m != SBX_EAU && m != SBX_SABLE)
             return;
-        struct Batch {
-            int k, count;
-            Vec pos;
-        };
-        std::vector<Batch> batches;
+        std::map<std::pair<int, int>, SourceBatch> batches;
         domain.pixelsInDisc(x, y, r, [&](int i, int j, Vec p) {
             if (pixel(i, j).materiau != SBX_AIR)
                 return;
             const int k = m == SBX_SABLE ? domain.index(p) : int(p.x * 2) + 2 * domain.nx * int(p.y * 2);
-            auto it = std::lower_bound(batches.begin(), batches.end(), k,
-                                       [](const Batch &b, int key) { return b.k < key; });
-            if (it == batches.end() || it->k != k)
-                it = batches.insert(it, {k, 0, {}});
-            ++it->count;
-            it->pos += p;
+            batches[{rock.region(i, j), k}].add(i, j, p, m == SBX_SABLE ? 220 : 180);
         });
         const size_t remaining = m == SBX_SABLE ? sand.limit() - sand.size()
                                                 : size_t(system->GetMaxParticleCount()) - parcels.size();
@@ -302,9 +324,11 @@ class World {
         if (batches.empty())
             return;
         dirty = true;
-        for (const auto &b : batches) {
-            const auto pos = b.pos / b.count;
-            if (m == SBX_SABLE)
+        for (const auto &[key, b] : batches) {
+            const auto pos = b.sum / b.count;
+            if (m == SBX_SABLE && field.near(pos))
+                sand.fitted(b, gravity);
+            else if (m == SBX_SABLE)
                 sand.add(multi::point(domain, pos, b.count, Grains::density, 220, gravity));
             else
                 addWater(multi::point(domain, pos, b.count, 1., 180, gravity));
@@ -317,7 +341,14 @@ class World {
         sand.temperatures(gravity, sample);
     }
     int waterParticleCount() const { return system->GetParticleCount(); }
+    // Positions and source-pixel volumes, independent of the reconstructed image.
+    template <class F> void visitWater(F sample) const {
+        const auto *positions = system->GetPositionBuffer();
+        for (int i = 0; i < system->GetParticleCount(); ++i)
+            sample(i, vec(positions[i]), parcels[i].pixels);
+    }
     size_t grainCount() const { return sand.size(); }
+    template <class F> void visitSand(F sample) const { sand.visit(sample); }
     double dampingHeat() const { return dissipated; }
     multi::Budget budget() const {
         multi::Budget b;
