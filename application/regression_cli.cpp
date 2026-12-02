@@ -41,14 +41,15 @@
 // sable n'ait plus de marche de plus de 2 pixels entre deux colonnes voisines
 // (mesure tous les 25 pas). Échec au-delà de 1 000 pas (l'ancienne règle de
 // Margolus en demandait environ 2 500), ou si un nombre de cellules change.
-// LBM, qui garde l'ancienne règle du sable, est mesuré sans faire échouer.
+// Bloquant pour tous les moteurs (LBM a repris le vol du sable, issue #48).
 //
 // Scénario « niveau » (issue #40) : scène « barrage » en 480 × 270 (un bloc
 // d'eau contre le bord gauche, sur un sol de sable), sans pinceau. La mise à
 // niveau est une propriété du liquide : l'eau doit être plane (2 pixels d'écart
 // au plus entre les surfaces des colonnes qui ont de l'eau, sur toute la
 // largeur) en 1 500 pas au plus, mesuré tous les 25 pas. Bloquant pour les
-// préréglages Margolus et Pixels (issue #44) ; LBM est mesuré sans faire échouer.
+// préréglages Margolus et Pixels (issue #44) ; LBM est mesuré sans faire échouer :
+// son eau a de l'inertie et fait des vagues (environ 2 500 pas, issue #48).
 // Pour un moteur qui donne une masse exacte (LBM : son compte visible dépend du
 // remplissage de l'interface), c'est cette masse entière qui ne doit pas
 // changer entre le début, la fin du versement et la fin du repos (issue #18).
@@ -171,14 +172,11 @@ int etalement(const std::vector<sbx::Configuration>& configs) {
         m.detruire(monde);
         // LBM : le compte d'eau visible dépend du remplissage de l'interface.
         const bool compte = fin.sable == depart.sable && (m.masse_eau || fin.eau == depart.eau);
-        // LBM garde pour l'instant l'ancienne règle du sable (lbm.h) : sa durée
-        // est affichée sans faire échouer la vérification (suite dans #40).
         const bool lent = marche > 2 || pas > limite;
-        const bool tolere = lent && !std::strcmp(m.id, "lbm");
-        const bool ok = compte && (!lent || tolere);
+        const bool ok = compte && !lent;
         echecs += !ok;
         std::printf("%-18s %5d%s %6d %6d %s\n", nom.c_str(), pas, marche > 2 ? "+" : " ", marche, sommet,
-                    !compte ? "ECHEC compte" : tolere ? "lent (ancienne règle, non bloquant)" : lent ? "ECHEC tour encore debout" : "ok");
+                    !compte ? "ECHEC compte" : lent ? "ECHEC tour encore debout" : "ok");
     }
     return echecs;
 }

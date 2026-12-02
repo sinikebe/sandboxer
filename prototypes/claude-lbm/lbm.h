@@ -30,6 +30,10 @@
 #ifndef LBM_H
 #define LBM_H
 
+/* À compiler avec -fno-math-errno -fno-trapping-math (GCC, Clang) : sans ces
+ * deux options, le noyau de calcul n'est pas vectorisé (la racine carrée peut
+ * toucher errno, les comparaisons lever une exception flottante) et coûte
+ * 2,4 fois plus cher. Les résultats ne changent pas. */
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -53,6 +57,7 @@ typedef struct {
     int off[9];          /* décalage mémoire de la voisine x + c_q */
     uint8_t *t, *nt, *drap, *pres, *mob, *ligne_conv, *ligne_ca, *ligne_eau, *act;
     uint8_t *leve, *ligne_leve; /* eau soulevée par un grain (issue #14) */
+    uint8_t *col3, *noy;  /* masque du cœur de l'eau, par ligne */
     uint8_t *garde;      /* C3 : cellules converties qui restent interface */
     uint8_t *ligne_don;  /* lignes qui ont un grain donneur (rend_eau_des_grains) */
     int32_t *m, *exc;
@@ -60,8 +65,15 @@ typedef struct {
     float *rho, *eps, *epsn, *f[2];
     int cur;
     float g, tau;
-    int ca_chaque;       /* pas de sable tous les ca_chaque pas LBM */
-    uint32_t pas;
+    int ca_chaque;       /* lbm_pas : un pas de sable tous les ca_chaque pas d'eau */
+    uint32_t pas;        /* pas d'eau (LBM) faits */
+    uint32_t pas_ca;     /* pas de sable (blocs de Margolus) faits */
+    /* repos : l'eau s'endort après CALME_PAS pas d'eau sans conversion, sans
+     * déplacement de sable ou de goutte près d'elle et sous la vitesse
+     * V_CALME ; elle n'est alors plus calculée. Un déplacement près de l'eau
+     * (ou lbm_reveille) la réveille. */
+    float v2max;         /* plus grande vitesse au carré du dernier pas d'eau */
+    int calme, dort;
     /* compteurs de diagnostic */
     long conv_pas, ca_echanges;
     long mouilles;       /* grains de sable qui portent encore de l'eau */
@@ -83,7 +95,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
     s->t = calloc(n, 1); s->nt = calloc(n, 1); s->drap = calloc(n, 1); s->pres = calloc(n, 1); s->mob = calloc(n, 1);
     s->ligne_conv = calloc(s->hp, 1); s->ligne_ca = calloc(s->hp, 1);
     s->ligne_eau = calloc(s->hp, 1); s->act = calloc(s->hp, 1);
-    s->garde = calloc(n, 1);
+    s->garde = calloc(n, 1); s->col3 = calloc(n, 1); s->noy = calloc(n, 1);
     s->leve = calloc(n, 1); s->ligne_leve = calloc(s->hp, 1); s->ligne_don = calloc(s->hp, 1);
     s->m = calloc(n, 4); s->exc = calloc(n, 4); s->nrec = calloc(n, 1);
     s->rho = calloc(n, 4); s->eps = calloc(n, 4); s->epsn = calloc(n, 4);
@@ -92,7 +104,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
 }
 static void lbm_libere(lbm *s) {
     free(s->t); free(s->nt); free(s->drap); free(s->pres); free(s->mob); free(s->ligne_conv); free(s->ligne_ca); free(s->ligne_eau); free(s->act);
-    free(s->leve); free(s->ligne_leve); free(s->garde); free(s->ligne_don);
+    free(s->leve); free(s->ligne_leve); free(s->garde); free(s->col3); free(s->noy); free(s->ligne_don);
     free(s->m); free(s->exc); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
 }
 static inline int idx(const lbm *s, int x, int y) { return (y + 1) * s->L + (x + 1); }
@@ -127,7 +139,7 @@ static void lbm_charge(lbm *s, const uint8_t *c) {
             for (int q = 1; q < 9; q++)
                 if (s->t[i + s->off[q]] == GAZ) { s->t[i] = INTERF; break; }
     memset(s->ligne_eau, 1, s->hp); memset(s->ligne_ca, 1, s->hp);
-    s->cur = 0; s->pas = 0;
+    s->cur = 0; s->pas = 0; s->pas_ca = 0; s->calme = 0; s->dort = 0;
 }
 
 /* act[y] = 1 si une ligne marquée se trouve à moins de r lignes de y */
@@ -141,40 +153,63 @@ static void dilate(const lbm *s, const uint8_t *a, const uint8_t *b, int ra, int
 }
 
 /* Noyau du cœur de l'eau : cellules fluides dont les 8 voisines sont fluides.
- * Mêmes calculs que le cas général, sans branche, vectorisé sur x. */
-static void noyau_coeur(const lbm *s, const float *restrict S, float *restrict D, int y, int a, int b,
+ * Mêmes calculs que le cas général, sans branche et écrits direction par
+ * direction pour que le compilateur les vectorise sur x. */
+static float noyau_coeur(const lbm *s, const float *restrict S, float *restrict D, int y, int a, int b,
                         float om, float gt) {
     const int L = s->L;
-    const float *restrict src[9], *restrict own[9];
-    float *restrict dst[9];
-    for (int q = 0; q < 9; q++) {
-        src[q] = S + FI(q, -s->off[q], y - CY[q]);   /* f_q de la voisine x - c_q */
-        own[q] = S + FI(q, 0, y);
-        dst[q] = D + FI(q, 0, y);
-    }
+#define SRC(q) (S + FI(q, -s->off[q], y - CY[q]))   /* f_q de la voisine x - c_q */
+    const float *restrict s0 = S + FI(0, 0, y), *restrict s1 = SRC(1), *restrict s2 = SRC(2),
+                *restrict s3 = SRC(3), *restrict s4 = SRC(4), *restrict s5 = SRC(5),
+                *restrict s6 = SRC(6), *restrict s7 = SRC(7), *restrict s8 = SRC(8);
+#undef SRC
+    const float *restrict o1 = S + FI(1, 0, y), *restrict o2 = S + FI(2, 0, y), *restrict o3 = S + FI(3, 0, y),
+                *restrict o4 = S + FI(4, 0, y), *restrict o5 = S + FI(5, 0, y), *restrict o6 = S + FI(6, 0, y),
+                *restrict o7 = S + FI(7, 0, y), *restrict o8 = S + FI(8, 0, y);
+    float *restrict d0 = D + FI(0, 0, y), *restrict d1 = D + FI(1, 0, y), *restrict d2 = D + FI(2, 0, y),
+          *restrict d3 = D + FI(3, 0, y), *restrict d4 = D + FI(4, 0, y), *restrict d5 = D + FI(5, 0, y),
+          *restrict d6 = D + FI(6, 0, y), *restrict d7 = D + FI(7, 0, y), *restrict d8 = D + FI(8, 0, y);
     int32_t *restrict m = s->m;
     float *restrict rho = s->rho, *restrict epsn = s->epsn;
-    #pragma omp simd
+    const float vmax = sqrtf(0.09f);
+    float vm = 0.f;
+    #pragma omp simd reduction(max:vm)
     for (int x = a; x < b; x++) {
-        float fi[9];
-        int32_t dm = 0;
-        fi[0] = own[0][x];
-        for (int q = 1; q < 9; q++) {
-            fi[q] = src[q][x];
-            dm += (int32_t)((fi[q] - own[OPP[q]][x]) * UNF);
-        }
-        float r = 0, ux = 0, uy = 0;
-        for (int q = 0; q < 9; q++) { r += fi[q]; ux += CX[q] * fi[q]; uy += CY[q] * fi[q]; }
-        ux /= r; uy /= r;
-        uy += gt;
-        float v2 = ux * ux + uy * uy;
-        float k = v2 > 0.09f ? 0.3f / sqrtf(v2) : 1.f;
+        const float f0 = s0[x], f1 = s1[x], f2 = s2[x], f3 = s3[x], f4 = s4[x],
+                    f5 = s5[x], f6 = s6[x], f7 = s7[x], f8 = s8[x];
+        /* échange de masse : ce qui arrive par q moins ce qui part par l'opposée */
+        const int32_t dm = (int32_t)((f1 - o3[x]) * UNF) + (int32_t)((f2 - o4[x]) * UNF)
+                         + (int32_t)((f3 - o1[x]) * UNF) + (int32_t)((f4 - o2[x]) * UNF)
+                         + (int32_t)((f5 - o7[x]) * UNF) + (int32_t)((f6 - o8[x]) * UNF)
+                         + (int32_t)((f7 - o5[x]) * UNF) + (int32_t)((f8 - o6[x]) * UNF);
+        const float r = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8;
+        const float ir = 1.f / r;
+        float ux = (f1 - f3 + f5 - f6 - f7 + f8) * ir;
+        float uy = (f2 - f4 + f5 + f6 - f7 - f8) * ir + gt;
+        const float v2 = ux * ux + uy * uy;
+        const float vc = v2 > 0.09f ? v2 : 0.09f;
+        vm = v2 > vm ? v2 : vm;
+        const float k = vmax / sqrtf(vc);   /* garde-fou de stabilité : 1 sous 0,3 cellule par pas */
         ux *= k; uy *= k;
-        for (int q = 0; q < 9; q++) dst[q][x] = fi[q] + (feq(q, r, ux, uy) - fi[q]) * om;
+        const float base = 1.f - 1.5f * (ux * ux + uy * uy);
+        const float ra = r * (1.f / 9), rd = r * (1.f / 36);
+        const float xp = ux + uy, xm = ux - uy;
+        const float ax = base + 4.5f * ux * ux, ay = base + 4.5f * uy * uy;
+        const float ap = base + 4.5f * xp * xp, am = base + 4.5f * xm * xm;
+        d0[x] = f0 + (r * (4.f / 9) * base - f0) * om;
+        d1[x] = f1 + (ra * (ax + 3.f * ux) - f1) * om;
+        d3[x] = f3 + (ra * (ax - 3.f * ux) - f3) * om;
+        d2[x] = f2 + (ra * (ay + 3.f * uy) - f2) * om;
+        d4[x] = f4 + (ra * (ay - 3.f * uy) - f4) * om;
+        d5[x] = f5 + (rd * (ap + 3.f * xp) - f5) * om;
+        d7[x] = f7 + (rd * (ap - 3.f * xp) - f7) * om;
+        d8[x] = f8 + (rd * (am + 3.f * xm) - f8) * om;
+        d6[x] = f6 + (rd * (am - 3.f * xm) - f6) * om;
         m[x] += dm;
         rho[x] = r;
         epsn[x] = 1.f;
     }
+    return vm;
 }
 
 static inline int coeur(const lbm *s, int x) {
@@ -190,20 +225,31 @@ static long phase_flux(lbm *s) {
     float *D = s->f[s->cur ^ 1];
     const float om = 1.f / s->tau, gt = s->tau * s->g;
     long total = 0;
+    float v2max = 0.f;
     /* l'eau se déplace d'au plus deux lignes par pas (conversion + goutte) */
     dilate(s, s->ligne_eau, 0, 2, 0, s->act);
-    #pragma omp parallel for schedule(dynamic, 4) reduction(+:total)
+    #pragma omp parallel for schedule(dynamic, 4) reduction(+:total) reduction(max:v2max)
     for (int y = 1; y < s->hp - 1; y++) {
         int eau = 0, conv = 0;
         if (!s->act[y]) { s->ligne_eau[y] = 0; s->ligne_conv[y] = 0; continue; }
+        /* cœur : la cellule et ses 8 voisines sont fluides (masque par ligne,
+         * calculé en deux boucles simples sur des octets) */
+        uint8_t *restrict col = s->col3 + y * L, *restrict noy = s->noy + y * L;
+        {
+            const uint8_t *restrict th = s->t + (y - 1) * L, *restrict tc = s->t + y * L, *restrict tb = s->t + (y + 1) * L;
+            for (int c = 0; c < L; c++) col[c] = (uint8_t)((th[c] == FLUIDE) & (tc[c] == FLUIDE) & (tb[c] == FLUIDE));
+            noy[0] = noy[L - 1] = 0;
+            for (int c = 1; c < L - 1; c++) noy[c] = col[c - 1] & col[c] & col[c + 1];
+        }
         for (int x = y * L + 1; x < y * L + L - 1; x++) {
             uint8_t tx = s->t[x];
             if (!est_eau(tx)) continue;
             eau = 1;
-            if (coeur(s, x)) {
+            if (s->noy[x]) {
                 int b = x + 1;
-                while (b < y * L + L - 1 && coeur(s, b)) b++;
-                noyau_coeur(s, S, D, y, x, b, om, gt);
+                while (s->noy[b]) b++;
+                float vm = noyau_coeur(s, S, D, y, x, b, om, gt);
+                if (vm > v2max) v2max = vm;
                 x = b - 1;
                 continue;
             }
@@ -250,6 +296,7 @@ static long phase_flux(lbm *s) {
             ux /= r; uy /= r;
             uy += gt;
             float v2 = ux * ux + uy * uy;
+            if (v2 > v2max) v2max = v2;
             float k = v2 > 0.09f ? 0.3f / sqrtf(v2) : 1.f;        /* garde-fou de stabilité */
             ux *= k; uy *= k;
             for (int q = 0; q < 9; q++) D[FI(q, x, y)] = fi[q] + (feq(q, r, ux, uy) - fi[q]) * om;
@@ -280,6 +327,7 @@ static long phase_flux(lbm *s) {
     }
     s->cur ^= 1;
     float *e = s->eps; s->eps = s->epsn; s->epsn = e;
+    s->v2max = v2max;
     return total;
 }
 
@@ -559,7 +607,7 @@ static void rend_eau_des_grains(lbm *s) {
 #define PORTEE 512
 static int surface_basse(lbm *s, int g) {
     const int L = s->L, gx = g % L, gy = g / L;
-    int best = -1, bestRow = -1, first = (s->pas & 2) ? 1 : -1;
+    int best = -1, bestRow = -1, first = (s->pas_ca & 2) ? 1 : -1;
     if (s->budget_surface <= 0) return -2;
     int row[2] = {gy, gy}, sable[2] = {0, 0}, ouvert[2] = {1, 1};
     for (int d = 1; d <= PORTEE && (ouvert[0] | ouvert[1]); d++)
@@ -581,7 +629,7 @@ static int surface_basse(lbm *s, int g) {
             row[k] = r;
             int i = r * L + c;
             /* surface d'une masse d'eau (voisine fluide), pas une goutte */
-            if (s->t[i] == INTERF && s->t[i - L] == GAZ && r > bestRow) {
+            if (s->t[i] == INTERF && s->t[i - L] == GAZ && r > bestRow && (float)s->m[i] < s->rho[i] * UNF) {
                 int masse = 0;
                 for (int q = 1; q < 9 && !masse; q++) masse = s->t[i + s->off[q]] == FLUIDE;
                 if (masse) { bestRow = r; best = i; }
@@ -640,18 +688,17 @@ static void porte_a_la_surface(lbm *s) {
     }
 }
 
-/* Eau soulevée dans un jet (issue #14). Quand un grain prend la place d'une
- * cellule d'eau par l'échange habituel (jet large ou haché dont les trous se
- * remplissent d'eau), l'eau monte dans la case du grain (marquée dans leve).
- * Si elle n'y touche aucune cellule fluide (elle est au-dessus de la masse
- * d'eau), que la colonne au-dessus n'est que du sable jusqu'au gaz (le jet,
- * HAUT_JET cases au plus) et qu'il y a de l'eau sous le grain, elle
- * remonterait le jet grain après grain : sa masse va au point le plus bas de
- * la surface voisine (surface_basse) et la case devient du gaz, où le grain
- * du dessus tombera. Passe séquentielle (lignes dans l'ordre) : déterministe. */
-#define HAUT_JET 16
+/* Eau soulevée par le sable (issues #14 et #48). Quand un grain prend la place
+ * d'une cellule d'eau par l'échange habituel, l'eau monte dans la case du
+ * grain (marquée dans leve). Si cette case est au-dessus de la surface la
+ * plus basse du bassin voisin (surface_basse), le sable est en train de
+ * pomper l'eau vers le haut, grain après grain : sa masse va à cette surface
+ * et la case devient du gaz, où le grain du dessus tombera. L'eau déplacée
+ * par le sable se répartit ainsi sur la surface, comme le ferait la pression.
+ * Passe séquentielle (lignes dans l'ordre) : déterministe. */
 static void place_eau_soulevee(lbm *s) {
     const int L = s->L;
+    int cache_v = -1, cache_x = 0;
     for (int y = 1; y < s->hp - 1; y++) {
         if (!s->ligne_leve[y]) continue;
         s->ligne_leve[y] = 0;
@@ -659,32 +706,24 @@ static void place_eau_soulevee(lbm *s) {
             if (!s->leve[x]) continue;
             s->leve[x] = 0;
             if (!est_eau(s->t[x])) continue;
-            /* au-dessus de la masse d'eau : sans voisine fluide, ou sur une
-             * ligne où l'eau n'est qu'une lame courte bordée de gaz (trou
-             * d'un jet haché) */
-            int ok = 1;
-            for (int q = 1; q < 9 && ok; q++) ok = s->t[x + s->off[q]] != FLUIDE;
-            if (!ok) {
-                ok = 1;
-                for (int sens = -1, n = 1; sens <= 1 && ok; sens += 2)
-                    for (int d = 1; ; d++) {
-                        uint8_t t = s->t[x + sens * d];
-                        if (t == GAZ) break;
-                        if (t == ROCHE_L || ++n >= 32) { ok = 0; break; }
-                    }
+            /* Au-dessus de la surface du bassin : c'est la surface trouvée
+             * autour du jet qui le dit, quelle que soit la largeur du jet et
+             * même s'il y a de l'eau au-dessus de la case. Un jet dispersé
+             * par le vol du sable est large et plein d'eau : chaque grain qui
+             * le traverse remonte une case d'eau, plus vite que l'eau LBM ne
+             * redescend, et une tour d'eau se dressait autour du jet. Les
+             * anciens critères (jet de sable plein de moins de 16 cases, lame
+             * d'eau de moins de 32) dépendaient de la taille du monde
+             * (issue #48). La surface trouvée pour une case voisine sert
+             * encore tant qu'elle n'est pas trop pleine : un parcours par
+             * jet, pas par case. */
+            int v = cache_v;
+            if (v < 0 || abs(x % L - cache_x) > 64 || s->t[v] != INTERF || s->t[v - L] != GAZ ||
+                (float)s->m[v] >= 3.f * s->rho[v] * UNF) {
+                v = surface_basse(s, x);
+                cache_v = v; cache_x = x % L;
             }
-            for (int c = x - L, k = 1; ok; c -= L, k++) {
-                if (s->t[c] == GAZ) break;
-                if (s->t[c] != SABLE_L || k >= HAUT_JET) ok = 0;
-            }
-            int bassin = 0;
-            for (int c = x + L, k = 0; ok && !bassin && k < HAUT_JET; c += L, k++) {
-                if (est_eau(s->t[c])) bassin = 1;
-                else if (s->t[c] != SABLE_L) break;
-            }
-            if (!bassin) continue;
-            int v = surface_basse(s, x);
-            if (v < 0 || v / L < y) continue;
+            if (v < 0 || v / L <= y + 1) continue;
             s->m[v] += s->m[x];
             s->eps[v] = fminf(fmaxf(s->m[v] / (s->rho[v] * UNF), 0.f), 1.f);
             s->t[x] = GAZ; s->m[x] = 0; s->eps[x] = 0.f;
@@ -692,7 +731,6 @@ static void place_eau_soulevee(lbm *s) {
         }
     }
 }
-#undef HAUT_JET
 
 /* Air libre sur la ligne de la case a (issue #14) : au moins 10 cases de gaz
  * sur les 12 voisines (6 de chaque côté). Vrai juste au-dessus de la surface
@@ -731,11 +769,18 @@ static inline uint32_t hash_ca(uint32_t x) {
 }
 static inline uint32_t alea_ca(uint32_t sel, uint32_t indice) { return hash_ca(indice ^ sel); }
 
-static void phase_ca(lbm *s) {
+/* Rend 1 si un pixel s'est déplacé à moins de 3 lignes d'une ligne d'eau. */
+static int phase_ca(lbm *s) {
     const int L = s->L;
     /* Lignes à examiner : près de l'eau, ou près d'un déplacement au pas
-     * précédent. Ailleurs rien ne peut avoir changé sous un grain. */
-    dilate(s, s->ligne_eau, s->ligne_ca, 4, 3, s->act);
+     * précédent. Ailleurs rien ne peut avoir changé sous un grain. Quand
+     * l'eau dort, rien ne bouge près d'elle : seulement près d'un déplacement. */
+    if (s->dort) {
+        int actif = 0;
+        for (int y = 0; y < s->hp; y++) actif |= s->ligne_ca[y];
+        if (!actif) { s->pas_ca++; return 0; }
+        dilate(s, s->ligne_ca, 0, 3, 0, s->act);
+    } else dilate(s, s->ligne_eau, s->ligne_ca, 4, 3, s->act);
     /* mobilité : sable, ou interface sans voisine fluide (goutte, filet),
      * seulement si une case plus légère est dessous ou en diagonale dessous */
     #pragma omp parallel for schedule(dynamic, 8)
@@ -768,14 +813,15 @@ static void phase_ca(lbm *s) {
             s->mob[x] = (uint8_t)(mb | (t == FLUIDE && s->rho[x] < 1.08f) << 1 | bord << 2 | bulle << 3);
         }
     }
-    int o = (int)(s->pas / s->ca_chaque & 1u);
-    const uint32_t sel = hash_ca(0x5ab1eu ^ hash_ca(s->pas));
+    int o = (int)(s->pas_ca & 1u);
+    const uint32_t sel = hash_ca(0x5ab1eu ^ hash_ca(s->pas_ca));
     long ech = 0;
     /* grains mouillés restés sans receveuse : réessai tous les 16 pas de sable */
-    int mouille = s->mouilles != 0 && (s->pas / s->ca_chaque) % 16 == 0;
+    int mouille = s->mouilles != 0 && s->pas_ca % 16 == 0;
     long leves = 0;
+    int pres_eau = 0;
     s->budget_surface = 16L * s->w;
-    #pragma omp parallel for schedule(dynamic, 4) reduction(+:ech) reduction(|:mouille) reduction(+:leves)
+    #pragma omp parallel for schedule(dynamic, 4) reduction(+:ech) reduction(|:mouille) reduction(+:leves) reduction(|:pres_eau)
     for (int y = o; y < s->hp - 1; y += 2) {
         int bouge = 0, leve = 0;
         if (!(s->act[y] | s->act[y + 1])) { s->ligne_ca[y] = 0; s->ligne_ca[y + 1] = 0; continue; }
@@ -874,17 +920,14 @@ static void phase_ca(lbm *s) {
             egoutte(s, ci, y, 0);
         }
         if (leve) { s->ligne_leve[y] = 1; leves += leve; }
+        if (bouge)
+            for (int d = -3; d <= 4; d++) { int z = y + d; if (z >= 0 && z < s->hp) pres_eau |= s->ligne_eau[z]; }
         s->ligne_ca[y] = (uint8_t)bouge;
         s->ligne_ca[y + 1] = (uint8_t)bouge;
     }
     if (o) s->ligne_ca[0] = 0;
     s->ca_echanges += ech;
-    /* plus d'un cas pour deux colonnes : un nuage qui tombe, pas un jet ;
-     * la passe est sautée pour ce pas (comme surface.h) */
-    if (leves * 2 > s->w) {
-        for (int y = 1; y < s->hp - 1; y++)
-            if (s->ligne_leve[y]) { s->ligne_leve[y] = 0; memset(s->leve + y * L, 0, (size_t)L); }
-    } else if (leves) place_eau_soulevee(s);
+    if (leves) place_eau_soulevee(s);
     if (mouille) { porte_a_la_surface(s); rend_eau_des_grains(s); }
     /* réparation : une cellule fluide voisine du gaz devient interface */
     #pragma omp parallel for schedule(dynamic, 8)
@@ -900,13 +943,42 @@ static void phase_ca(lbm *s) {
                 }
         }
     }
+    s->pas_ca++;
+    return pres_eau;
 }
 
-static void lbm_pas(lbm *s) {
-    long k = phase_flux(s);
-    if (k) { phase_conversion(s); s->conv_pas++; }
-    if (s->pas % s->ca_chaque == 0) phase_ca(s);
+#ifdef LBM_PROFIL
+#include <time.h>
+static double lbm_t[3];
+static double lbm_h(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+#define LBM_T(i, e) do { double t_ = lbm_h(); e; lbm_t[i] += lbm_h() - t_; } while (0)
+#else
+#define LBM_T(i, e) e
+#endif
+#define V_CALME 1e-3f    /* cellule par pas d'eau */
+#define CALME_PAS 256
+/* Réveille l'eau (dépôt de matière, changement de réglage). */
+static void lbm_reveille(lbm *s) { s->dort = 0; s->calme = 0; }
+/* Un pas d'eau (LBM). Sans effet quand l'eau dort. */
+static void lbm_pas_eau(lbm *s) {
+    if (s->dort) return;
+    long k;
+    LBM_T(0, k = phase_flux(s));
+    if (k) { LBM_T(1, phase_conversion(s)); s->conv_pas++; }
+    if (!k && s->v2max < V_CALME * V_CALME) s->calme++; else s->calme = 0;
     s->pas++;
+}
+/* Un pas de sable, de gouttes et de bulles (blocs de Margolus). */
+static void lbm_pas_sable(lbm *s) {
+    int pres;
+    LBM_T(2, pres = phase_ca(s));
+    if (pres) lbm_reveille(s);
+    else if (s->calme >= CALME_PAS) s->dort = 1;
+}
+/* Pas des prototypes : un pas d'eau, et un pas de sable tous les ca_chaque. */
+static void lbm_pas(lbm *s) {
+    lbm_pas_eau(s);
+    if (s->dort ? 1 : s->pas % s->ca_chaque == 0) lbm_pas_sable(s);
 }
 
 /* ---- mesures ---- */
