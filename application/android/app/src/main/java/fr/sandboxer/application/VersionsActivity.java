@@ -22,10 +22,13 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
+
+import fr.sandboxer.application.CatalogueVersions.Version;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -41,8 +44,6 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Écran Versions : liste des releases groupées par branche (main, dev, puis les
@@ -54,17 +55,10 @@ import java.util.regex.Pattern;
  */
 public class VersionsActivity extends Activity {
     private static final String DEPOT = "sinikebe/sandboxer";
-    private static final String ACTIF = "sandboxer-android.apk";
-    private static final Pattern TAG = Pattern.compile("^branche/([a-z0-9.-]+)/build-(\\d+)$");
     private static final String ACTION_INSTALLATION = "fr.sandboxer.application.INSTALLATION";
 
     private static final int FOND = 0xff172322, CARTE = 0xff1d2b29, TEXTE = 0xffe6eded,
             DOUX = 0xffa6b9b3, ACCENT = 0xffe5bc80, ERREUR = 0xffe58a6f, CHOISI = 0xff2a3a37;
-
-    static final class Version {
-        String id, identifiant, branche, commit = "", date = "", urlApk, urlManifeste, urlRelease;
-        long build;
-    }
 
     private final ExecutorService fond = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -275,15 +269,23 @@ public class VersionsActivity extends Activity {
             c.setConnectTimeout(15000);
             c.setReadTimeout(30000);
             c.setInstanceFollowRedirects(true);
-            int code = c.getResponseCode();
-            if (code / 100 == 3 && c.getHeaderField("Location") != null) { url = c.getHeaderField("Location"); continue; }
-            if (code != 200) throw new Exception("HTTP " + code);
-            try (InputStream in = c.getInputStream()) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] tampon = new byte[65536];
-                int n;
-                while ((n = in.read(tampon)) > 0) out.write(tampon, 0, n);
-                return out.toByteArray();
+            try {
+                int code = c.getResponseCode();
+                if (code / 100 == 3 && c.getHeaderField("Location") != null) {
+                    url = c.getHeaderField("Location");
+                    continue;
+                }
+                if (code == 404) throw new FileNotFoundException("HTTP 404");
+                if (code != 200) throw new Exception("HTTP " + code);
+                try (InputStream in = c.getInputStream()) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] tampon = new byte[65536];
+                    int n;
+                    while ((n = in.read(tampon)) > 0) out.write(tampon, 0, n);
+                    return out.toByteArray();
+                }
+            } finally {
+                c.disconnect();
             }
         }
         throw new Exception("trop de redirections");
@@ -295,53 +297,17 @@ public class VersionsActivity extends Activity {
         dire("Lecture de la liste des versions…", false);
         afficher();
         fond.execute(() -> {
-            Map<String, Version> lu = new HashMap<>();
-            String erreur = null;
-            try {
-                for (int page = 1; page <= 10; page++) {
-                    JSONArray r = new JSONArray(new String(telecharger("https://api.github.com/repos/" + DEPOT
-                            + "/releases?per_page=100&page=" + page, "application/vnd.github+json"), "UTF-8"));
-                    for (int i = 0; i < r.length(); i++) {
-                        JSONObject o = r.getJSONObject(i);
-                        if (o.optBoolean("draft")) continue;
-                        Matcher m = TAG.matcher(o.optString("tag_name"));
-                        if (!m.matches()) continue;
-                        Version v = new Version();
-                        v.identifiant = m.group(1);
-                        v.build = Long.parseLong(m.group(2));
-                        v.id = v.identifiant + "-" + v.build;
-                        String titre = o.optString("name", "");
-                        int point = titre.indexOf(" · ");
-                        v.branche = point > 0 ? titre.substring(0, point) : v.identifiant;
-                        int po = titre.lastIndexOf('('), pf = titre.lastIndexOf(')');
-                        if (po >= 0 && pf > po) v.commit = titre.substring(po + 1, pf);
-                        String date = o.optString("published_at", "");
-                        v.date = date.length() >= 10 ? date.substring(0, 10) : date;
-                        v.urlRelease = o.optString("html_url", null);
-                        JSONArray actifs = o.optJSONArray("assets");
-                        for (int k = 0; actifs != null && k < actifs.length(); k++) {
-                            JSONObject a = actifs.getJSONObject(k);
-                            if (ACTIF.equals(a.optString("name"))) v.urlApk = a.optString("browser_download_url");
-                            if ("manifeste.json".equals(a.optString("name"))) v.urlManifeste = a.optString("browser_download_url");
-                        }
-                        if (v.urlApk != null) lu.put(v.id, v);
-                    }
-                    if (r.length() < 100) break;
-                }
-            } catch (Exception e) {
-                erreur = "Liste des versions indisponible : " + e.getMessage();
-            }
-            final String err = erreur;
+            CatalogueVersions catalogue = CatalogueVersions.charger(chemin -> new String(telecharger(
+                    "https://api.github.com/repos/" + DEPOT + "/" + chemin, "application/vnd.github+json"), "UTF-8"));
             ui.post(() -> {
                 occupe = false;
-                if (err == null) {
-                    enLigne.clear();
-                    enLigne.putAll(lu);
-                    SharedPreferences.Editor ed = prefs.edit();
-                    for (Version v : lu.values()) ed.putString("branche_" + v.identifiant, v.branche);
-                    ed.apply();
-                    dire(resumeMiseAJour(), false);
-                } else dire(err, true);
+                if (catalogue.erreur == null) enLigne.clear();
+                enLigne.putAll(catalogue.versions);
+                SharedPreferences.Editor ed = prefs.edit();
+                for (Version v : catalogue.versions.values()) ed.putString("branche_" + v.identifiant, v.branche);
+                ed.apply();
+                if (catalogue.erreur != null) dire("Liste des versions incomplète : " + catalogue.erreur, true);
+                else dire(resumeMiseAJour(), false);
                 afficher();
             });
         });
@@ -434,7 +400,7 @@ public class VersionsActivity extends Activity {
                     String attendu = null;
                     JSONArray f = man.getJSONArray("fichiers");
                     for (int i = 0; i < f.length(); i++)
-                        if (ACTIF.equals(f.getJSONObject(i).optString("nom"))) attendu = f.getJSONObject(i).optString("sha256");
+                        if (CatalogueVersions.APK.equals(f.getJSONObject(i).optString("nom"))) attendu = f.getJSONObject(i).optString("sha256");
                     if (attendu == null) throw new Exception("APK absent du manifeste");
                     File part = new File(dossier, id + ".apk.part");
                     try (OutputStream out = new FileOutputStream(part)) { out.write(telecharger(v.urlApk, null)); }
