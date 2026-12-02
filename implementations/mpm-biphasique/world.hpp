@@ -16,7 +16,7 @@ struct Matrix {
 };
 struct Marker : multi::Point {
     Matrix affine{}, stress{};
-    double logVolume = 0, deviator = 0, shear = 0;
+    double restVolume = 0, logVolume = 0, deviator = 0, shear = 0;
 };
 struct PhaseNode {
     double mass = 0, volume = 0, work = 0;
@@ -32,6 +32,8 @@ class World {
 
     // Dynamic shear viscosity in grid units (water density = 1).
     static constexpr double waterViscosity = .015;
+    // Kelvin-Voigt contact damping of the packed granular skeleton, in grid units.
+    static constexpr double sandBulkDamping = 12., sandShearDamping = 3., sandFriction = .58;
 
   public:
     multi::Domain domain;
@@ -49,11 +51,51 @@ class World {
     mutable std::vector<std::vector<VisiblePoint>> dilute;
     mutable bool dirty = true;
     static double rho(int phase) { return phase ? 2.65 : 1.; }
-    double volume(const Marker &p, int phase) const { return p.mass / rho(phase) * std::exp(p.logVolume); }
+    static double volume(const Marker &p) { return p.restVolume * std::exp(p.logVolume); }
     void addPoint(int phase, multi::Point base) {
         Marker p{};
         static_cast<multi::Point &>(p) = base;
+        p.restVolume = p.mass / rho(phase);
         points[phase].push_back(p);
+    }
+    void preloadBed(const SbxScene &s) {
+        if (points[1].empty())
+            return;
+        std::vector<std::vector<Marker *>> columns(domain.width);
+        for (auto &p : points[1])
+            columns[std::clamp(int(p.pos.x * domain.dx), 0, domain.width - 1)].push_back(&p);
+        std::vector<int> surface(domain.height);
+        for (int x = 0; x < domain.width; ++x) {
+            if (columns[x].empty())
+                continue;
+            auto material = [&](int y) { return s.materiaux[size_t(y) * domain.width + x]; };
+            for (int y = 0; y < domain.height;) {
+                if (material(y) != SBX_SABLE) {
+                    surface[y++] = -1;
+                    continue;
+                }
+                const int top = y;
+                while (y < domain.height && material(y) == SBX_SABLE)
+                    ++y;
+                const bool supported = y == domain.height || material(y) == SBX_ROCHE;
+                std::fill(surface.begin() + top, surface.begin() + y, supported ? top : -1);
+            }
+            for (auto *p : columns[x]) {
+                const double y = p->pos.y * domain.dy;
+                const int top = surface[std::clamp(int(y), 0, domain.height - 1)];
+                if (top < 0)
+                    continue;
+                // A supported deposit already bears its own weight at load time.
+                // Approximate at-rest lateral pressure by half the vertical pressure.
+                const double vertical = rho(1) * gravity * (y - top) / domain.dy;
+                const double horizontal = .5 * vertical;
+                p->logVolume = -.5 * (vertical + horizontal) / bulkSand;
+                p->deviator = .5 * (vertical - horizontal);
+                // Preserve both the supplied occupied volume and the initial temperature.
+                p->restVolume *= std::exp(-p->logVolume);
+                p->energy += elastic(*p, 1);
+            }
+        }
     }
     // Quadratic B-splines are C1 across element boundaries. This avoids
     // discontinuous stress forces when material points cross a grid line.
@@ -78,30 +120,32 @@ class World {
                 apply(k, wx[i] * wy[j], Vec{gx[i] * wy[j], wx[i] * gy[j]});
             }
     }
+    static Vec frictionLimited(Vec shear, double pressure) {
+        const double magnitude = std::hypot(shear.x, shear.y), limit = sandFriction * pressure;
+        return magnitude > limit ? shear * (limit / magnitude) : shear;
+    }
     void constitutive(Marker &p, int phase) {
         const auto &a = p.affine;
-        p.logVolume = phase ? std::clamp(p.logVolume + dt * (a.xx + a.yy), -.55, .16) : 0.;
-        // The fluid carries volumetric pressure only. Granular elasticity uses a
-        // corotated deviator and a frictional Drucker-Prager return to the cone.
-        const double pressure = std::max(0., -p.logVolume) * (phase ? bulkSand : bulkWater);
-        if (phase) {
-            const double turn = (a.yx - a.xy) * dt;
-            const double xx = p.deviator * std::cos(turn) - p.shear * std::sin(turn);
-            const double xy = p.deviator * std::sin(turn) + p.shear * std::cos(turn);
-            p.deviator = xx + shearModulus * dt * (a.xx - a.yy);
-            p.shear = xy + shearModulus * dt * (a.xy + a.yx);
-            const double trial = std::hypot(p.deviator, p.shear), yield = .58 * pressure;
-            if (trial > yield && trial > 0) {
-                p.deviator *= yield / trial;
-                p.shear *= yield / trial;
-            }
-        }
-        p.stress = {p.deviator - pressure, p.shear, p.shear, -p.deviator - pressure};
         if (!phase) {
-            p.stress.xx += 2 * waterViscosity * a.xx;
-            p.stress.yy += 2 * waterViscosity * a.yy;
-            p.stress.xy = p.stress.yx = waterViscosity * (a.xy + a.yx);
+            const double shear = waterViscosity * (a.xy + a.yx);
+            p.stress = {2 * waterViscosity * a.xx, shear, shear, 2 * waterViscosity * a.yy};
+            return;
         }
+        const double dilation = a.xx + a.yy;
+        const Vec strainRate{a.xx - a.yy, a.xy + a.yx};
+        p.logVolume = std::clamp(p.logVolume + dt * dilation, -.55, .16);
+        const double pressure = std::max(0., -p.logVolume) * bulkSand;
+        const double turn = (a.yx - a.xy) * dt;
+        const Vec rotated{p.deviator * std::cos(turn) - p.shear * std::sin(turn),
+                          p.deviator * std::sin(turn) + p.shear * std::cos(turn)};
+        const Vec stored = frictionLimited(rotated + strainRate * (shearModulus * dt), pressure);
+        p.deviator = stored.x;
+        p.shear = stored.y;
+        // Only deformation dissipates energy. Contacts cannot pull grains together
+        // or transmit shear above the friction cone, even during unloading.
+        const double contactPressure = std::max(0., pressure - sandBulkDamping * dilation);
+        const Vec contact = frictionLimited(stored + strainRate * sandShearDamping, contactPressure);
+        p.stress = {contact.x - contactPressure, contact.y, contact.y, -contact.x - contactPressure};
     }
     void scatter() {
         std::fill(nodes.begin(), nodes.end(), Node{});
@@ -115,13 +159,14 @@ class World {
                 // Below the granular contact threshold the sand is in free flight;
                 // it must not carry an elastic arch across a dilute falling stream.
                 if (phase && packing < .5) {
+                    p.restVolume = p.mass / rho(1);
                     p.logVolume = 0.;
                     p.deviator = 0.;
                     p.shear = 0.;
                     p.stress = {};
                 } else
                     constitutive(p, phase);
-                const double v = volume(p, phase);
+                const double v = volume(p);
                 basis(p.pos, [&](int k, double w, Vec grad) {
                     auto &n = nodes[k].phase[phase];
                     const double m = w * p.mass;
@@ -250,7 +295,7 @@ class World {
             for (auto &p : points[phase]) {
                 Vec u{};
                 Matrix gradient{};
-                const double v = volume(p, phase);
+                const double v = volume(p);
                 basis(p.pos, [&](int k, double w, Vec grad) {
                     const auto &n = nodes[k].phase[phase];
                     if (n.mass <= 1e-10)
@@ -289,8 +334,8 @@ class World {
     }
     double elastic(const Marker &p, int phase) const {
         const double compression = std::min(0., p.logVolume);
-        return (p.mass / rho(phase)) * (.5 * (phase ? bulkSand : bulkWater) * compression * compression +
-                                        (p.deviator * p.deviator + p.shear * p.shear) / (2 * shearModulus));
+        return p.restVolume * (.5 * (phase ? bulkSand : bulkWater) * compression * compression +
+                               (p.deviator * p.deviator + p.shear * p.shear) / (2 * shearModulus));
     }
     void refresh() const {
         if (!dirty)
@@ -299,7 +344,7 @@ class World {
             auto &field = image[phase];
             std::fill(field.begin(), field.end(), multi::Sample{});
             for (const auto &p : points[phase]) {
-                const double vol = volume(p, phase);
+                const double vol = volume(p);
                 const double t = (p.energy - elastic(p, phase)) / p.mass - gravity * (domain.ny - p.pos.y) -
                                  .5 * multi::dot(p.velocity, p.velocity);
                 basis(p.pos, [&](int k, double w, Vec) {
@@ -316,7 +361,7 @@ class World {
             for (const auto &p : points[f]) {
                 if (image[f][domain.index(p.pos)].volume >= .65)
                     continue;
-                const double radius = std::sqrt(volume(p, f) / multi::pi);
+                const double radius = std::sqrt(volume(p) / multi::pi);
                 const VisiblePoint dot{p.pos, radius * radius,
                                        (p.energy - elastic(p, f)) / p.mass - gravity * (domain.ny - p.pos.y) -
                                            .5 * multi::dot(p.velocity, p.velocity),
@@ -336,6 +381,7 @@ class World {
                  multi::stratified(domain, s, phase ? SBX_SABLE : SBX_EAU, rho(phase), gravity))
                 addPoint(phase, p);
         }
+        preloadBed(s);
     }
     void step() {
         for (int sub = 0; sub < 4; ++sub) {
@@ -393,6 +439,11 @@ class World {
             addPoint(phase, multi::point(domain, pos / n, n, rho(phase), phase ? 220 : 180, gravity));
             dirty = true;
         }
+    }
+    // Sample the material points independently of the rendered sand surface.
+    template <class F> void visitSand(F sample) const {
+        for (const auto &p : points[1])
+            sample(p.pos, p.pixels);
     }
     multi::Budget budget() const {
         multi::Budget b;
