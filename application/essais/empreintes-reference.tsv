@@ -1,7 +1,7 @@
-# Empreintes de référence, rejouées par sandboxer-empreintes --verifier. LBM : ancien moteur
-# (dev f8c2f7c). Margolus : règle de l'issue #40 (vol du sable, écoulement de l'eau posée). Pixels :
-# règles de l'issue #44 (chute d'une pièce, mise à niveau par nappes ou par vases). Relevées sur
-# la branche feature/ameliorations-moteurs.
+# Empreintes de référence, rejouées par sandboxer-empreintes --verifier. Margolus : règle de
+# l'issue #40 (vol du sable, écoulement de l'eau posée). Pixels : règles de l'issue #44 (chute d'une
+# pièce, mise à niveau par nappes ou par vases). LBM : moteur de l'issue #48 (même grille quel que
+# soit le nombre de fils), relevé avec GCC sur x86-64.
 # configuration	scène	largeur	hauteur	fils	scénario	pas	matériaux	état
 cpp-pixels	besoin	201	113	1	libre	400	b48c8e8b	14d092af
 cpp-pixels	chute	201	113	1	libre	400	43e2b2e8	fe568c49
@@ -741,3 +741,66 @@ pixels:niveau=aucun	nuage	960	540	4	libre	400	d9c95ac0	133d58e6
 pixels:niveau=aucun	barrage	960	540	4	libre	400	e86ab163	50a885f3
 pixels:niveau=aucun	u-ouvert	960	540	4	libre	400	9c9c4961	1b79c749
 pixels:niveau=aucun	u-ferme	960	540	4	libre	400	2e9eaa21	1b79c749
+claude-lbm	besoin	201	113	1	libre	400	f5203f53	00000000
+claude-lbm	chute	201	113	1	libre	400	4f8c6a83	00000000
+claude-lbm	chute	201	113	1	jet	400	3ee36515	00000000
+claude-lbm	nuage	201	113	1	libre	400	d7d20a5c	00000000
+claude-lbm	barrage	201	113	1	libre	400	3f8ceda3	00000000
+claude-lbm	u-ouvert	201	113	1	libre	400	04c0bc00	00000000
+claude-lbm	u-ferme	201	113	1	libre	400	ce8877c0	00000000
+claude-lbm	besoin	201	113	2	libre	400	f5203f53	00000000
+claude-lbm	chute	201	113	2	libre	400	4f8c6a83	00000000
+claude-lbm	chute	201	113	2	jet	400	3ee36515	00000000
+claude-lbm	nuage	201	113	2	libre	400	d7d20a5c	00000000
+claude-lbm	barrage	201	113	2	libre	400	3f8ceda3	00000000
+claude-lbm	u-ouvert	201	113	2	libre	400	04c0bc00	00000000
+claude-lbm	u-ferme	201	113	2	libre	400	ce8877c0	00000000
+claude-lbm	besoin	201	113	4	libre	400	f5203f53	00000000
+claude-lbm	chute	201	113	4	libre	400	4f8c6a83	00000000
+claude-lbm	chute	201	113	4	jet	400	3ee36515	00000000
+claude-lbm	nuage	201	113	4	libre	400	d7d20a5c	00000000
+claude-lbm	barrage	201	113	4	libre	400	3f8ceda3	00000000
+claude-lbm	u-ouvert	201	113	4	libre	400	04c0bc00	00000000
+claude-lbm	u-ferme	201	113	4	libre	400	ce8877c0	00000000
+claude-lbm	besoin	320	180	1	libre	400	d4446268	00000000
+claude-lbm	chute	320	180	1	libre	400	f9653be9	00000000
+claude-lbm	chute	320	180	1	jet	400	d22b3515	00000000
+claude-lbm	nuage	320	180	1	libre	400	533c40eb	00000000
+claude-lbm	barrage	320	180	1	libre	400	10e13707	00000000
+claude-lbm	u-ouvert	320	180	1	libre	400	a8d74b8e	00000000
+claude-lbm	u-ferme	320	180	1	libre	400	45df99bd	00000000
+claude-lbm	besoin	320	180	2	libre	400	d4446268	00000000
+claude-lbm	chute	320	180	2	libre	400	f9653be9	00000000
+claude-lbm	chute	320	180	2	jet	400	d22b3515	00000000
+claude-lbm	nuage	320	180	2	libre	400	533c40eb	00000000
+claude-lbm	barrage	320	180	2	libre	400	10e13707	00000000
+claude-lbm	u-ouvert	320	180	2	libre	400	a8d74b8e	00000000
+claude-lbm	u-ferme	320	180	2	libre	400	45df99bd	00000000
+claude-lbm	besoin	320	180	4	libre	400	d4446268	00000000
+claude-lbm	chute	320	180	4	libre	400	f9653be9	00000000
+claude-lbm	chute	320	180	4	jet	400	d22b3515	00000000
+claude-lbm	nuage	320	180	4	libre	400	533c40eb	00000000
+claude-lbm	barrage	320	180	4	libre	400	10e13707	00000000
+claude-lbm	u-ouvert	320	180	4	libre	400	a8d74b8e	00000000
+claude-lbm	u-ferme	320	180	4	libre	400	45df99bd	00000000
+claude-lbm	besoin	960	540	1	libre	400	54dec096	00000000
+claude-lbm	chute	960	540	1	libre	400	5ccbeeaa	00000000
+claude-lbm	chute	960	540	1	jet	400	dd8819c1	00000000
+claude-lbm	nuage	960	540	1	libre	400	e1c06a5a	00000000
+claude-lbm	barrage	960	540	1	libre	400	1bd0c50e	00000000
+claude-lbm	u-ouvert	960	540	1	libre	400	7409ec37	00000000
+claude-lbm	u-ferme	960	540	1	libre	400	6581e155	00000000
+claude-lbm	besoin	960	540	2	libre	400	54dec096	00000000
+claude-lbm	chute	960	540	2	libre	400	5ccbeeaa	00000000
+claude-lbm	chute	960	540	2	jet	400	dd8819c1	00000000
+claude-lbm	nuage	960	540	2	libre	400	e1c06a5a	00000000
+claude-lbm	barrage	960	540	2	libre	400	1bd0c50e	00000000
+claude-lbm	u-ouvert	960	540	2	libre	400	7409ec37	00000000
+claude-lbm	u-ferme	960	540	2	libre	400	6581e155	00000000
+claude-lbm	besoin	960	540	4	libre	400	54dec096	00000000
+claude-lbm	chute	960	540	4	libre	400	5ccbeeaa	00000000
+claude-lbm	chute	960	540	4	jet	400	dd8819c1	00000000
+claude-lbm	nuage	960	540	4	libre	400	e1c06a5a	00000000
+claude-lbm	barrage	960	540	4	libre	400	1bd0c50e	00000000
+claude-lbm	u-ouvert	960	540	4	libre	400	7409ec37	00000000
+claude-lbm	u-ferme	960	540	4	libre	400	6581e155	00000000
