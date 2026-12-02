@@ -88,6 +88,10 @@ if(MSVC)
   target_compile_options(sbx_moteurs PRIVATE /O2)
 else()
   target_compile_options(sbx_moteurs PRIVATE -O3 -Wall -Wno-unknown-pragmas -Wno-unused-function)
+  # LBM : sans ces deux options le noyau de calcul n'est pas vectorisé (voir lbm.h).
+  if("moteurs/lbm.c" IN_LIST SBX_SOURCES_MOTEURS)
+    set_source_files_properties(moteurs/lbm.c PROPERTIES COMPILE_OPTIONS "-fno-math-errno;-fno-trapping-math")
+  endif()
 endif()
 
 if(SBX_OPENMP AND NOT EMSCRIPTEN)

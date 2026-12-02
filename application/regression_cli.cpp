@@ -34,6 +34,22 @@
 //   ms/pas   temps moyen d'un pas pendant le versement (pinceau compris) ;
 //   masse    statistique du moteur au début et à la fin, s'il en donne une.
 // Échec si « haute » n'est pas nul, si « relief » dépasse hauteur / 12, ou si le nombre de cellules d'eau change.
+//
+// Scénario « étalement » (issue #40) : dans un monde de 480 × 270, une tour de
+// sable de 16 pixels de large posée au fond d'un bassin d'eau. Elle doit
+// s'écrouler en un tas : on relève le nombre de pas avant que le profil du
+// sable n'ait plus de marche de plus de 2 pixels entre deux colonnes voisines
+// (mesure tous les 25 pas). Échec au-delà de 1 000 pas (l'ancienne règle de
+// Margolus en demandait environ 2 500), ou si un nombre de cellules change.
+// Bloquant pour tous les moteurs (LBM a repris le vol du sable, issue #48).
+//
+// Scénario « niveau » (issue #40) : scène « barrage » en 480 × 270 (un bloc
+// d'eau contre le bord gauche, sur un sol de sable), sans pinceau. La mise à
+// niveau est une propriété du liquide : l'eau doit être plane (2 pixels d'écart
+// au plus entre les surfaces des colonnes qui ont de l'eau, sur toute la
+// largeur) en 1 500 pas au plus, mesuré tous les 25 pas. Bloquant pour les
+// préréglages Margolus et Pixels (issue #44) ; LBM est mesuré sans faire échouer :
+// son eau a de l'inertie et fait des vagues (environ 2 500 pas, issue #48).
 // Pour un moteur qui donne une masse exacte (LBM : son compte visible dépend du
 // remplissage de l'interface), c'est cette masse entière qui ne doit pas
 // changer entre le début, la fin du versement et la fin du repos (issue #18).
@@ -105,6 +121,110 @@ std::vector<int> surfaces(const std::vector<std::uint8_t>& g, int w, int h) {
         for (int y = 0; y < h; ++y)
             if (g[std::size_t(y) * w + x] == SBX_EAU) { r[x] = y; break; }
     return r;
+}
+
+// Plus grande marche entre les sommets du sable de deux colonnes voisines.
+int marcheMax(const std::vector<std::uint8_t>& g, int w, int h) {
+    int marche = 0, avant = -1;
+    for (int x = 0; x < w; ++x) {
+        int sommet = h;
+        for (int y = 0; y < h; ++y)
+            if (g[std::size_t(y) * w + x] == SBX_SABLE) { sommet = y; break; }
+        if (x) marche = std::max(marche, std::abs(sommet - avant));
+        avant = sommet;
+    }
+    return marche;
+}
+
+// Scénario « étalement ». Rend le nombre d'échecs.
+int etalement(const std::vector<sbx::Configuration>& configs) {
+    const int w = 480, h = 270, limite = 1000, maximum = 4000;
+    sbx::Scene scene;
+    scene.largeur = w; scene.hauteur = h; scene.graine = 1;
+    scene.materiaux.assign(std::size_t(w) * h, SBX_AIR);
+    scene.temperature.assign(scene.materiaux.size(), 0);
+    scene.humidite.assign(scene.materiaux.size(), 0);
+    for (int y = h / 5; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            scene.materiaux[std::size_t(y) * w + x] = y >= h / 4 && x >= w / 2 - 8 && x < w / 2 + 8 ? SBX_SABLE : SBX_EAU;
+    const SbxScene contrat = scene.contrat();
+    std::printf("\nScénario étalement : tour de sable de 16 x %d dans un bassin d'eau, %dx%d ; limite %d pas\n", h - h / 4, w, h, limite);
+    std::printf("%-18s %6s %6s %6s %s\n", "moteur", "pas", "marche", "sommet", "verdict");
+    int echecs = 0;
+    std::vector<std::uint8_t> g(std::size_t(w) * h);
+    for (const auto& config : configs) {
+        const SbxMoteur& m = *config.moteur;
+        const std::string nom = config.id();
+        void* monde = config.creer(contrat);
+        if (!monde) { std::printf("%-18s création impossible\n", nom.c_str()); ++echecs; continue; }
+        m.materiaux(monde, g.data());
+        const Etat depart = mesurer(g, w, h);
+        const std::int64_t masse0 = m.masse_eau ? m.masse_eau(monde) : 0;
+        int pas = 0, marche = h;
+        while (pas < maximum && marche > 2) {
+            m.avancer(monde, 25);
+            pas += 25;
+            m.materiaux(monde, g.data());
+            marche = marcheMax(g, w, h);
+        }
+        const Etat fin = mesurer(g, w, h);
+        int sommet = h;
+        for (int i = 0; i < w * h; ++i) if (g[std::size_t(i)] == SBX_SABLE) { sommet = i / w; break; }
+        const std::int64_t masse1 = m.masse_eau ? m.masse_eau(monde) : 0;
+        m.detruire(monde);
+        // LBM : le compte d'eau visible dépend du remplissage de l'interface,
+        // c'est sa masse exacte qui ne doit pas changer.
+        const bool compte = fin.sable == depart.sable && (m.masse_eau ? masse1 == masse0 : fin.eau == depart.eau);
+        const bool lent = marche > 2 || pas > limite;
+        const bool ok = compte && !lent;
+        echecs += !ok;
+        std::printf("%-18s %5d%s %6d %6d %s\n", nom.c_str(), pas, marche > 2 ? "+" : " ", marche, sommet,
+                    !compte ? "ECHEC compte" : lent ? "ECHEC tour encore debout" : "ok");
+    }
+    return echecs;
+}
+
+// Scénario « niveau ». Rend le nombre d'échecs.
+int niveau(const std::vector<sbx::Configuration>& configs) {
+    const int w = 480, h = 270, limite = 1500, maximum = 4000;
+    const sbx::Scene scene = sbx::construireScene(*sbx::trouverScene("barrage"), w, h, 1);
+    const SbxScene contrat = scene.contrat();
+    std::printf("\nScénario niveau : barrage %dx%d, sans pinceau ; limite %d pas\n", w, h, limite);
+    std::printf("%-18s %6s %6s %6s %s\n", "moteur", "pas", "ecart", "eau", "verdict");
+    int echecs = 0;
+    std::vector<std::uint8_t> g(std::size_t(w) * h);
+    for (const auto& config : configs) {
+        const SbxMoteur& m = *config.moteur;
+        const std::string nom = config.id();
+        void* monde = config.creer(contrat);
+        if (!monde) { std::printf("%-18s création impossible\n", nom.c_str()); ++echecs; continue; }
+        m.materiaux(monde, g.data());
+        const Etat depart = mesurer(g, w, h);
+        const std::int64_t masse0 = m.masse_eau ? m.masse_eau(monde) : 0;
+        int pas = 0, ecart = h;
+        while (pas < maximum && ecart > 2) {
+            m.avancer(monde, 25);
+            pas += 25;
+            m.materiaux(monde, g.data());
+            int haut = h, bas = -1, colonnes = 0;
+            for (int s : surfaces(g, w, h))
+                if (s >= 0) { haut = std::min(haut, s); bas = std::max(bas, s); ++colonnes; }
+            // Plane : de l'eau dans toutes les colonnes, à la même hauteur.
+            ecart = colonnes == w ? bas - haut : h;
+        }
+        const Etat fin = mesurer(g, w, h);
+        const std::int64_t masse1 = m.masse_eau ? m.masse_eau(monde) : 0;
+        m.detruire(monde);
+        const bool compte = m.masse_eau ? masse1 == masse0 : fin.eau == depart.eau;
+        const bool lent = ecart > 2 || pas > limite;
+        const bool tolere = lent && !std::strcmp(m.id, "lbm");
+        const bool ok = compte && (!lent || tolere);
+        echecs += !ok;
+        std::printf("%-18s %5d%s %6d %+6ld %s\n", nom.c_str(), pas, ecart > 2 ? "+" : " ", ecart > 2 && ecart == h ? -1 : ecart,
+                    fin.eau - depart.eau,
+                    !compte ? "ECHEC compte" : tolere ? "lent (non bloquant)" : lent ? "ECHEC eau pas à niveau" : "ok");
+    }
+    return echecs;
 }
 
 } // namespace
@@ -208,5 +328,7 @@ int main(int argc, char** argv) {
                         static_cast<long long>(masse1 - masse0), static_cast<long long>(masse2),
                         static_cast<long long>(masse2 - masse0));
     }
+    echecs += etalement(configs);
+    echecs += niveau(configs);
     return echecs ? 1 : 0;
 }
