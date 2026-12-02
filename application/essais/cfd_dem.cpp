@@ -35,7 +35,11 @@ void checkTube(int width, int coupling, bool closed, bool oneSide) {
     }
     const auto initial = world.budget();
     int previous = 0;
-    for (int frame : {0, 100, 400}) {
+    std::vector<int> frames{0, 100, 400};
+    // An underdamped pressure wave can overtop the closed tube many steps after the initial transient.
+    if (closed && !oneSide && width == 1920)
+        frames.push_back(4000);
+    for (int frame : frames) {
         for (int it = previous; it < frame; ++it)
             world.step();
         previous = frame;

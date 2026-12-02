@@ -35,7 +35,7 @@ class World {
             }
     }
     std::vector<Fluid> water, change;
-    std::vector<double> open, pressure;
+    std::vector<double> open, pressure, liquidFraction;
     std::vector<Vec> speed, cutGradient;
     double mass(int64_t v) const { return double(v) / (multi::quantum * domain.area); }
     double potential(double y) const { return gravity * (domain.ny - y); }
@@ -86,21 +86,44 @@ class World {
     void fluidState() {
         for (size_t k = 0; k < water.size(); ++k) {
             const double m = mass(water[k].amount);
+            if (grid.fitted())
+                liquidFraction[k] = multi::unit(m / open[k]);
             pressure[k] = bulk * std::max(0., m / open[k] - 1.);
             speed[k] = m > 0 ? water[k].momentum / m : Vec{};
         }
     }
-    void face(int i, int j, Vec normal, double h, double aperture, double invDistance = 1.,
-              double shareI = 1., double shareJ = 1.) {
+    // Horizontal layers reconstruct the free surface inside each cut volume.
+    // Only the water touching the aperture or reaching it during the sweep can leave.
+    double wetSide(int k, int neighbor) const {
+        const auto &p = grid.patches[k], &q = grid.patches[neighbor];
+        const double yt = std::max(p.y0, q.y0), yb = std::min(p.y1, q.y1);
+        const double surface = p.y1 - liquidFraction[k] * (p.y1 - p.y0);
+        return multi::unit((yb - std::max(yt, surface)) / (yb - yt));
+    }
+    void face(int i, int j, Vec normal, double h, double aperture, double shareI = 1., double shareJ = 1.) {
+        const double impedance = std::sqrt(bulk); // reference density is one
+        const double jump = pressure[i] - pressure[j];
         const double u =
-            .5 * multi::dot(speed[i] + speed[j], normal) + h * (pressure[i] - pressure[j]) * invDistance;
+            .5 * multi::dot(speed[i] + speed[j], normal) + (grid.fitted() ? .5 * jump / impedance : h * jump);
         const int from = u >= 0 ? i : j;
         const int to = u >= 0 ? j : i;
         const auto &donor = water[from];
         if (donor.amount) {
             // Faces on the same side share its outflow budget.
-            const double fraction =
-                std::min(.23 * (u >= 0 ? shareI : shareJ), h * aperture * std::abs(u) / open[from]);
+            double swept = h * aperture * std::abs(u) / open[from];
+            if (grid.fitted() && swept > 0) {
+                const double fill = liquidFraction[from];
+                double covered;
+                if (normal.x)
+                    covered = wetSide(from, to);
+                else {
+                    const auto &p = grid.patches[from];
+                    const double reach = std::abs(u) * h * domain.dy / (p.y1 - p.y0);
+                    covered = u < 0 ? multi::unit((fill + reach - 1.) / reach) : std::min(1., fill / reach);
+                }
+                swept *= covered / fill;
+            }
+            const double fraction = std::min(.23 * (u >= 0 ? shareI : shareJ), swept);
             const auto sent = int64_t(std::floor(donor.amount * fraction));
             const double n = double(sent) / donor.amount;
             change[from].amount -= sent;
@@ -112,11 +135,25 @@ class World {
             change[from].energy -= e;
             change[to].energy += e;
         }
-        const double p = .5 * (pressure[i] + pressure[j]) * aperture;
-        if (!water[i].amount || !water[j].amount)
-            return;
-        change[i].momentum -= normal * (p * h);
-        change[j].momentum += normal * (p * h);
+        double p = .5 * (pressure[i] + pressure[j]) * aperture;
+        if (grid.fitted()) {
+            // Acoustic upwinding damps unresolved pressure waves. Integrate the
+            // stationary wall reaction on the solid remainder of a cut face.
+            if (water[i].amount && water[j].amount) {
+                const double contact =
+                    normal.x ? std::min(wetSide(i, j), wetSide(j, i)) : (liquidFraction[j] == 1. ? 1. : 0.);
+                p += .5 * impedance * multi::dot(speed[i] - speed[j], normal) * aperture;
+                p = std::max(0., p) * contact;
+            } else
+                p = 0;
+            change[i].momentum += normal * ((pressure[i] * aperture - p) * h);
+            change[j].momentum -= normal * ((pressure[j] * aperture - p) * h);
+        } else {
+            if (!water[i].amount || !water[j].amount)
+                return;
+            change[i].momentum -= normal * (p * h);
+            change[j].momentum += normal * (p * h);
+        }
         change[i].energy -= p * u * h;
         change[j].energy += p * u * h;
     }
@@ -187,7 +224,7 @@ class World {
             for (const auto &f : grid.faces) {
                 const double pore =
                     std::min(open[f.a] / grid.patches[f.a].area, open[f.b] / grid.patches[f.b].area);
-                face(f.a, f.b, f.normal, h, pore * f.length, f.invDistance, f.shareA, f.shareB);
+                face(f.a, f.b, f.normal, h, pore * f.length, f.shareA, f.shareB);
             }
         } else {
             for (int y = 0; y < domain.ny; ++y)
@@ -233,7 +270,8 @@ class World {
           averaged(settings && settings[0]), solid(domain, gravity, averaged ? 1 : 4),
           grid(domain, dt * (std::sqrt(bulk) + maxSpeed)), coarseOpen(domain.nx * domain.ny),
           water(grid.size()), change(water.size()), open(water.size()), pressure(water.size()),
-          speed(water.size()), cutGradient(grid.fitted() ? water.size() : 0) {
+          liquidFraction(grid.fitted() ? water.size() : 0), speed(water.size()),
+          cutGradient(grid.fitted() ? water.size() : 0) {
         if (grid.fitted()) {
             for (int y = 0; y < domain.height; ++y)
                 for (int x = 0; x < domain.width; ++x) {
