@@ -1,5 +1,6 @@
 #pragma once
 #include "../multiphase/discs.hpp"
+#include "fluid_grid.hpp"
 
 namespace cfd {
 using multi::Vec;
@@ -12,7 +13,7 @@ struct Fluid {
 // Cell-centred, weakly compressible finite volumes. Liquid volume is advected
 // at faces in integer quanta. Ambient air fixes the free-surface pressure.
 class World {
-    static constexpr double gravity = .035, dt = .15, bulk = 10.;
+    static constexpr double gravity = .035, dt = .15, bulk = 10., maxSpeed = 2.;
 
   public:
     multi::Domain domain;
@@ -20,6 +21,8 @@ class World {
   private:
     bool averaged;
     multi::Discs solid;
+    FluidGrid grid;
+    std::vector<double> coarseOpen;
     // Cloud-in-cell volume average; fold boundary weights back into the domain.
     template <class F> void stencil(Vec pos, F f) const {
         const int x = int(std::floor(pos.x - .5)), y = int(std::floor(pos.y - .5));
@@ -33,19 +36,19 @@ class World {
     }
     std::vector<Fluid> water, change;
     std::vector<double> open, pressure;
-    std::vector<Vec> speed;
+    std::vector<Vec> speed, cutGradient;
     double mass(int64_t v) const { return double(v) / (multi::quantum * domain.area); }
     double potential(double y) const { return gravity * (domain.ny - y); }
     void put(int k, int64_t count, double t) {
         water[k].amount += count * multi::quantum;
-        water[k].energy += mass(count * multi::quantum) * (t + potential(domain.centre(k).y));
+        water[k].energy += mass(count * multi::quantum) * (t + potential(grid.centreY(k)));
     }
     void geometry() {
-        for (size_t k = 0; k < open.size(); ++k)
-            open[k] = 1 - domain.rockFill(int(k));
+        for (size_t k = 0; k < coarseOpen.size(); ++k)
+            coarseOpen[k] = 1 - domain.rockFill(int(k));
         for (const auto &a : solid.grains) {
             if (averaged) {
-                stencil(a.pos, [&](int k, double w) { open[k] -= w * a.pixels / domain.area; });
+                stencil(a.pos, [&](int k, double w) { coarseOpen[k] -= w * a.pixels / domain.area; });
                 continue;
             }
             // Integrate the circular obstacle with a one-cell diffuse boundary.
@@ -56,29 +59,48 @@ class World {
             };
             domain.cellsNear(a.pos, a.radius + .65, [&](int k) { weight += kernel(k); });
             if (weight < 1e-12) {
-                open[domain.index(a.pos)] -= a.pixels / domain.area;
+                coarseOpen[domain.index(a.pos)] -= a.pixels / domain.area;
                 continue;
             }
             const double scale = a.pixels / (domain.area * weight);
-            domain.cellsNear(a.pos, a.radius + .65, [&](int k) { open[k] -= scale * kernel(k); });
+            domain.cellsNear(a.pos, a.radius + .65, [&](int k) { coarseOpen[k] -= scale * kernel(k); });
         }
         for (size_t k = 0; k < open.size(); ++k) {
-            open[k] = std::clamp(open[k], .035, 1.);
+            if (grid.fitted()) {
+                const auto &patch = grid.patches[k];
+                const double poreFraction = coarseOpen[patch.base] / (1. - domain.rockFill(patch.base));
+                open[k] = patch.area * std::clamp(poreFraction, .035, 1.);
+            } else
+                open[k] = std::clamp(coarseOpen[k], .035, 1.);
+        }
+        fluidState();
+        if (grid.fitted() && averaged && !solid.grains.empty()) {
+            std::fill(cutGradient.begin(), cutGradient.end(), Vec{});
+            for (const auto &f : grid.faces) {
+                const Vec delta = f.normal * (.5 * (pressure[f.b] - pressure[f.a]) * f.invDistance);
+                cutGradient[f.a] += delta * f.shareA;
+                cutGradient[f.b] += delta * f.shareB;
+            }
+        }
+    }
+    void fluidState() {
+        for (size_t k = 0; k < water.size(); ++k) {
             const double m = mass(water[k].amount);
             pressure[k] = bulk * std::max(0., m / open[k] - 1.);
             speed[k] = m > 0 ? water[k].momentum / m : Vec{};
         }
     }
-    void face(int i, int j, Vec normal) {
-        if (domain.rockFill(i) > .85 || domain.rockFill(j) > .85)
-            return;
-        const double aperture = std::min(open[i], open[j]);
-        const double u = .5 * multi::dot(speed[i] + speed[j], normal) + dt * (pressure[i] - pressure[j]);
+    void face(int i, int j, Vec normal, double h, double aperture, double invDistance = 1.,
+              double shareI = 1., double shareJ = 1.) {
+        const double u =
+            .5 * multi::dot(speed[i] + speed[j], normal) + h * (pressure[i] - pressure[j]) * invDistance;
         const int from = u >= 0 ? i : j;
         const int to = u >= 0 ? j : i;
         const auto &donor = water[from];
         if (donor.amount) {
-            const double fraction = std::min(.23, dt * aperture * std::abs(u) / open[from]);
+            // Faces on the same side share its outflow budget.
+            const double fraction =
+                std::min(.23 * (u >= 0 ? shareI : shareJ), h * aperture * std::abs(u) / open[from]);
             const auto sent = int64_t(std::floor(donor.amount * fraction));
             const double n = double(sent) / donor.amount;
             change[from].amount -= sent;
@@ -93,27 +115,33 @@ class World {
         const double p = .5 * (pressure[i] + pressure[j]) * aperture;
         if (!water[i].amount || !water[j].amount)
             return;
-        change[i].momentum -= normal * (p * dt);
-        change[j].momentum += normal * (p * dt);
-        change[i].energy -= p * u * dt;
-        change[j].energy += p * u * dt;
+        change[i].momentum -= normal * (p * h);
+        change[j].momentum += normal * (p * h);
+        change[i].energy -= p * u * h;
+        change[j].energy += p * u * h;
     }
     void volumeDrag(multi::Disc &a) {
         const double diameter = 2 * a.radius, volume = a.pixels / domain.area;
-        stencil(a.pos, [&](int k, double weight) {
+        stencil(a.pos, [&](int base, double weight) {
+            const int k = grid.inBase(base, a.pos);
+            if (k < 0)
+                return;
             const double m = mass(water[k].amount);
             if (m <= 1e-10 || weight <= 0)
                 return;
-            const double eps = std::max(.18, open[k]), wet = multi::unit(m / eps);
+            const double area = grid.fitted() ? grid.patches[k].area : 1.;
+            const double eps = std::max(.18, open[k] / area), wet = multi::unit(m / (eps * area));
             const Vec relative = water[k].momentum / m - a.velocity;
             // Ergun packed-bed closure: viscous and inertial pressure losses.
             const double beta = weight * wet * volume *
                                 (150 * .015 * (1 - eps) / (eps * diameter * diameter) +
                                  1.75 * multi::norm(relative) / (eps * diameter));
-            const Vec c = domain.centre(k);
-            const Vec grad{
-                .5 * (pressure[domain.index(c + Vec{1, 0})] - pressure[domain.index(c - Vec{1, 0})]),
-                .5 * (pressure[domain.index(c + Vec{0, 1})] - pressure[domain.index(c - Vec{0, 1})])};
+            const Vec c = domain.centre(base);
+            const Vec grad = grid.fitted() ? cutGradient[k]
+                                           : Vec{.5 * (pressure[domain.index(c + Vec{1, 0})] -
+                                                       pressure[domain.index(c - Vec{1, 0})]),
+                                                 .5 * (pressure[domain.index(c + Vec{0, 1})] -
+                                                       pressure[domain.index(c - Vec{0, 1})])};
             // Backward Euler for drag keeps stiff, small grains entrained.
             const Vec impulse = (relative * (dt * beta) - grad * (dt * weight * wet * volume)) /
                                 (1 + dt * beta * (1 / a.mass + 1 / m));
@@ -131,7 +159,9 @@ class World {
         for (int j = 0; j < markers; ++j) {
             const double angle = 2 * multi::pi * (j + .5) / markers;
             const Vec n{std::cos(angle), std::sin(angle)};
-            const int k = domain.index(a.pos + n * (a.radius + .35));
+            const int k = grid.at(a.pos + n * (a.radius + .35));
+            if (k < 0)
+                continue;
             const double m = mass(water[k].amount);
             if (m <= 1e-10)
                 continue;
@@ -151,38 +181,24 @@ class World {
             water[k].energy -= work;
         }
     }
-    double fill(int k) const { return multi::unit(mass(water[k].amount) / open[k]); }
-
-  public:
-    World(const SbxScene &s, const int *settings)
-        : domain(s, settings && settings[0] ? 48 : 112, settings && settings[0] ? 28 : 64),
-          averaged(settings && settings[0]), solid(domain, gravity, averaged ? 1 : 4),
-          water(domain.nx * domain.ny), change(water.size()), open(water.size()), pressure(water.size()),
-          speed(water.size()) {
-        for (size_t k = 0; k < water.size(); ++k) {
-            const auto &c = domain.initial[k];
-            if (c.count[SBX_EAU])
-                put(int(k), c.count[SBX_EAU], c.temperature[SBX_EAU] / c.count[SBX_EAU]);
-        }
-        geometry();
-    }
-    void step() {
-        geometry();
-        for (auto &a : solid.grains) {
-            if (averaged)
-                volumeDrag(a);
-            else
-                couple(a);
-        }
+    void advanceFluid(double h) {
         std::fill(change.begin(), change.end(), Fluid{});
-        for (int y = 0; y < domain.ny; ++y)
-            for (int x = 0; x < domain.nx; ++x) {
-                const int k = y * domain.nx + x;
-                if (x + 1 < domain.nx)
-                    face(k, k + 1, {1, 0});
-                if (y + 1 < domain.ny)
-                    face(k, k + domain.nx, {0, 1});
+        if (grid.fitted()) {
+            for (const auto &f : grid.faces) {
+                const double pore =
+                    std::min(open[f.a] / grid.patches[f.a].area, open[f.b] / grid.patches[f.b].area);
+                face(f.a, f.b, f.normal, h, pore * f.length, f.invDistance, f.shareA, f.shareB);
             }
+        } else {
+            for (int y = 0; y < domain.ny; ++y)
+                for (int x = 0; x < domain.nx; ++x) {
+                    const int k = y * domain.nx + x;
+                    if (x + 1 < domain.nx)
+                        face(k, k + 1, {1, 0}, h, std::min(open[k], open[k + 1]));
+                    if (y + 1 < domain.ny)
+                        face(k, k + domain.nx, {0, 1}, h, std::min(open[k], open[k + domain.nx]));
+                }
+        }
         for (size_t k = 0; k < water.size(); ++k) {
             auto &w = water[k];
             const auto &v = change[k];
@@ -194,17 +210,57 @@ class World {
                 w.momentum = {};
                 continue;
             }
-            w.momentum.y += gravity * dt * m;
-            const int x = int(k) % domain.nx, y = int(k) / domain.nx;
-            if ((x == 0 && w.momentum.x < 0) || (x + 1 == domain.nx && w.momentum.x > 0))
+            w.momentum.y += gravity * h * m;
+            const unsigned sides = grid.openSides(int(k));
+            if ((!(sides & FluidGrid::left) && w.momentum.x < 0) ||
+                (!(sides & FluidGrid::right) && w.momentum.x > 0))
                 w.momentum.x = 0;
-            if ((y == 0 && w.momentum.y < 0) || (y + 1 == domain.ny && w.momentum.y > 0))
+            if ((!(sides & FluidGrid::top) && w.momentum.y < 0) ||
+                (!(sides & FluidGrid::bottom) && w.momentum.y > 0))
                 w.momentum.y = 0;
             // Velocity ceiling sets the advective CFL. Mechanical energy removed
             // by the limiter is retained in the cell's internal energy.
             const double vnorm = multi::norm(w.momentum);
-            if (vnorm > 2 * m)
-                w.momentum = w.momentum * (2 * m / vnorm);
+            if (vnorm > maxSpeed * m)
+                w.momentum = w.momentum * (maxSpeed * m / vnorm);
+        }
+    }
+    double fill(int k) const { return multi::unit(mass(water[k].amount) / open[k]); }
+
+  public:
+    World(const SbxScene &s, const int *settings)
+        : domain(s, settings && settings[0] ? 48 : 112, settings && settings[0] ? 28 : 64),
+          averaged(settings && settings[0]), solid(domain, gravity, averaged ? 1 : 4),
+          grid(domain, dt * (std::sqrt(bulk) + maxSpeed)), coarseOpen(domain.nx * domain.ny),
+          water(grid.size()), change(water.size()), open(water.size()), pressure(water.size()),
+          speed(water.size()), cutGradient(grid.fitted() ? water.size() : 0) {
+        if (grid.fitted()) {
+            for (int y = 0; y < domain.height; ++y)
+                for (int x = 0; x < domain.width; ++x) {
+                    const size_t pixel = size_t(y) * domain.width + x;
+                    if ((s.materiaux[pixel] & 3) == SBX_EAU)
+                        put(grid.at(x, y), 1, s.temperature ? s.temperature[pixel] : 200);
+                }
+        } else
+            for (size_t k = 0; k < water.size(); ++k) {
+                const auto &c = domain.initial[k];
+                if (c.count[SBX_EAU])
+                    put(int(k), c.count[SBX_EAU], c.temperature[SBX_EAU] / c.count[SBX_EAU]);
+            }
+        geometry();
+    }
+    void step() {
+        geometry();
+        for (auto &a : solid.grains) {
+            if (averaged)
+                volumeDrag(a);
+            else
+                couple(a);
+        }
+        for (int i = 0; i < grid.substeps; ++i) {
+            if (i)
+                fluidState();
+            advanceFluid(dt / grid.substeps);
         }
         solid.advance(dt);
     }
@@ -214,11 +270,11 @@ class World {
         const Vec p = domain.position(x, y);
         if (const auto *a = solid.at(p))
             return {SBX_SABLE, 1, int16_t(std::clamp(solid.temperature(*a), -32768., 32767.)), 0};
-        const int k = domain.index(p);
-        if (p.y - std::floor(p.y) >= 1 - fill(k) && water[k].amount) {
+        const int k = grid.at(x, y);
+        if (grid.heightFraction(k, y, p.y) >= 1 - fill(k) && water[k].amount) {
             const double m = mass(water[k].amount);
             const Vec u = water[k].momentum / m;
-            const double t = water[k].energy / m - potential(domain.centre(k).y) - .5 * multi::dot(u, u);
+            const double t = water[k].energy / m - potential(grid.centreY(k)) - .5 * multi::dot(u, u);
             return {SBX_EAU, 1, int16_t(std::clamp(t, -32768., 32767.)), 0};
         }
         return {SBX_AIR, 0, 0, 0};
@@ -238,7 +294,7 @@ class World {
             if (pixel(i, j).materiau != SBX_AIR)
                 return;
             if (mat == SBX_EAU)
-                wetCells.push_back(domain.index(p));
+                wetCells.push_back(grid.at(i, j));
             else {
                 ++n;
                 sum += p;
