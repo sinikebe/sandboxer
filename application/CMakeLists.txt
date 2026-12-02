@@ -130,6 +130,19 @@ target_link_libraries(sandboxer-regression PRIVATE sbx_moteurs)
 add_executable(sandboxer-empreintes empreintes_cli.cpp)
 target_link_libraries(sandboxer-empreintes PRIVATE sbx_moteurs)
 
+# Essais physiques propres à chaque moteur enregistré.
+include(CTest)
+if(BUILD_TESTING AND NOT EMSCRIPTEN)
+  foreach(i RANGE 0 ${dernier} 2)
+    list(GET SBX_MOTEURS ${i} id)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/essais/${id}.cpp")
+      add_executable(essai-${id} essais/${id}.cpp)
+      target_link_libraries(essai-${id} PRIVATE sbx_moteurs)
+      add_test(NAME ${id} COMMAND essai-${id})
+    endif()
+  endforeach()
+endif()
+
 # ---- Coquille SDL2 ----
 if(SBX_COQUILLE)
   add_executable(sandboxer coquille/coquille.cpp)

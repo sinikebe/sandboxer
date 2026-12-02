@@ -81,6 +81,7 @@ jobs:
           cmake --build build -j
       - name: Essais
         run: |
+          ctest --test-dir build --output-on-failure
           for m in $(./build/sandboxer-banc --liste | awk '$1=="moteur"{print $2}'); do
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene u-ferme
           done
@@ -234,7 +235,7 @@ jobs:
           chmod +x gradlew
           # Jusqu'à 4 essais espacés : un téléchargement refusé (429) n'est pas une erreur du code.
           for essai in 1 2 3 4; do
-            if ./gradlew --no-daemon :app:assembleRelease -PsbxBuild=${{ needs.preparer.outputs.build }} \
+            if ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease -PsbxBuild=${{ needs.preparer.outputs.build }} \
               -PsbxBranche="${{ needs.preparer.outputs.branche }}" -PsbxIdent="${{ needs.preparer.outputs.identifiant }}" \
               -PsbxCommit=${{ needs.preparer.outputs.commit }}; then break; fi
             if [ "$essai" = 4 ]; then exit 1; fi
