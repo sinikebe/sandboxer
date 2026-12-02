@@ -23,14 +23,14 @@ Réglages du moteur `margolus` :
 
 Un réglage « à la création » recharge la scène quand on le change ; un réglage « à chaud » se change pendant la simulation. Les réglages qui touchent la boucle interne (état, tuiles) sont des paramètres de modèle C++ fixés à la création du monde : ils ne coûtent aucun test par bloc.
 
-Les identifiants des sept anciens moteurs sont des préréglages : ils restent valables partout (ligne de commande, rapports) et donnent la même grille qu’avant, pixel pour pixel.
+Les identifiants des sept anciens moteurs sont des préréglages : ils restent valables partout (ligne de commande, rapports). Pixels et LBM donnent la même grille que les anciens moteurs, pixel pour pixel. Les préréglages Margolus ont changé (issue #40) : la règle du bloc étale plus vite le sable et l’eau, et tous mettent l’eau à niveau (`claude-margolus` et `cpp-margolus-etat`, qui n’avaient pas de mise à niveau, utilisent `union`).
 
 | Préréglage | Configuration |
 |---|---|
 | `cpp-pixels` | `pixels` niveau=aucun |
 | `cpp-vases` | `pixels` niveau=vases |
-| `claude-margolus` | `margolus` etat=non tuiles=non surface=oui niveau=aucun |
-| `cpp-margolus-etat` | `margolus` etat=oui tuiles=oui surface=oui niveau=aucun |
+| `claude-margolus` | `margolus` etat=non tuiles=non surface=oui niveau=union |
+| `cpp-margolus-etat` | `margolus` etat=oui tuiles=oui surface=oui niveau=union |
 | `cpp-flux-tuile` | `margolus` etat=oui tuiles=oui surface=oui niveau=flux |
 | `claude-pression` | `margolus` etat=non tuiles=non surface=non niveau=union |
 | `claude-lbm` | `lbm` |

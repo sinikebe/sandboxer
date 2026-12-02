@@ -8,7 +8,10 @@
 // Il remplace quatre anciens moteurs, qui restent disponibles comme préréglages :
 //   claude-margolus, cpp-margolus-etat, cpp-flux-tuile, claude-pression.
 // Depuis le changement de règle de #40, leur grille n'est plus celle des
-// anciens moteurs.
+// anciens moteurs. Tous mettent l'eau à niveau : la mise à niveau est une
+// propriété du liquide, pas un choix de moteur (#40). claude-margolus et
+// cpp-margolus-etat, qui n'en avaient pas, utilisent « union » ; le réglage
+// « aucun » reste disponible pour comparer.
 //
 // Les réglages qui touchent la boucle interne (état, tuiles, marquage de la
 // passe de surface) sont des paramètres de modèle C++ : le test est fait à la
@@ -636,8 +639,8 @@ const SbxReglage REGLAGES[NB_REGLAGES] = {
     {"niveau", "MISE A NIVEAU", NB_NIVEAUX, NIVEAUX, L_NIVEAUX, 1},
 };
 //                                     état tuiles surface niveau
-const int V_CLAUDE_MARGOLUS[] = {0, 0, 1, N_AUCUN};
-const int V_CPP_MARGOLUS_ETAT[] = {1, 1, 1, N_AUCUN};
+const int V_CLAUDE_MARGOLUS[] = {0, 0, 1, N_UNION};
+const int V_CPP_MARGOLUS_ETAT[] = {1, 1, 1, N_UNION};
 const int V_CPP_FLUX_TUILE[] = {1, 1, 1, N_FLUX};
 const int V_CLAUDE_PRESSION[] = {0, 0, 0, N_UNION};
 const SbxPrereglage PREREGLAGES[] = {
