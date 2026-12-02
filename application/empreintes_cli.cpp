@@ -1,10 +1,11 @@
 // Empreintes de référence des configurations (issue #33), sans fenêtre.
 //
 // Le fichier essais/empreintes-reference.tsv fixe la grille attendue de chaque
-// préréglage ; ce programme rejoue chaque ligne et compare. Pixels et LBM : les
-// lignes viennent des anciens moteurs (branche dev, commit f8c2f7c), que les
-// préréglages doivent redonner pixel pour pixel. Margolus : sa règle a changé
-// (issue #40), les lignes ont été relevées sur le nouveau moteur avec --ecrire.
+// préréglage ; ce programme rejoue chaque ligne et compare. LBM : les lignes
+// viennent de l'ancien moteur (branche dev, commit f8c2f7c), que le préréglage
+// doit redonner pixel pour pixel. Margolus et Pixels : leurs règles ont changé
+// (issues #40 et #44), les lignes ont été relevées sur les nouveaux moteurs
+// avec --ecrire.
 // Quand un changement voulu modifie des grilles, régénérer les lignes
 // concernées avec --ecrire et vérifier que les autres ne bougent pas.
 //

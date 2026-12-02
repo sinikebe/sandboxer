@@ -9,7 +9,7 @@ Un moteur par modèle physique ; ses variantes sont des réglages (issue [#33](h
 | Moteur | Modèle | Réglages | Source |
 |---|---|---|---|
 | `margolus` | blocs de Margolus 2 × 2, table de transitions | `etat` non / oui · `tuiles` non / oui · `surface` non / oui · `niveau` aucun / union / flux | [`moteurs/margolus.cpp`](moteurs/margolus.cpp), règle dans `prototypes/claude/c/sim.h` |
-| `pixels` | solveur par pixels avec état local | `niveau` aucun / vases | [`moteurs/pixels.cpp`](moteurs/pixels.cpp), `implementations/cpp-sdl2`, `implementations/vases-communicants` |
+| `pixels` | solveur par pixels avec état local | `niveau` aucun / nappes / vases | [`moteurs/pixels.cpp`](moteurs/pixels.cpp), `implementations/cpp-sdl2`, `implementations/vases-communicants` |
 | `lbm` | Lattice Boltzmann à surface libre, sable en pixels | aucun | [`moteurs/lbm.c`](moteurs/lbm.c), `prototypes/claude-lbm` |
 
 Réglages du moteur `margolus` :
@@ -21,13 +21,19 @@ Réglages du moteur `margolus` :
 | `surface` (passe de surface, issue #14) | `non`, `oui` | à chaud | l’eau qu’un jet de sable soulève va à la surface du bassin |
 | `niveau` (mise à niveau de l’eau, issue #24) | `aucun`, `union` (nappes par union-find, période 4, débit 1/8), `flux` (flux par segments avec inertie, période 8 ou 32 au repos, débit 1/8) | à chaud | l’eau d’une même nappe se met à niveau ; la passe est suspendue quand elle n’a rien déplacé et qu’aucun pixel n’a changé de ligne depuis (une passe de sûreté tous les 64 pas) |
 
+Réglage du moteur `pixels` (issue #44) :
+
+| Réglage | Valeurs | Changement | Effet |
+|---|---|---|---|
+| `niveau` (mise à niveau de l’eau) | `aucun`, `nappes` (le pixel d’eau de la surface haute saute à la place libre la plus basse de sa nappe, avec sa température et son humidité), `vases` (vases communicants : chaque particule d’un chemin connexe dans l’eau avance d’une case et garde son état) | à chaud | l’eau d’une même nappe se met à niveau, au même débit que `union` de Margolus (période 4, débit 1/8) ; la passe est suspendue tant que rien ne bouge. Avec `aucun`, l’eau ne s’aplanit que par sa surface, très lentement |
+
 Un réglage « à la création » recharge la scène quand on le change ; un réglage « à chaud » se change pendant la simulation. Les réglages qui touchent la boucle interne (état, tuiles) sont des paramètres de modèle C++ fixés à la création du monde : ils ne coûtent aucun test par bloc.
 
-Les identifiants des sept anciens moteurs sont des préréglages : ils restent valables partout (ligne de commande, rapports). Pixels et LBM donnent la même grille que les anciens moteurs, pixel pour pixel. Les préréglages Margolus ont changé (issue #40) : la règle du bloc étale plus vite le sable et l’eau, et tous mettent l’eau à niveau (`claude-margolus` et `cpp-margolus-etat`, qui n’avaient pas de mise à niveau, utilisent `union`).
+Les identifiants des sept anciens moteurs sont des préréglages : ils restent valables partout (ligne de commande, rapports). LBM donne la même grille que l’ancien moteur, pixel pour pixel. Les préréglages Margolus ont changé (issue #40) : la règle du bloc étale plus vite le sable et l’eau, et tous mettent l’eau à niveau (`claude-margolus` et `cpp-margolus-etat`, qui n’avaient pas de mise à niveau, utilisent `union`). Les préréglages Pixels ont changé aussi (issue #44) : un bloc d’eau ou de sable tombe d’une pièce, sans bandes d’air, et les deux mettent l’eau à niveau (`cpp-pixels`, qui n’avait pas de mise à niveau, utilise `nappes` ; `cpp-vases` garde `vases`, avec une passe beaucoup moins coûteuse).
 
 | Préréglage | Configuration |
 |---|---|
-| `cpp-pixels` | `pixels` niveau=aucun |
+| `cpp-pixels` | `pixels` niveau=nappes |
 | `cpp-vases` | `pixels` niveau=vases |
 | `claude-margolus` | `margolus` etat=non tuiles=non surface=oui niveau=union |
 | `cpp-margolus-etat` | `margolus` etat=oui tuiles=oui surface=oui niveau=union |
@@ -52,7 +58,7 @@ Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](mot
 - Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (27 configurations × 2 scènes, soit 54 lignes), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
+- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (28 configurations × 2 scènes, soit 56 lignes), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
 
 Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
