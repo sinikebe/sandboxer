@@ -19,7 +19,7 @@ Réglages du moteur `margolus` :
 | `etat` (état local) | `non`, `oui` | à la création du monde | avec : température et humidité suivent chaque pixel ; ne change pas la grille de matériaux |
 | `tuiles` (tuiles actives de 32 × 32) | `non`, `oui` | à la création du monde | ne change pas la grille, seulement le coût |
 | `surface` (passe de surface, issue #14) | `non`, `oui` | à chaud | l’eau qu’un jet de sable soulève va à la surface du bassin |
-| `niveau` (mise à niveau de l’eau, issue #24) | `aucun`, `union` (nappes par union-find, période 4, débit 1/8), `flux` (flux par segments avec inertie, période 8 ou 32 au repos, débit 1/8) | à chaud | l’eau d’une même nappe se met à niveau |
+| `niveau` (mise à niveau de l’eau, issue #24) | `aucun`, `union` (nappes par union-find, période 4, débit 1/8), `flux` (flux par segments avec inertie, période 8 ou 32 au repos, débit 1/8) | à chaud | l’eau d’une même nappe se met à niveau ; la passe est suspendue quand elle n’a rien déplacé et qu’aucun pixel n’a changé de ligne depuis (une passe de sûreté tous les 64 pas) |
 
 Un réglage « à la création » recharge la scène quand on le change ; un réglage « à chaud » se change pendant la simulation. Les réglages qui touchent la boucle interne (état, tuiles) sont des paramètres de modèle C++ fixés à la création du monde : ils ne coûtent aucun test par bloc.
 
