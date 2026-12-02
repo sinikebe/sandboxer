@@ -690,25 +690,32 @@ static void porte_a_la_surface(lbm *s) {
     }
 }
 
-/* La case x est-elle dans le même bassin que les cases déjà servies par la
- * surface en cache ? Oui s'il existe un chemin sans roche jusqu'à l'une
- * d'elles : le long de la ligne de x (64 colonnes au plus de chaque côté),
- * puis en remontant une colonne (16 lignes au plus) jusqu'à la dernière case
- * servie de cette colonne (relie). Deux volumes étanches peuvent occuper les
- * mêmes colonnes (cloison en escalier, bassins superposés) : ni la colonne ni
- * la distance ne suffisent à dire que la destination est la bonne. */
+/* La case x est-elle dans la même nappe que les cases déjà servies par la
+ * surface en cache ? Oui s'il existe un chemin d'eau et de sable jusqu'à l'une
+ * d'elles : le long de la ligne de x (64 colonnes au plus de chaque côté, 16
+ * colonnes de sable de suite au plus, comme surface_basse), puis en remontant
+ * une colonne (16 lignes au plus) jusqu'à la dernière case servie de cette
+ * colonne (relie). Ni la roche ni l'air ne relient : deux volumes étanches
+ * peuvent occuper les mêmes colonnes (cloison en escalier), et deux bassins à
+ * ciel ouvert séparés par une rive sèche ne communiquent que par l'air. Dans
+ * le doute la destination est recalculée. */
 static int meme_bassin(lbm *s, int x) {
     const int L = s->L, cx = x % L, y = x / L;
-    for (int sens = -1; sens <= 1; sens += 2)
+    for (int sens = -1; sens <= 1; sens += 2) {
+        int sable = 0;
         for (int d = sens < 0 ? 0 : 1; d <= 64; d++) {
             int c = cx + sens * d;
-            if (c < 1 || c > s->w || s->t[y * L + c] == ROCHE_L) break;
+            if (c < 1 || c > s->w) break;
+            uint8_t t = s->t[y * L + c];
+            if (t == ROCHE_L || t == GAZ) break;
+            if (t == SABLE_L) { if (++sable > 16) break; } else sable = 0;
             int r = s->relie[c];
             if (r < 0 || y - r > 16) continue;
-            int libre = 1;
-            for (int z = r + 1; z < y && libre; z++) libre = s->t[z * L + c] != ROCHE_L;
-            if (libre) { s->relie[cx] = y; return 1; }
+            int relie = 1;
+            for (int z = r + 1; z < y && relie; z++) relie = s->t[z * L + c] != ROCHE_L && s->t[z * L + c] != GAZ;
+            if (relie) { s->relie[cx] = y; return 1; }
         }
+    }
     return 0;
 }
 
@@ -741,8 +748,8 @@ static void place_eau_soulevee(lbm *s) {
              * (issue #48). La surface trouvée pour une case voisine sert
              * encore tant qu'elle n'est pas trop pleine : un parcours par
              * jet, pas par case. Seulement pour une case du même bassin
-             * que celles que cette surface a déjà servies (meme_bassin) :
-             * l'eau ne doit pas changer de bassin à travers la roche. */
+             * nappe que celles que cette surface a déjà servies
+             * (meme_bassin) : l'eau ne doit pas changer de bassin. */
             int v = cache_v;
             if (v < 0 || abs(x % L - cache_x) > 64 || s->t[v] != INTERF || s->t[v - L] != GAZ ||
                 (float)s->m[v] >= 3.f * s->rho[v] * UNF || !meme_bassin(s, x)) {

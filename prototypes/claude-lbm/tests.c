@@ -127,6 +127,41 @@ static void test_bassins_superposes(void) {
     lbm_libere(&s);
 }
 
+/* Deux bassins à ciel ouvert séparés par un relief de roche sec, et un bloc
+ * d'eau qui tombe dans chacun avec un grain de sable dedans : la masse de
+ * chaque moitié est vérifiée à chaque pas (troisième relecture de la pull
+ * request 54). */
+static void test_bassins_ouverts(void) {
+    enum { W = 100, H = 64, PAS = 200 };
+    static uint8_t c[W * H];
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int roche = 32 <= x && x <= 67 && y >= 27;
+            int eau = y >= 38 || (6 <= y && y <= 17 && ((20 <= x && x <= 35) || (74 <= x && x <= 89)));
+            c[y * W + x] = roche ? 3 : eau ? 1 : 0;
+        }
+    c[10 * W + 22] = 2; c[10 * W + 76] = 2;
+    lbm s; lbm_init(&s, W, H, 0.054f / H, 2.0f);
+    lbm_charge(&s, c);
+    s.sel_graine = hash_ca(1u);
+    int64_t g0 = 0, ecart = 0; int pas_ecart = -1, sec = 1;
+    for (int p = 0; p <= PAS; p++) {
+        int64_t g = 0;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W / 2; x++) g += s.m[idx(&s, x, y)];
+        for (int y = 0; y < H; y++) for (int x = 42; x <= 57; x++) sec &= s.m[idx(&s, x, y)] == 0;
+        if (!p) g0 = g;
+        if (g != g0 && pas_ecart < 0) { pas_ecart = p; ecart = g - g0; }
+        if (p == PAS || !sec) break;
+        for (int k = 0; k < 4; k++) lbm_pas_eau(&s);
+        lbm_pas_sable(&s);
+    }
+    printf("bassins ouverts : masse de la moitié gauche %s", pas_ecart < 0 ? "identique" : "CHANGÉE");
+    if (pas_ecart >= 0) printf(" de %+lld au pas %d", (long long)ecart, pas_ecart);
+    printf(", relief %s\n", sec ? "sec" : "mouillé");
+    VERIFIE(pas_ecart < 0 || !sec, "de l'eau a changé de bassin par-dessus un relief sec");
+    lbm_libere(&s);
+}
+
 /* Un grain déposé au-dessus d'une eau qui dort doit tomber, quelle que soit
  * la phase des blocs au moment du dépôt (revue de la pull request 54). */
 static void test_grain_eau_dormante(void) {
@@ -160,6 +195,7 @@ int main(void) {
     test_conteneur();
     test_deux_bassins();
     test_bassins_superposes();
+    test_bassins_ouverts();
     test_grain_eau_dormante();
     test_barrage(200, 100, 5000);
     printf(echecs ? "%d échec(s)\n" : "tous les tests passent\n", echecs);
