@@ -23,7 +23,8 @@ using W = vases::World;
 using sandboxer::Material;
 
 void* creer(const SbxScene* s, const int* valeurs) {
-    const int niveau = valeurs ? valeurs[0] : 0;
+    // Sans valeurs : le premier préréglage, cpp-pixels (nappes).
+    const int niveau = valeurs ? valeurs[0] : static_cast<int>(W::Levelling::Sheets);
     if (niveau < 0 || niveau > 2) return nullptr;
     W* w = nullptr;
     try {

@@ -115,10 +115,7 @@ int World::levelPass(bool& blocked) {
     const bool chain = mode_ == Levelling::Chain;
     // parent_ is -1 everywhere between passes: only the cells of this pass are reset.
     visited_.clear();
-    if (++pass_ == 0) {
-        std::fill(seen_.begin(), seen_.end(), 0);
-        ++pass_;
-    }
+    if (++pass_ == 0) ++pass_;
     int moved = 0;
     // One queue for the whole pass: each body of water takes the next slice.
     int* const queue = queue_.data();
@@ -146,9 +143,16 @@ int World::levelPass(bool& blocked) {
         parent_[root] = root;
         depth_[root] = 0;
         int highestDonor = h, lowestReceiver = -1;
+        // A free cell is listed once per body. Two bodies can share one: the
+        // mark must not last the whole pass, or a body that cannot pour into
+        // the cell would reserve it against one that can.
+        if (++body_ == 0) {
+            std::fill(seen_.begin(), seen_.end(), 0);
+            ++body_;
+        }
         const auto receiver = [&](int air, int row, int from) {
-            if (seen_[air] == pass_) return;
-            seen_[air] = pass_;
+            if (seen_[air] == body_) return;
+            seen_[air] = body_;
             // Lowest first.
             receivers_.push_back({(static_cast<std::uint64_t>(h - row) << 32) | mix(air, pass_), air, from});
             lowestReceiver = std::max(lowestReceiver, row);

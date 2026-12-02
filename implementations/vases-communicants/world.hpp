@@ -68,6 +68,7 @@ private:
     bool calm_ = false;
     std::uint32_t tick_ = 0;
     std::uint32_t pass_ = 0;
+    std::uint32_t body_ = 0;  // one mark of seen_ per body of water
     std::uint64_t transfers_ = 0;
     int lastPathLength_ = 0;
 };

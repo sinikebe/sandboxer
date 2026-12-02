@@ -148,6 +148,22 @@ static void fallingBlock() {
     }
 }
 
+// Two bodies of water share one free cell: the low one cannot pour into it,
+// the high one can. The low body is visited first and must not reserve the
+// cell for the whole pass (review of pull request #54).
+static void sharedOutlet(World::Levelling mode) {
+    static const char* const rows[] = {"#.##.#.#", "#~##.#.#", "#~##.#.#", "#~~~.~~#", "#####~~#", "########"};
+    World w(8, 6);
+    for (int y = 0; y < 6; ++y)
+        for (int x = 0; x < 8; ++x)
+            w.set(x, y, rows[y][x] == '#' ? Material::Rock : rows[y][x] == '~' ? Material::Water : Material::Air);
+    w.setLevelling(mode);
+    for (int t = 0; t < 400; ++t) w.step();
+    check(w.transfers() > 0, "the high body never poured into the shared free cell");
+    check(w.at(4, 3) == Material::Water && w.at(1, 1) == Material::Air, "shared outlet not filled from the high body");
+    check(std::count(w.cells().begin(), w.cells().end(), Material::Water) == 9, "volume lost");
+}
+
 int main() {
     try {
         checkTube(false, true);
@@ -158,7 +174,9 @@ int main() {
         dam(World::Levelling::Chain);
         dam(World::Levelling::Sheets);
         fallingBlock();
-        std::cout << "PASS: open/closed tube, gravity control, individual state transport, reopening, sand column, dam in both modes, falling block\n";
+        sharedOutlet(World::Levelling::Sheets);
+        sharedOutlet(World::Levelling::Chain);
+        std::cout << "PASS: open/closed tube, gravity control, individual state transport, reopening, sand column, dam in both modes, falling block, shared outlet in both modes\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
