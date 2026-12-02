@@ -48,7 +48,7 @@
 // niveau est une propriété du liquide : l'eau doit être plane (2 pixels d'écart
 // au plus entre les surfaces des colonnes qui ont de l'eau, sur toute la
 // largeur) en 1 500 pas au plus, mesuré tous les 25 pas. Bloquant pour les
-// préréglages Margolus ; Pixels et LBM sont mesurés sans faire échouer.
+// préréglages Margolus et Pixels (issue #44) ; LBM est mesuré sans faire échouer.
 // Pour un moteur qui donne une masse exacte (LBM : son compte visible dépend du
 // remplissage de l'interface), c'est cette masse entière qui ne doit pas
 // changer entre le début, la fin du versement et la fin du repos (issue #18).
@@ -214,7 +214,7 @@ int niveau(const std::vector<sbx::Configuration>& configs) {
         m.detruire(monde);
         const bool compte = m.masse_eau || fin.eau == depart.eau;
         const bool lent = ecart > 2 || pas > limite;
-        const bool tolere = lent && std::strcmp(m.id, "margolus") != 0;
+        const bool tolere = lent && !std::strcmp(m.id, "lbm");
         const bool ok = compte && (!lent || tolere);
         echecs += !ok;
         std::printf("%-18s %5d%s %6d %+6ld %s\n", nom.c_str(), pas, ecart > 2 ? "+" : " ", ecart > 2 && ecart == h ? -1 : ecart,
