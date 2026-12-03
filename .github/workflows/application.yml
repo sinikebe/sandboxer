@@ -73,7 +73,7 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - run: sudo apt-get update -q && sudo apt-get install -y -q libsdl2-dev xvfb xauth xdotool xclip
+      - run: application/outils/paquets-ci.sh libsdl2-dev xvfb xauth xdotool xclip
       - name: Compiler
         run: |
           cmake -S application -B build -DSBX_BUILD=${{ needs.preparer.outputs.build }} \
@@ -141,7 +141,7 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - run: sudo apt-get update -q && sudo apt-get install -y -q mingw-w64
+      - run: application/outils/paquets-ci.sh g++-mingw-w64-x86-64-posix
       - name: SDL2 pour MinGW
         run: |
           curl -fsSL -o sdl2.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-devel-${SDL2_VERSION}-mingw.tar.gz"

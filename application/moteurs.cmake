@@ -7,4 +7,5 @@ set(SBX_MOTEURS
     lbm         moteurs/lbm.c
     mpm         moteurs/mpm.cpp
     lf          moteurs/lf.cpp
+    cfd_dem     moteurs/cfd_dem.cpp
 )
