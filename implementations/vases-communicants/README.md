@@ -13,17 +13,17 @@ Extraire l’archive x86-64 depuis `dist/`. Sous Windows 10/11, ouvrir `sandboxe
 
 ## Règle simulée
 
-Après la gravité, un parcours en largeur cherche un chemin continu de pixels d’eau entre une surface haute et une case d’air plus basse pouvant recevoir de l’eau. Seuls les quatre voisins directs permettent de traverser la poche. Les parois de roche sont fixes.
+Après la gravité, une passe relève chaque nappe d’eau connexe (quatre voisins directs) par un parcours en largeur, une fois par nappe (issue #44 ; auparavant un parcours par transfert). Elle note les pixels d’eau de la surface libre et les cases d’air qui peuvent recevoir de l’eau, puis apparie la surface la plus haute avec la place la plus basse tant que celle-ci est strictement plus basse. Les parois de roche sont fixes.
 
-Sur le chemin choisi, chaque particule d’eau avance d’une cellule avec son état et l’état de l’air déplacé revient à la case libérée. Un transfert déplace ainsi un pixel de volume d’un bras à l’autre. Les cellules en mouvement sont réservées jusqu’au pas suivant. La phase de pression effectue jusqu’à huit transferts par pas et peut ignorer une grille dont les matériaux sont déjà reconnus au repos.
+Deux façons de faire un transfert. En mode « vases », chaque particule d’un chemin connexe dans l’eau, pris dans l’arbre du parcours, avance d’une cellule avec son état, et l’état de l’air déplacé revient à la case libérée. En mode « nappes », la particule de la surface haute saute directement à la place basse avec son état. Dans les deux cas un transfert déplace un pixel de volume.
 
-Le budget de transferts détermine le débit visible. Le solveur modélise une tendance à l’équilibre hydrostatique. Les écoulements rapides avec inertie demanderaient un autre modèle.
+Le débit est celui de la passe « union » du moteur Margolus : une passe tous les 4 pas, qui déplace au plus la moitié des pixels de surface de la nappe (un huitième par pas, au moins un). La passe est suspendue tant qu’aucune particule ne bouge. Le solveur modélise une tendance à l’équilibre hydrostatique. Les écoulements rapides avec inertie demanderaient un autre modèle.
 
 ## Vérifier et mesurer
 
 Depuis ce dossier dans le dépôt complet, `make test` vérifie le fond du tube, les deux hauteurs, les états individuels le long du passage, le bouchon, sa réouverture et la colonne sable/eau d’un pixel. Le test conserve aussi l’identité des cellules d’air. `make bench` mesure le tube de la démo jusqu’à 40 pas consécutifs avec un écart maximal d’un pixel. Les contrôles tube fermé et gravité seule tournent pendant 1 000 pas.
 
-Sur Linux x86-64, AMD EPYC 9V45, GCC 14.2 `-O3`, hors rendu, le tube ouvert passe de 63 à 1 pixel d’écart. Le critère de stabilité est confirmé au pas 338 avec 2 006 transferts, en environ 135 ms de calcul cumulées. Dans les deux contrôles, l’écart reste de 63 pixels et le compteur reste à zéro.
+Les mesures ci-dessous datent de l’ancienne passe (huit transferts par pas, un parcours par transfert) ; les relevés à jour sont dans les issues #42 et #44 (tube ouvert de la démo sur la machine de l’étude : stable au pas 163 avec 1 922 transferts, en 6 ms de calcul cumulées). Sur Linux x86-64, AMD EPYC 9V45, GCC 14.2 `-O3`, hors rendu, le tube ouvert passe de 63 à 1 pixel d’écart. Le critère de stabilité est confirmé au pas 338 avec 2 006 transferts, en environ 135 ms de calcul cumulées. Dans les deux contrôles, l’écart reste de 63 pixels et le compteur reste à zéro.
 
 Pour mesurer le compromis sur la dune à sa résolution d’origine, exécuter `./build/bench --full-hd` après `make bench`. Sur les mêmes 600 pas en 1920 × 1080, l’écart de surface dans la partie droite du bassin (70 à 97 % de la largeur) est de 21 pixels avec gravité seule et de 1 pixel avec pression. Sur cette exécution, les temps moyens par pas sont respectivement de 0,06 et 4,46 ms. La recherche de chemins dans une grande poche active explique le surcoût.
 

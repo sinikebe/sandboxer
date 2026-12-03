@@ -9,8 +9,10 @@ Un moteur par modèle physique ; ses variantes sont des réglages (issue [#33](h
 | Moteur | Modèle | Réglages | Source |
 |---|---|---|---|
 | `margolus` | blocs de Margolus 2 × 2, table de transitions | `etat` non / oui · `tuiles` non / oui · `surface` non / oui · `niveau` aucun / union / flux | [`moteurs/margolus.cpp`](moteurs/margolus.cpp), règle dans `prototypes/claude/c/sim.h` |
-| `pixels` | solveur par pixels avec état local | `niveau` aucun / vases | [`moteurs/pixels.cpp`](moteurs/pixels.cpp), `implementations/cpp-sdl2`, `implementations/vases-communicants` |
-| `lbm` | Lattice Boltzmann à surface libre, sable en pixels | aucun | [`moteurs/lbm.c`](moteurs/lbm.c), `prototypes/claude-lbm` |
+| `pixels` | solveur par pixels avec état local | `niveau` aucun / nappes / vases | [`moteurs/pixels.cpp`](moteurs/pixels.cpp), `implementations/cpp-sdl2`, `implementations/vases-communicants` |
+| `lbm` | Lattice Boltzmann à surface libre, sable en pixels | `cadence` x1 / x2 / x4 · `viscosite` faible / moyenne / forte | [`moteurs/lbm.c`](moteurs/lbm.c), `prototypes/claude-lbm` |
+| `mpm-biphasique` | eau et sable sur points matériels, contraintes élastoplastiques et traînée | grille physique de 72 × 42 mailles au maximum | [moteur MPM](moteurs/mpm.cpp) |
+| `liquidfun` | prototype optionnel, eau en particules LiquidFun et grains de sable rigides à frottement dans Box2D | grille physique de 72 × 42 mailles au maximum | [moteur LiquidFun](moteurs/lf.cpp) |
 
 Réglages du moteur `margolus` :
 
@@ -19,21 +21,36 @@ Réglages du moteur `margolus` :
 | `etat` (état local) | `non`, `oui` | à la création du monde | avec : température et humidité suivent chaque pixel ; ne change pas la grille de matériaux |
 | `tuiles` (tuiles actives de 32 × 32) | `non`, `oui` | à la création du monde | ne change pas la grille, seulement le coût |
 | `surface` (passe de surface, issue #14) | `non`, `oui` | à chaud | l’eau qu’un jet de sable soulève va à la surface du bassin |
-| `niveau` (mise à niveau de l’eau, issue #24) | `aucun`, `union` (nappes par union-find, période 4, débit 1/8), `flux` (flux par segments avec inertie, période 8 ou 32 au repos, débit 1/8) | à chaud | l’eau d’une même nappe se met à niveau |
+| `niveau` (mise à niveau de l’eau, issue #24) | `aucun`, `union` (nappes par union-find, période 4, débit 1/8), `flux` (flux par segments avec inertie, période 8 ou 32 au repos, débit 1/8) | à chaud | l’eau d’une même nappe se met à niveau ; la passe est suspendue quand elle n’a rien déplacé et qu’aucun pixel n’a changé de ligne depuis (une passe de sûreté tous les 64 pas) |
+
+Réglage du moteur `pixels` (issue #44) :
+
+| Réglage | Valeurs | Changement | Effet |
+|---|---|---|---|
+| `niveau` (mise à niveau de l’eau) | `aucun`, `nappes` (le pixel d’eau de la surface haute saute à la place libre la plus basse de sa nappe, avec sa température et son humidité), `vases` (vases communicants : chaque particule d’un chemin connexe dans l’eau avance d’une case et garde son état) | à chaud | l’eau d’une même nappe se met à niveau, au même débit que `union` de Margolus (période 4, débit 1/8) ; la passe est suspendue tant que rien ne bouge. Avec `aucun`, l’eau ne s’aplanit que par sa surface, très lentement |
+
+Réglages du moteur `lbm` (issue #48) :
+
+| Réglage | Valeurs | Changement | Effet |
+|---|---|---|---|
+| `cadence` (cadence de l’eau) | `x1`, `x2`, `x4` | à chaud | nombre de pas d’eau calculés par pas de simulation. Le sable tombe d’un pixel par pas, l’eau LBM ne dépasse pas 0,3 pixel par pas d’eau : à `x4` l’eau tombe et s’étale à une vitesse proche de celle du sable, pour un coût multiplié par quatre |
+| `viscosite` (viscosité de l’eau) | `faible` (tau 0,6), `moyenne` (1,0), `forte` (2,0) | à chaud | une eau plus visqueuse fait moins de vagues, n’éclabousse pas le plafond et se met à niveau plus vite (barrage 320 × 180 à plat en 3 000 pas avec `moyenne`) ; `faible` donne les vagues les plus vives |
+
+La gravité de l’eau LBM dépend de la hauteur du monde (0,054 / hauteur), pour que la compression au fond d’une colonne haute comme le monde reste à 16 %. L’eau immobile n’est plus calculée : elle s’endort après 256 pas d’eau sans mouvement et se réveille quand du sable ou une goutte bouge près d’elle.
 
 Un réglage « à la création » recharge la scène quand on le change ; un réglage « à chaud » se change pendant la simulation. Les réglages qui touchent la boucle interne (état, tuiles) sont des paramètres de modèle C++ fixés à la création du monde : ils ne coûtent aucun test par bloc.
 
-Les identifiants des sept anciens moteurs sont des préréglages : ils restent valables partout (ligne de commande, rapports) et donnent la même grille qu’avant, pixel pour pixel.
+Les identifiants des sept anciens moteurs sont des préréglages : ils restent valables partout (ligne de commande, rapports). Les préréglages Margolus ont changé (issue #40) : la règle du bloc étale plus vite le sable et l’eau, et tous mettent l’eau à niveau (`claude-margolus` et `cpp-margolus-etat`, qui n’avaient pas de mise à niveau, utilisent `union`). Les préréglages Pixels ont changé aussi (issue #44) : un bloc d’eau ou de sable tombe d’une pièce, sans bandes d’air, et les deux mettent l’eau à niveau (`cpp-pixels`, qui n’avait pas de mise à niveau, utilise `nappes` ; `cpp-vases` garde `vases`, avec une passe beaucoup moins coûteuse). Le préréglage LBM a changé (issue #48) : même grille quel que soit le nombre de fils, sable de Margolus (vol du sable), eau quatre fois plus rapide, plus de film d’eau aux murs ni de points d’air pris sous l’eau.
 
 | Préréglage | Configuration |
 |---|---|
-| `cpp-pixels` | `pixels` niveau=aucun |
+| `cpp-pixels` | `pixels` niveau=nappes |
 | `cpp-vases` | `pixels` niveau=vases |
-| `claude-margolus` | `margolus` etat=non tuiles=non surface=oui niveau=aucun |
-| `cpp-margolus-etat` | `margolus` etat=oui tuiles=oui surface=oui niveau=aucun |
+| `claude-margolus` | `margolus` etat=non tuiles=non surface=oui niveau=union |
+| `cpp-margolus-etat` | `margolus` etat=oui tuiles=oui surface=oui niveau=union |
 | `cpp-flux-tuile` | `margolus` etat=oui tuiles=oui surface=oui niveau=flux |
 | `claude-pression` | `margolus` etat=non tuiles=non surface=non niveau=union |
-| `claude-lbm` | `lbm` |
+| `claude-lbm` | `lbm` cadence=x4 viscosite=forte |
 
 Une configuration s’écrit comme un préréglage (`claude-pression`), un moteur seul (`margolus`, son préréglage par défaut) ou `moteur:reglage=valeur+reglage=valeur` (`margolus:etat=oui+niveau=union`, les réglages absents gardent la valeur du préréglage par défaut).
 
@@ -43,7 +60,7 @@ Chaque moteur se branche par l’interface C [`moteurs/sbx_moteur.h`](moteurs/sb
 
 ## Scènes communes
 
-Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](moteurs/scenes.cpp)) : besoin, chute de sable, nuage dense, barrage, U ouvert, U fermé. Une scène fixe les dimensions, le matériau et l’état initial de chaque pixel et la graine. Si un moteur ne sait pas représenter un matériau de la scène, l’application l’affiche (exemple : Claude LBM remplace la roche par de l’air).
+Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](moteurs/scenes.cpp)) : besoin, chute de sable, nuage dense, barrage, U ouvert, U fermé. Une scène fixe les dimensions, le matériau et l’état initial de chaque pixel et la graine. Si un moteur ne sait pas représenter un matériau de la scène, l’application l’affiche ; les cinq moteurs chargent les quatre matériaux, y compris la roche dans LBM (issue [#48](https://github.com/sinikebe/sandboxer/issues/48)).
 
 ## Utilisation
 
@@ -52,7 +69,7 @@ Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](mot
 - Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (27 configurations × 2 scènes, soit 54 lignes), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
+- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (36 configurations × 2 scènes, soit 72 lignes), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
 
 Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
@@ -88,15 +105,17 @@ sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1
                [--fils N] [--graine 1] [--liste]
 ```
 
-`--matrice` mesure toutes les combinaisons de réglages de tous les moteurs (24 pour `margolus`, 2 pour `pixels`, 1 pour `lbm`) au lieu des seuls préréglages. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.
+`--matrice` mesure toutes les combinaisons de réglages de tous les moteurs (24 pour `margolus`, 3 pour `pixels`, 9 pour `lbm`, 1 pour MPM et 1 pour LiquidFun) au lieu des seuls préréglages. Sur les deux scènes par défaut, le rapport comporte 76 lignes. Pour MPM et LiquidFun, il indique aussi la résolution physique réellement utilisée. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.
 
 ## Empreintes des préréglages
 
-`sandboxer-empreintes --verifier essais/empreintes-reference.tsv` rejoue les 684 simulations du fichier de référence. Il signale chaque cas manquant ou dupliqué et chaque différence d’empreinte. Les références proviennent des six anciens préréglages déterministes et de quatre configurations avec un mode coupé (branche `dev`, commit f8c2f7c). Elles couvrent six scènes, trois tailles (201 × 113, 320 × 180 et 960 × 540), 1, 2 et 4 fils et 400 pas. Les scénarios comprennent la simulation libre, des dépôts au pinceau et la remise en marche de la mise à niveau de l’eau. Chaque ligne porte l’empreinte des matériaux et celle de l’état (température et humidité de chaque pixel). `--ecrire` produit ces lignes pour les configurations données.
+`sandboxer-empreintes --verifier essais/empreintes-reference.tsv` rejoue les 801 simulations du fichier de référence. Il signale chaque cas manquant ou dupliqué et chaque différence d’empreinte. Les références proviennent des sept préréglages, tous déterministes (LBM depuis l’issue #48), et de quatre configurations avec un mode coupé. Elles couvrent six scènes, trois tailles (201 × 113, 320 × 180 et 960 × 540), 1, 2 et 4 fils et 400 pas. Les scénarios comprennent la simulation libre, des dépôts au pinceau et la remise en marche de la mise à niveau de l’eau. Chaque ligne porte l’empreinte des matériaux et celle de l’état (température et humidité de chaque pixel). `--ecrire` produit ces lignes pour les configurations données.
 
 ## Vérification de régression
 
-`sandboxer-regression` rejoue sans fenêtre le défaut de l’issue [#14](https://github.com/sinikebe/sandboxer/issues/14) : scène `chute`, un dépôt de sable par pas au-dessus du bassin pendant 750 pas, puis 500 pas de repos. Il échoue si de l’eau monte dans le tiers supérieur du monde le long du jet, si la surface du bassin n’est plus plane (relief de plus d’un douzième de la hauteur), ou si la quantité d’eau change : le nombre de cellules d’eau, ou, pour un moteur qui en donne une (LBM), la masse exacte en unités entières, comparée au début, à la fin du versement et à la fin du repos. La variable d’environnement `SBX_LBM_FUITE=n` retire `n` unités de masse par pas au moteur LBM pour vérifier que ce contrôle échoue bien ; l’intégration continue le fait. Il donne aussi le temps moyen d’un pas pendant le versement. `--vitesse` reproduit la vitesse de lecture de la coquille (un dépôt par image, `0.5` : deux dépôts par pas, `4` : un dépôt tous les 4 pas) et `--x` déplace le jet. L’intégration continue le lance à 960 × 540, à 320 × 180 et à 1920 × 1080, où le pinceau plus large verse un jet épais.
+`sandboxer-regression` rejoue sans fenêtre le défaut de l’issue [#14](https://github.com/sinikebe/sandboxer/issues/14) : scène `chute`, un dépôt de sable par pas au-dessus du bassin pendant 750 pas, puis 500 pas de repos. Il échoue si de l’eau monte dans le tiers supérieur du monde le long du jet, si la surface du bassin n’est plus plane (relief de plus d’un douzième de la hauteur), ou si la quantité d’eau change : le nombre de cellules d’eau, ou, pour un moteur qui en donne une (LBM ou LiquidFun), la masse exacte en unités entières, comparée au début, à la fin du versement et à la fin du repos. La variable d’environnement `SBX_LBM_FUITE=n` retire `n` unités de masse par pas au moteur LBM pour vérifier que ce contrôle échoue bien ; l’intégration continue le fait. Il donne aussi le temps moyen d’un pas pendant le versement. `--vitesse` reproduit la vitesse de lecture de la coquille (un dépôt par image, `0.5` : deux dépôts par pas, `4` : un dépôt tous les 4 pas) et `--x` déplace le jet. L’intégration continue le lance à 960 × 540, à 320 × 180 et à 1920 × 1080, où le pinceau plus large verse un jet épais.
+
+Les essais *Tour* et *Barrage* se déroulent en 480 × 270. La plus grande marche du tas doit descendre à deux mailles en 1 000 pas, et le niveau du barrage à deux mailles sur toute sa largeur en 1 500 pas. Pour les moteurs à grille grossière, un matériau occupe une maille dès qu’il couvre la moitié de sa surface. Pour les moteurs cellulaires, une maille correspond à un pixel. Le rapport donne aussi la marche ou l’écart brut en pixels et, pour le barrage, le nombre de colonnes visibles en eau. Le contrôle de matière porte sur la quantité exacte lorsqu’elle est fournie par le moteur. Le délai du barrage reste indicatif pour LBM.
 
 ```sh
 sandboxer-regression [--largeur 960] [--hauteur 540] [--pas 750] [--repos 500] [--vitesse 1] [--x 736]
