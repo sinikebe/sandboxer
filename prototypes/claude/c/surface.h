@@ -53,9 +53,9 @@ static inline void construire_surface(void) {
 
 /* Point le plus bas de la surface autour de la colonne tx, en partant de la
  * ligne ty. Suit la plus haute ligne d'eau colonne par colonne : monte dans
- * l'eau, descend dans l'air, traverse au plus SABLE_TRAVERSE grains (un jet,
- * même large), s'arrête
- * sur la rive ou la roche. Rend l'indice de la case d'air au-dessus de l'eau
+ * l'eau, descend dans l'air, traverse au plus SABLE_TRAVERSE colonnes de
+ * sable de suite (un jet, même large ou clairsemé : grains à la ligne suivie
+ * ou en vol sous l'air), s'arrête sur la rive ou la roche. Rend l'indice de la case d'air au-dessus de l'eau
  * la plus basse (la plus proche à égalité), ou -1 (aussi quand *budget,
  * décompté à chaque colonne, est épuisé). */
 static inline int surface_basse_vue(const uint8_t *c, int ligne, int w, int h,
@@ -74,17 +74,22 @@ static inline int surface_basse_vue(const uint8_t *c, int ligne, int w, int h,
                 if (++sable[k] > SABLE_TRAVERSE) ouvert[k] = 0;
                 continue;
             }
-            sable[k] = 0;
             if (m == EAU) {
                 while (r > 0 && c[(r - 1) * ligne + x] == EAU) r--;
             } else if (m == AIR) {
                 while (r + 1 < h && c[(r + 1) * ligne + x] == AIR) r++;
+                if (r + 1 < h && c[(r + 1) * ligne + x] == SABLE) {
+                    /* Un grain en vol sous l'air, ou la rive : colonne de sable. */
+                    if (++sable[k] > SABLE_TRAVERSE) ouvert[k] = 0;
+                    continue;
+                }
                 if (r + 1 >= h || c[(r + 1) * ligne + x] != EAU) { ouvert[k] = 0; continue; }
                 r++;
             } else {
                 ouvert[k] = 0;
                 continue;
             }
+            sable[k] = 0;
             rang[k] = r;
             if (r > 0 && c[(r - 1) * ligne + x] == AIR && r > ligneMeilleure) {
                 ligneMeilleure = r;

@@ -1,9 +1,13 @@
 // Empreintes de référence des configurations (issue #33), sans fenêtre.
 //
-// Chaque préréglage doit redonner, pixel pour pixel, la grille de l'ancien
-// moteur dont il porte le nom. Le fichier essais/empreintes-reference.tsv a été
-// produit par les sept anciens moteurs (branche dev, commit f8c2f7c), dans leur
-// mode par défaut et mode coupé ; ce programme rejoue chaque ligne et compare.
+// Le fichier essais/empreintes-reference.tsv fixe la grille attendue de chaque
+// préréglage ; ce programme rejoue chaque ligne et compare. LBM : les lignes
+// viennent de l'ancien moteur (branche dev, commit f8c2f7c), que le préréglage
+// doit redonner pixel pour pixel. Margolus et Pixels : leurs règles ont changé
+// (issues #40 et #44), les lignes ont été relevées sur les nouveaux moteurs
+// avec --ecrire.
+// Quand un changement voulu modifie des grilles, régénérer les lignes
+// concernées avec --ecrire et vérifier que les autres ne bougent pas.
 //
 //   sandboxer-empreintes --verifier essais/empreintes-reference.tsv
 //   sandboxer-empreintes --ecrire [--moteurs config,config]
@@ -19,7 +23,8 @@
 //            (changement d'un réglage à chaud).
 // --verifier échoue (code 1) si une empreinte diffère, si une ligne est en
 // double, ou s'il manque dans le fichier une des simulations que --ecrire
-// produit pour les préréglages déterministes.
+// produit pour les préréglages déterministes. Il vérifie aussi qu'un moteur
+// créé sans valeurs prend bien son premier préréglage.
 #include "configuration.hpp"
 #include "scenes.hpp"
 
@@ -141,6 +146,52 @@ bool attendues(const std::vector<std::string>& ids, std::vector<Ligne>& lignes, 
     return true;
 }
 
+// Contrat : créé sans valeurs, un moteur prend son premier préréglage. Un
+// moteur qui sait relire ses réglages (reglage, facultatif) est comparé valeur
+// par valeur ; tous sont comparés par la grille obtenue après 100 pas, sur la
+// même scène et la même graine, avec et sans les valeurs du premier préréglage.
+// Rend le nombre d'écarts.
+int verifierDefauts() {
+    int echecs = 0;
+    const int w = 64, h = 36;
+    const sbx::Scene s = sbx::construireScene(*sbx::trouverScene("chute"), w, h, 1);
+    const SbxScene contrat = s.contrat();
+    sbx_fixer_fils(1);
+    for (int k = 0; k < sbx_nb_moteurs; ++k) {
+        const SbxMoteur& m = *sbx_moteurs[k];
+        void* defaut = m.creer(&contrat, nullptr);
+        void* premier = m.creer(&contrat, m.prereglages[0].valeurs);
+        if (!defaut || !premier) {
+            ++echecs;
+            std::printf("DEFAUT\t%s\tcréation impossible %s\n", m.id, defaut ? "avec le premier préréglage" : "sans valeurs");
+            if (defaut) m.detruire(defaut);
+            if (premier) m.detruire(premier);
+            continue;
+        }
+        if (m.reglage)
+            for (int i = 0; i < m.nb_reglages; ++i) {
+                const int obtenu = m.reglage(defaut, i, -1), voulu = m.prereglages[0].valeurs[i];
+                if (obtenu == voulu) continue;
+                ++echecs;
+                std::printf("DEFAUT\t%s\t%s\tobtenu %s, préréglage %s : %s\n", m.id, m.reglages[i].id,
+                            obtenu >= 0 && obtenu < m.reglages[i].nb_valeurs ? m.reglages[i].valeurs[obtenu] : "?",
+                            m.prereglages[0].id, m.reglages[i].valeurs[voulu]);
+            }
+        std::vector<std::uint8_t> a(std::size_t(w) * h), b(a.size());
+        m.avancer(defaut, 100);
+        m.avancer(premier, 100);
+        m.materiaux(defaut, a.data());
+        m.materiaux(premier, b.data());
+        if (a != b) {
+            ++echecs;
+            std::printf("DEFAUT\t%s\tgrille différente du préréglage %s après 100 pas\n", m.id, m.prereglages[0].id);
+        }
+        m.detruire(defaut);
+        m.detruire(premier);
+    }
+    return echecs;
+}
+
 std::string cle(const Ligne& l) {
     return l.config + "\t" + l.scene + "\t" + std::to_string(l.largeur) + "\t" + std::to_string(l.hauteur) + "\t" +
            std::to_string(l.fils) + "\t" + l.scenario + "\t" + std::to_string(l.pas);
@@ -222,6 +273,9 @@ int main(int argc, char** argv) {
             ++manquantes;
             std::printf("MANQUE\t%s\n", cle(l).c_str());
         }
+    const int defauts = verifierDefauts();
+    echecs += defauts;
+    std::printf("Préréglage par défaut : %d moteurs créés sans valeurs, %d écarts\n", sbx_nb_moteurs, defauts);
     std::printf("Couverture : %zu références attendues, %d manquantes\n", voulues.size(), manquantes);
     std::printf("%d lignes rejouées, %d échecs\n", lignes, echecs);
     return echecs ? 1 : 0;

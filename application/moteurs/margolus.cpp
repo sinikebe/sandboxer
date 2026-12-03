@@ -5,18 +5,23 @@
 //   surface      non / oui      à chaud         l'eau qu'un jet de sable soulève va à la surface (issue #14)
 //   niveau       aucun / union / flux   à chaud  mise à niveau de l'eau (issue #24)
 //
-// Il remplace quatre anciens moteurs, qui restent disponibles comme préréglages
-// et donnent la même grille qu'avant, pixel pour pixel :
+// Il remplace quatre anciens moteurs, qui restent disponibles comme préréglages :
 //   claude-margolus, cpp-margolus-etat, cpp-flux-tuile, claude-pression.
+// Depuis le changement de règle de #40, leur grille n'est plus celle des
+// anciens moteurs. Tous mettent l'eau à niveau : la mise à niveau est une
+// propriété du liquide, pas un choix de moteur (#40). claude-margolus et
+// cpp-margolus-etat, qui n'en avaient pas, utilisent « union » ; le réglage
+// « aucun » reste disponible pour comparer.
 //
 // Les réglages qui touchent la boucle interne (état, tuiles, marquage de la
 // passe de surface) sont des paramètres de modèle C++ : le test est fait à la
 // compilation, pas à chaque bloc. Les passes (surface, niveau) sont choisies
 // une fois par pas.
 //
-// Une seule règle : la table de transitions vient de regle_bloc (sim.h). La
-// table des permutations (quel pixel va où) en est déduite pour déplacer
-// l'état, et vérifiée contre elle au démarrage.
+// Une seule règle, écrite ici (permutationBloc) : elle dit quel pixel va où.
+// La table de transitions des matériaux en est déduite. Elle diffère de
+// regle_bloc (sim.h, prototypes) par le vol du sable et l'écoulement de l'eau
+// posée, ajoutés pour que les piles et les bosses s'étalent plus vite (#40).
 //
 // Stockage : la grille de matériaux de sim.h (un octet par pixel, bord de
 // roche) dans tous les cas ; avec état, un mot de 32 bits par pixel dans un
@@ -43,46 +48,92 @@ enum { N_AUCUN, N_UNION, N_FLUX, NB_NIVEAUX };
 
 // Paramètres numériques des passes de mise à niveau (valeurs des prototypes).
 enum { UNION_PERIODE = 4, UNION_DEBIT_DIV = 8 };
+// Au repos (voir calme_), une passe de mise à niveau tous les NIVEAU_PERIODE_CALME pas.
+enum { NIVEAU_PERIODE_CALME = 64 };
 enum { FLUX_PERIODE_ACTIVE = 8, FLUX_PERIODE_REPOS = 32, FLUX_DEBIT_DIV = 8, FLUX_SEGMENT_MIN = 16, FLUX_INERTIE = 3 };
 enum { TUILE = 32 };
 
 constexpr std::uint8_t IDENTITE = 0xe4;
 
 // PERMUTATION[s << 4 | aléa] : pour chaque case du bloc (2 bits), la case
-// d'origine du pixel qui s'y trouve après la règle. Mêmes échanges que
-// regle_bloc, en suivant les pixels au lieu des matériaux.
+// d'origine du pixel qui s'y trouve après la règle. La règle n'est écrite
+// qu'ici, en suivant les pixels ; TABLE et INERTE (sim.h) en sont déduites.
 std::uint8_t PERMUTATION[4096];
+// MOUVEMENT[s << 4 | aléa] : bits 0 et 1, les cases du haut où l'eau prend la
+// place d'un grain (LEVE de surface.h) ; bit 2, un pixel a changé de ligne.
+std::uint8_t MOUVEMENT[4096];
+enum { M_LEVE = 3, M_VERTICAL = 4 };
 bool tablesValides = false;
 
+// Probabilités du vol du sable, en quarts (2 bits d'aléa du bloc).
+enum { VOL_AIR = 1, VOL_EAU = 3 };
+
+// Règle d'un bloc 2 × 2 :   0 1   (haut)
+//                           2 3   (bas)
+// 1. vol : un grain de sable seul en haut du bloc, sans rien de solide sous
+//    lui ni à côté, part en diagonale avec une probabilité de VOL_AIR / 4 dans
+//    l'air et de VOL_EAU / 4 dans l'eau. Un grain qui vient de glisser repart
+//    du même côté au pas suivant : le sable qui se détache d'une pile s'en
+//    éloigne au lieu de tomber le long de la paroi, où il empêchait les grains
+//    suivants de glisser (une tour s'écroulait d'un grain par pas) ;
+// 2. chute : dans chaque colonne, le plus dense passe dessous ;
+// 3. glissement : un pixel bloqué glisse en diagonale vers le bas si la case
+//    d'arrivée et la case voisine du haut sont moins denses (talus à 45°) ;
+// 4. écoulement : dans chaque ligne, l'eau échange sa place avec l'air voisin,
+//    toujours si rien n'est tombé ni n'a glissé dans le bloc (eau posée : un
+//    pixel de surface file alors d'un pixel par pas jusqu'au premier creux, au
+//    lieu d'errer), sinon avec une probabilité de 3/4 (2 bits d'aléa par
+//    ligne), qui disperse l'eau qui tombe.
+// Seuls des échanges ont lieu : le nombre de pixels de chaque matériau ne
+// change jamais.
 std::uint8_t permutationBloc(unsigned s, unsigned alea) {
     std::array<std::uint8_t, 4> src{0, 1, 2, 3};
     const auto mat = [&](int c) { return std::uint8_t((s >> (2 * src[c])) & 3u); };
     const auto coule = [&](int a, int b) { return coule_dans(mat(a), mat(b)); };
-    if (coule(0, 2)) std::swap(src[0], src[2]);
-    if (coule(1, 3)) std::swap(src[1], src[3]);
-    if (coule(0, 3) && coule(0, 1)) std::swap(src[0], src[3]);
-    else if (coule(1, 2) && coule(1, 0)) std::swap(src[1], src[2]);
-    if ((alea & 3u) && eau_et_air(mat(0), mat(1))) std::swap(src[0], src[1]);
-    if (((alea >> 2) & 3u) && eau_et_air(mat(2), mat(3))) std::swap(src[2], src[3]);
+    const auto libre = [&](int c) { return mat(c) == AIR || mat(c) == EAU; };
+    const auto vol = [&](int grain, int voisin, int dessous, int diagonale) {
+        if (mat(grain) != SABLE || !libre(voisin) || !libre(dessous) || !libre(diagonale)) return false;
+        if (int(alea & 3u) >= (mat(diagonale) == AIR ? VOL_AIR : VOL_EAU)) return false;
+        std::swap(src[grain], src[diagonale]);
+        return true;
+    };
+    bool bouge = vol(0, 1, 2, 3) || vol(1, 0, 3, 2);
+    if (!bouge) {
+        if (coule(0, 2)) { std::swap(src[0], src[2]); bouge = true; }
+        if (coule(1, 3)) { std::swap(src[1], src[3]); bouge = true; }
+        if (coule(0, 3) && coule(0, 1)) { std::swap(src[0], src[3]); bouge = true; }
+        else if (coule(1, 2) && coule(1, 0)) { std::swap(src[1], src[2]); bouge = true; }
+    }
+    const bool sur = !bouge;
+    if ((sur || (alea & 3u)) && eau_et_air(mat(0), mat(1))) std::swap(src[0], src[1]);
+    if ((sur || ((alea >> 2) & 3u)) && eau_et_air(mat(2), mat(3))) std::swap(src[2], src[3]);
     return std::uint8_t(src[0] | src[1] << 2 | src[2] << 4 | src[3] << 6);
 }
 
 void construireTables() {
     static bool fait = false;
     if (fait) return;
-    construire_table();
-    construire_surface();
     bool ok = true;
-    for (unsigned i = 0; i < 4096; ++i) {
-        const unsigned s = i >> 4;
-        const std::uint8_t p = permutationBloc(s, i & 15u);
-        PERMUTATION[i] = p;
-        unsigned r = 0;
-        for (int c = 0; c < 4; ++c) r |= ((s >> (2 * ((p >> (2 * c)) & 3u))) & 3u) << (2 * c);
-        // La permutation redonne la table, et un bloc dont les matériaux ne
-        // changent pas ne déplace aucun pixel.
-        ok &= r == TABLE[i] && ((p == IDENTITE) == (TABLE[i] == s));
+    for (unsigned s = 0; s < 256; ++s) {
+        bool inerte = true;
+        for (unsigned alea = 0; alea < 16; ++alea) {
+            const unsigned i = s << 4 | alea;
+            const std::uint8_t p = permutationBloc(s, alea);
+            PERMUTATION[i] = p;
+            unsigned r = 0;
+            for (int c = 0; c < 4; ++c) r |= ((s >> (2 * ((p >> (2 * c)) & 3u))) & 3u) << (2 * c);
+            TABLE[i] = std::uint8_t(r);
+            // Un pixel change de ligne si une case reçoit un pixel de l'autre ligne.
+            bool vertical = false;
+            for (int c = 0; c < 4; ++c) vertical |= (((p >> (2 * c)) & 3u) >> 1) != unsigned(c >> 1);
+            MOUVEMENT[i] = std::uint8_t(leve_bloc(s, r) | (vertical ? M_VERTICAL : 0));
+            inerte &= r == s;
+            // Un bloc dont les matériaux ne changent pas ne déplace aucun pixel.
+            ok &= (p == IDENTITE) == (r == s);
+        }
+        INERTE[s] = inerte;
     }
+    construire_surface();
     tablesValides = ok;
     fait = true;
 }
@@ -145,11 +196,22 @@ public:
             const int phase = int(pas & 1u);
             if (niveau_ == N_FLUX && !fileFlux_.empty()) fluxLocal();
             const long cas = surface_ ? blocs<true>(sel, phase) : blocs<false>(sel, phase);
-            if (cas) placerEauSoulevee(pas, cas);
+            if (cas) placerEauSoulevee(pas);
+            // Au repos, la passe est suspendue : une passe qui n'a rien déplacé
+            // ne déplacera rien non plus tant qu'aucun pixel n'a changé de ligne.
+            // Une passe de sûreté reste faite tous les NIVEAU_PERIODE_CALME pas.
+            const bool attendre = calme_ && pas - dernierePasse_ < NIVEAU_PERIODE_CALME;
             if (niveau_ == N_UNION) {
-                if (pas % UNION_PERIODE == 0) passeUnion(pas);
+                if (pas % UNION_PERIODE == 0 && !attendre) {
+                    calme_ = passeUnion(pas) == 0;
+                    dernierePasse_ = pas;
+                }
             } else if (niveau_ == N_FLUX && --compteFlux_ <= 0) {
-                passeFlux();
+                if (!attendre) {
+                    passeFlux();
+                    calme_ = derniersTransferts_ == 0;
+                    dernierePasse_ = pas;
+                }
                 compteFlux_ = derniersTransferts_ ? FLUX_PERIODE_ACTIVE : FLUX_PERIODE_REPOS;
             }
         }
@@ -169,7 +231,7 @@ public:
                 pose = true;
             }
         // Un dépôt peut rompre l'équilibre : la passe de flux repasse bientôt.
-        if (pose) compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE);
+        if (pose) { compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE); calme_ = false; }
     }
 
     void materiaux(std::uint8_t* sortie) override {
@@ -212,6 +274,7 @@ public:
                 if (v == N_FLUX) { preparerFlux(); compteFlux_ = 1; }
                 else fileFlux_.clear();
                 niveau_ = v;
+                calme_ = false;
             }
             return niveau_;
         }
@@ -254,8 +317,9 @@ private:
         std::uint8_t* const lignes = lignes_.data();
         std::uint32_t* const e = etat_.data();
         long cas = 0;
+        int vertical = 0;
         // Un bloc : rend 0 (inerte), 1 (aurait pu bouger), 2 (a bougé).
-        auto bloc = [=](std::uint8_t* l0, std::uint8_t* l1, int x, int y, long& n, int& marque) -> int {
+        auto bloc = [=](std::uint8_t* l0, std::uint8_t* l1, int x, int y, long& n, int& marque, int& vert) -> int {
             const std::uint32_t s = l0[x] | l0[x + 1] << 2 | l1[x] << 4 | l1[x + 1] << 6;
             if (INERTE[s]) return 0;
             const std::uint32_t i = s << 4 | alea_bloc(sel, std::uint32_t(y * L + x));
@@ -271,9 +335,11 @@ private:
                     e0[0] = v[p & 3]; e0[1] = v[(p >> 2) & 3]; e0[L] = v[(p >> 4) & 3]; e0[L + 1] = v[p >> 6];
                 }
             }
-            if (Marquer && LEVE[i]) {
-                if (LEVE[i] & 1u) { leve[y * L + x] = 1; ++n; }
-                if (LEVE[i] & 2u) { leve[y * L + x + 1] = 1; ++n; }
+            const std::uint8_t mouvement = MOUVEMENT[i];
+            vert |= mouvement;
+            if (Marquer && (mouvement & M_LEVE)) {
+                if (mouvement & 1u) { leve[y * L + x] = 1; ++n; }
+                if (mouvement & 2u) { leve[y * L + x + 1] = 1; ++n; }
                 marque = 1;
             }
             return 2;
@@ -281,12 +347,12 @@ private:
         if constexpr (!Tuiles) {
             const int hp = g_.hp;
 #ifdef _OPENMP
-            #pragma omp parallel for schedule(static) reduction(+:cas)
+            #pragma omp parallel for schedule(static) reduction(+:cas) reduction(|:vertical)
 #endif
             for (int y = phase; y < hp - 1; y += 2) {
                 std::uint8_t *l0 = c + y * L, *l1 = l0 + L;
                 int marque = 0;
-                for (int x = phase; x + 1 < L; x += 2) bloc(l0, l1, x, y, cas, marque);
+                for (int x = phase; x + 1 < L; x += 2) bloc(l0, l1, x, y, cas, marque, vertical);
                 if (Marquer && marque) lignes[y] = 1;
             }
         } else {
@@ -300,7 +366,7 @@ private:
 #endif
             int visitees = 0;
 #ifdef _OPENMP
-            #pragma omp parallel for schedule(dynamic, 4) if (nbActives >= 64) reduction(+:cas, visitees)
+            #pragma omp parallel for schedule(dynamic, 4) if (nbActives >= 64) reduction(+:cas, visitees) reduction(|:vertical)
 #endif
             for (int t = 0; t < nb; ++t) {
                 Changement ch{};
@@ -313,7 +379,7 @@ private:
                     for (int y = haut + phase; y < bas; y += 2) {
                         std::uint8_t *l0 = c + y * L, *l1 = l0 + L;
                         for (int x = gauche + phase; x < droite; x += 2) {
-                            const int resultat = bloc(l0, l1, x, y, cas, marque);
+                            const int resultat = bloc(l0, l1, x, y, cas, marque, vertical);
                             if (!resultat) continue;
                             ch.peutBouger = true;
                             if (resultat == 2) {
@@ -342,23 +408,25 @@ private:
             }
             visitees_ = visitees;
         }
+        if (vertical & M_VERTICAL) calme_ = false;
         return cas;
     }
 
-    // ---- passe de surface (surface.h) : même ordre et même résultat que
-    // placer_eau_soulevee, avec l'état et le réveil des tuiles en plus ----
-    void placerEauSoulevee(std::uint32_t pas, long cas) {
+    // ---- passe de surface (surface.h) : même ordre que placer_eau_soulevee,
+    // avec l'état et le réveil des tuiles en plus ----
+    void placerEauSoulevee(std::uint32_t pas) {
         const std::uint32_t sel = sel_surface(graine_, pas);
         const int L = g_.ligne, w = g_.w, h = g_.h;
         std::uint8_t* c0 = cellule(&g_, 0, 0);
         std::uint8_t* leve = leve_.data();
-        long budget = long(BUDGET_SURFACE) * w;
-        const bool sauter = cas * CAS_PAR_COLONNE > w;
+        // Relève les cas à traiter : l'eau soulevée qui n'a pas d'eau au-dessus
+        // d'elle. Sous l'eau (grains qui coulent ou volent dans un bassin), il
+        // n'y a rien à faire et ces cases ne comptent pas dans la limite.
+        candidats_.clear();
         for (int y = 1; y <= h; ++y) {
             if (!lignes_[y]) continue;
             lignes_[y] = 0;
             std::uint8_t* l = leve + y * L;
-            if (sauter) { std::memset(l, 0, std::size_t(L)); continue; }
             for (int x = 1; x <= w; ++x) {
                 if (!(x & 7)) {
                     std::uint64_t mot;
@@ -366,25 +434,32 @@ private:
                 }
                 if (!l[x]) continue;
                 l[x] = 0;
-                int haut;
-                const int d = destination_eau_soulevee(c0, L, w, h, x - 1, y - 1, sel, &haut, &budget);
-                if (d < 0) continue;
-                // Rotation : l'eau va en d, le jet descend d'une case, l'air de d
-                // prend la place du haut du jet.
-                c0[d] = EAU;
-                for (int r = y - 1; r > haut; --r) c0[r * L + x - 1] = SABLE;
-                c0[haut * L + x - 1] = AIR;
-                if (Etat) {
-                    std::uint32_t* e0 = etat_.data() + L + 1;
-                    const std::uint32_t eau = e0[(y - 1) * L + x - 1], air = e0[d];
-                    e0[d] = eau;
-                    for (int r = y - 1; r > haut; --r) e0[r * L + x - 1] = e0[(r - 1) * L + x - 1];
-                    e0[haut * L + x - 1] = air;
-                }
-                if (Tuiles) {
-                    for (int r = haut; r <= y - 1; ++r) reveiller(x, r + 1);
-                    reveiller(d % L + 1, d / L + 1);
-                }
+                if (g_.c[(y - 1) * L + x] != EAU) candidats_.push_back(y * L + x);
+            }
+        }
+        if (long(candidats_.size()) * CAS_PAR_COLONNE > w) return;
+        long budget = long(BUDGET_SURFACE) * w;
+        for (const int cas : candidats_) {
+            const int x = cas % L, y = cas / L;
+            int haut;
+            const int d = destination_eau_soulevee(c0, L, w, h, x - 1, y - 1, sel, &haut, &budget);
+            if (d < 0) continue;
+            // Rotation : l'eau va en d, le jet descend d'une case, l'air de d
+            // prend la place du haut du jet.
+            calme_ = false;
+            c0[d] = EAU;
+            for (int r = y - 1; r > haut; --r) c0[r * L + x - 1] = SABLE;
+            c0[haut * L + x - 1] = AIR;
+            if (Etat) {
+                std::uint32_t* e0 = etat_.data() + L + 1;
+                const std::uint32_t eau = e0[(y - 1) * L + x - 1], air = e0[d];
+                e0[d] = eau;
+                for (int r = y - 1; r > haut; --r) e0[r * L + x - 1] = e0[(r - 1) * L + x - 1];
+                e0[haut * L + x - 1] = air;
+            }
+            if (Tuiles) {
+                for (int r = haut; r <= y - 1; ++r) reveiller(x, r + 1);
+                reveiller(d % L + 1, d / L + 1);
             }
         }
     }
@@ -416,16 +491,17 @@ private:
         return true;
     }
 
-    void passeUnion(std::uint32_t pas) {
+    int passeUnion(std::uint32_t pas) {
         const int n = pas_pression(&p_, &g_, graine_, pas);
         deplaces_ += n;
-        if (!(Etat || Tuiles)) return;
+        if (!(Etat || Tuiles)) return n;
         const int L = g_.ligne;
         for (int k = 0; k < n; ++k) {
             const int de = journal_[2 * k], vers = journal_[2 * k + 1];
             if (Etat) std::swap(etat_[de], etat_[vers]);
             if (Tuiles) { reveiller(de % L, de / L); reveiller(vers % L, vers / L); }
         }
+        return n;
     }
 
     // ---- niveau « flux » : flux par segments avec inertie (reprise de
@@ -460,6 +536,7 @@ private:
             if (la == AIR) {
                 if (c[cible + L] == AIR) continue;
                 echangerEauAir(cell, cible);
+                calme_ = false;
             } else if (la != EAU) continue;
             const int reste = v - direction;
             if (reste) {
@@ -559,6 +636,11 @@ private:
     std::uint32_t graine_ = 1, pas_ = 0;
     bool surface_ = true;
     int niveau_ = N_AUCUN;
+    // Vrai tant que la dernière passe de mise à niveau n'a rien déplacé et que,
+    // depuis, aucun pixel n'a changé de ligne (règle, passe de surface, élan du
+    // flux, pinceau). Des pixels de surface qui filent à plat ne le remettent pas à faux.
+    bool calme_ = false;
+    std::uint32_t dernierePasse_ = 0;
 
     int colonnes_ = 0, rangees_ = 0, visitees_ = 0;
     std::array<std::vector<std::uint8_t>, 2> actives_;
@@ -570,7 +652,7 @@ private:
     long deplaces_ = 0;
 
     std::vector<Segment> segments_;
-    std::vector<int> sources_, destinations_, fileFlux_, suivantFlux_;
+    std::vector<int> sources_, destinations_, fileFlux_, suivantFlux_, candidats_;
     std::vector<std::uint8_t> visite_, marqueFlux_, instantane_;
     std::vector<std::int8_t> vitesse_;
     std::uint8_t tamponVisite_ = 0, tamponFlux_ = 0;
@@ -591,8 +673,8 @@ const SbxReglage REGLAGES[NB_REGLAGES] = {
     {"niveau", "MISE A NIVEAU", NB_NIVEAUX, NIVEAUX, L_NIVEAUX, 1},
 };
 //                                     état tuiles surface niveau
-const int V_CLAUDE_MARGOLUS[] = {0, 0, 1, N_AUCUN};
-const int V_CPP_MARGOLUS_ETAT[] = {1, 1, 1, N_AUCUN};
+const int V_CLAUDE_MARGOLUS[] = {0, 0, 1, N_UNION};
+const int V_CPP_MARGOLUS_ETAT[] = {1, 1, 1, N_UNION};
 const int V_CPP_FLUX_TUILE[] = {1, 1, 1, N_FLUX};
 const int V_CLAUDE_PRESSION[] = {0, 0, 0, N_UNION};
 const SbxPrereglage PREREGLAGES[] = {
@@ -632,6 +714,6 @@ extern "C" const SbxMoteur sbx_moteur_margolus = {
     "margolus", "MARGOLUS", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
     NB_REGLAGES, REGLAGES, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
-    "union : periode 4, debit 1/8 ; flux : periode 8 (32 au repos), debit 1/8, segment 16, inertie 3",
+    "union : periode 4, debit 1/8 ; flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas)",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage
 };
