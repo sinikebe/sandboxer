@@ -1,14 +1,22 @@
 #pragma once
 #include "rock.hpp"
 #include <Box2D/Box2D.h>
+#include <deque>
 
-namespace liquid {
+namespace multi {
 struct Grain {
     b2Body *body;
     int64_t pixels;
     double mass, energy, inertia;
     float fluidContactWeight;
 
+    bool contains(Vec position) const {
+        const b2Vec2 p{float(position.x), float(position.y)};
+        for (auto *f = body->GetFixtureList(); f; f = f->GetNext())
+            if (f->TestPoint(p))
+                return true;
+        return false;
+    }
     double temperature(double gravity, int height) const {
         const double kinetic = .5 * (mass * body->GetLinearVelocity().LengthSquared() +
                                      inertia * body->GetAngularVelocity() * body->GetAngularVelocity());
@@ -20,7 +28,7 @@ struct Grain {
 class Grains : public b2ContactListener {
     const multi::Domain &domain;
     b2World &simulation;
-    std::vector<Grain> grains; // Storage stays fixed: Box2D holds pointers to these entries.
+    std::deque<Grain> grains; // Bodies retain stable pointers as the brush adds grains.
     const double particleDiameter;
     uint32_t orientation;
     b2PolygonShape prototype;
@@ -69,7 +77,8 @@ class Grains : public b2ContactListener {
         double perimeter = 0;
         for (int i = 0; i < shape.m_count; ++i)
             perimeter += (shape.m_vertices[i] - shape.m_vertices[(i + 1) % shape.m_count]).Length();
-        const double halo = .5 * perimeter * particleDiameter + multi::pi * particleDiameter * particleDiameter / 3.;
+        const double halo =
+            .5 * perimeter * particleDiameter + multi::pi * particleDiameter * particleDiameter / 3.;
         grain.fluidContactWeight = float(data.mass / (data.mass + halo));
         grain.body = body;
         grain.inertia = body->GetInertia() - body->GetMass() * body->GetLocalCenter().LengthSquared();
@@ -82,7 +91,6 @@ class Grains : public b2ContactListener {
 
     Grains(const multi::Domain &d, b2World &world, uint32_t seed, double diameter)
         : domain(d), simulation(world), particleDiameter(diameter), orientation(seed), bins(d.nx * d.ny) {
-        grains.reserve(limit());
         const b2Vec2 vertices[] = {{-.55f, -.25f}, {-.32f, -.48f}, {.42f, -.40f},
                                    {.55f, .25f},   {.32f, .48f},   {-.42f, .40f}};
         prototype.Set(vertices, 6);
@@ -123,24 +131,31 @@ class Grains : public b2ContactListener {
         shape.m_radius = float(std::min({.5 * b2_linearSlop, .05 * hx, .05 * hy}));
         create(multi::point(domain, pos, n, density, source.heat / n, gravity), shape, 0);
     }
+
   private:
     // A long layer only a few cells thick would otherwise consist of a handful
     // of broad, aligned faces. Count the local span on both axes to identify it.
     static bool thinLayer(const std::vector<SourceBatch> &cells, int cols, int rows, int x, int y) {
         constexpr int widthLimit = 4;
-        struct Span { int cells; bool freeEnds; };
+        struct Span {
+            int cells;
+            bool freeEnds;
+        };
         auto span = [&](int vx, int vy) {
             Span result{1, true};
             for (int direction : {-1, 1}) {
                 int i = x + direction * vx, j = y + direction * vy;
                 while (i >= 0 && i < cols && j >= 0 && j < rows) {
-                    if (!cells[j * cols + i].count) break;
-                    if (++result.cells > widthLimit) return result;
+                    if (!cells[j * cols + i].count)
+                        break;
+                    if (++result.cells > widthLimit)
+                        return result;
                     i += direction * vx;
                     j += direction * vy;
                 }
                 // The world edge or a rock partition supports that side of a bed.
-                if (i < 0 || i >= cols || j < 0 || j >= rows) result.freeEnds = false;
+                if (i < 0 || i >= cols || j < 0 || j >= rows)
+                    result.freeEnds = false;
             }
             return result;
         };
@@ -148,31 +163,37 @@ class Grains : public b2ContactListener {
         return (horizontal.freeEnds && horizontal.cells <= widthLimit && vertical.cells > widthLimit) ||
                (vertical.freeEnds && vertical.cells <= widthLimit && horizontal.cells > widthLimit);
     }
-    void subdivide(const SourceBatch &cell, const SbxScene &scene, std::vector<SourceBatch> &inputs) const {
-        constexpr int divisions = 3;
-        SourceBatch fine[divisions * divisions]{};
+    void subdivide(const SourceBatch &cell, const SbxScene &scene, std::vector<SourceBatch> &inputs,
+                   int group, int startX, int startY, int divisions) const {
+        std::vector<SourceBatch> fine(divisions * divisions);
         const auto bounds = cell.bounds;
         for (int y = bounds.y0; y < bounds.y1; ++y)
             for (int x = bounds.x0; x < bounds.x1; ++x) {
                 const size_t i = size_t(y) * domain.width + x;
-                if (scene.materiaux[i] != SBX_SABLE) continue;
+                if (scene.materiaux[i] != SBX_SABLE)
+                    continue;
                 const auto p = domain.position(x, y);
-                const int col = int(p.x * divisions) % divisions, row = int(p.y * divisions) % divisions;
+                const int col = std::clamp((int(p.x * divisions) - startX * divisions) / group, 0,
+                                           divisions - 1),
+                          row = std::clamp((int(p.y * divisions) - startY * divisions) / group, 0,
+                                           divisions - 1);
                 fine[row * divisions + col].add(x, y, p, scene.temperature ? scene.temperature[i] : 200);
             }
         for (const auto &part : fine)
-            if (part.count) inputs.push_back(part);
+            if (part.count)
+                inputs.push_back(part);
     }
 
   public:
-    void load(const SbxScene &scene, const RockLayout &rock, double gravity) {
+    void load(const SbxScene &scene, const RockLayout &rock, double gravity, int group = 1,
+              int divisions = 3) {
         // A cell can contain grains on both sides of the same thin wall.
         std::vector<SourceBatch> inputs;
         for (const auto r : rock.open) {
             const int first = domain.index(domain.position(r.x0, r.y0));
             const int last = domain.index(domain.position(r.x1 - 1, r.y1 - 1));
-            const int cols = last % domain.nx - first % domain.nx + 1,
-                      rows = last / domain.nx - first / domain.nx + 1;
+            const int x0 = first % domain.nx, y0 = first / domain.nx;
+            const int cols = (last % domain.nx - x0) / group + 1, rows = (last / domain.nx - y0) / group + 1;
             std::vector<SourceBatch> cells(cols * rows);
             for (int y = r.y0; y < r.y1; ++y)
                 for (int x = r.x0; x < r.x1; ++x) {
@@ -181,20 +202,20 @@ class Grains : public b2ContactListener {
                         continue;
                     const auto p = domain.position(x, y);
                     const int k = domain.index(p);
-                    cells[(k / domain.nx - first / domain.nx) * cols + k % domain.nx - first % domain.nx].add(
+                    cells[(k / domain.nx - y0) / group * cols + (k % domain.nx - x0) / group].add(
                         x, y, p, scene.temperature ? scene.temperature[i] : 200);
                 }
             for (int i = 0; i < cols * rows; ++i) {
                 const auto &cell = cells[i];
-                if (!cell.count) continue;
+                if (!cell.count)
+                    continue;
                 if (thinLayer(cells, cols, rows, i % cols, i / cols))
-                    subdivide(cell, scene, inputs);
+                    subdivide(cell, scene, inputs, group, x0 + (i % cols) * group, y0 + (i / cols) * group,
+                              divisions);
                 else
                     inputs.push_back(cell);
             }
         }
-        // Reserve before publishing any pointers to Box2D in a fragmented scene.
-        grains.reserve(std::max(limit(), inputs.size()));
         for (const auto &c : inputs)
             fitted(c, gravity);
     }
@@ -203,7 +224,14 @@ class Grains : public b2ContactListener {
             bin.clear();
         for (const auto &g : grains) {
             b2AABB bounds;
-            g.body->GetFixtureList()->GetShape()->ComputeAABB(&bounds, g.body->GetTransform(), 0);
+            const auto &xf = g.body->GetTransform();
+            auto *fixture = g.body->GetFixtureList();
+            fixture->GetShape()->ComputeAABB(&bounds, xf, 0);
+            for (fixture = fixture->GetNext(); fixture; fixture = fixture->GetNext()) {
+                b2AABB part;
+                fixture->GetShape()->ComputeAABB(&part, xf, 0);
+                bounds.Combine(part);
+            }
             const int x0 = std::max(0, int(std::floor(bounds.lowerBound.x)));
             const int y0 = std::max(0, int(std::floor(bounds.lowerBound.y)));
             const int x1 = std::min(domain.nx - 1, int(std::floor(bounds.upperBound.x)));
@@ -214,56 +242,118 @@ class Grains : public b2ContactListener {
         }
     }
     const Grain *at(multi::Vec pos) const {
-        const b2Vec2 point{float(pos.x), float(pos.y)};
         for (const Grain *grain : bins[domain.index(pos)])
-            if (grain->body->GetFixtureList()->TestPoint(point))
+            if (grain->contains(pos))
                 return grain;
         return nullptr;
     }
-    void draw(uint8_t *out) const {
-        for (const auto &g : grains) {
-            const auto *fixture = g.body->GetFixtureList();
-            const auto &shape = *static_cast<const b2PolygonShape *>(fixture->GetShape());
-            const auto &xf = g.body->GetTransform();
-            b2Vec2 vertices[b2_maxPolygonVertices];
-            float low = float(domain.ny), high = 0;
-            for (int i = 0; i < shape.m_count; ++i) {
-                vertices[i] = b2Mul(xf, shape.m_vertices[i]);
-                low = std::min(low, vertices[i].y);
-                high = std::max(high, vertices[i].y);
-            }
-            const int y0 = std::max(0, int(std::floor(low * domain.dy - .5)));
-            const int y1 = std::min(domain.height - 1, int(std::ceil(high * domain.dy - .5)));
-            for (int y = y0; y <= y1; ++y) {
-                const double row = (y + .5) / domain.dy;
-                double left = domain.nx, right = 0;
-                for (int i = 0; i < shape.m_count; ++i) {
-                    const auto a = vertices[i], b = vertices[(i + 1) % shape.m_count];
-                    if (row < std::min(a.y, b.y) - 1e-5 || row > std::max(a.y, b.y) + 1e-5)
-                        continue;
-                    if (a.y == b.y) {
-                        left = std::min(left, double(std::min(a.x, b.x)));
-                        right = std::max(right, double(std::max(a.x, b.x)));
-                    } else {
-                        const double t = std::clamp((row - a.y) / (b.y - a.y), 0., 1.);
-                        const double x = a.x + t * (b.x - a.x);
-                        left = std::min(left, x);
-                        right = std::max(right, x);
-                    }
-                }
-                int x0 = std::max(0, int(std::floor(left * domain.dx - .5)) - 1);
-                int x1 = std::min(domain.width - 1, int(std::ceil(right * domain.dx - .5)) + 1);
-                auto inside = [&](int x) {
-                    return fixture->TestPoint({float((x + .5) / domain.dx), float(row)});
-                };
-                while (x0 <= x1 && !inside(x0))
-                    ++x0;
-                while (x0 <= x1 && !inside(x1))
-                    --x1;
-                if (x0 <= x1)
-                    std::fill_n(out + size_t(y) * domain.width + x0, x1 - x0 + 1, SBX_SABLE);
-            }
+
+  private:
+    void drawFixture(const b2Fixture *fixture, uint8_t *out) const {
+        const auto &shape = *static_cast<const b2PolygonShape *>(fixture->GetShape());
+        const auto &xf = fixture->GetBody()->GetTransform();
+        b2Vec2 vertices[b2_maxPolygonVertices];
+        float low = float(domain.ny), high = 0;
+        for (int i = 0; i < shape.m_count; ++i) {
+            vertices[i] = b2Mul(xf, shape.m_vertices[i]);
+            low = std::min(low, vertices[i].y);
+            high = std::max(high, vertices[i].y);
         }
+        const int y0 = std::max(0, int(std::floor(low * domain.dy - .5)));
+        const int y1 = std::min(domain.height - 1, int(std::ceil(high * domain.dy - .5)));
+        for (int y = y0; y <= y1; ++y) {
+            const double row = (y + .5) / domain.dy;
+            double left = domain.nx, right = 0;
+            for (int i = 0; i < shape.m_count; ++i) {
+                const auto a = vertices[i], b = vertices[(i + 1) % shape.m_count];
+                if (row < std::min(a.y, b.y) - 1e-5 || row > std::max(a.y, b.y) + 1e-5)
+                    continue;
+                if (a.y == b.y) {
+                    left = std::min(left, double(std::min(a.x, b.x)));
+                    right = std::max(right, double(std::max(a.x, b.x)));
+                } else {
+                    const double t = std::clamp((row - a.y) / (b.y - a.y), 0., 1.);
+                    const double x = a.x + t * (b.x - a.x);
+                    left = std::min(left, x);
+                    right = std::max(right, x);
+                }
+            }
+            int x0 = std::max(0, int(std::floor(left * domain.dx - .5)) - 1);
+            int x1 = std::min(domain.width - 1, int(std::ceil(right * domain.dx - .5)) + 1);
+            auto inside = [&](int x) {
+                return fixture->TestPoint({float((x + .5) / domain.dx), float(row)});
+            };
+            while (x0 <= x1 && !inside(x0))
+                ++x0;
+            while (x0 <= x1 && !inside(x1))
+                --x1;
+            if (x0 <= x1)
+                std::fill_n(out + size_t(y) * domain.width + x0, x1 - x0 + 1, SBX_SABLE);
+        }
+    }
+
+  public:
+    void draw(uint8_t *out) const {
+        for (const auto &g : grains)
+            for (auto *f = g.body->GetFixtureList(); f; f = f->GetNext())
+                drawFixture(f, out);
+    }
+    const Grain *paint(const std::vector<PixelRect> &rects, double gravity, double temp) {
+        int64_t count = 0;
+        Vec sum{};
+        for (const auto &r : rects) {
+            const int64_t n = int64_t(r.x1 - r.x0) * (r.y1 - r.y0);
+            sum += Vec{.5 * (r.x0 + r.x1) / domain.dx, .5 * (r.y0 + r.y1) / domain.dy} * double(n);
+            count += n;
+        }
+        const Vec center = sum / double(count);
+        const auto p = point(domain, center, count, density, temp, gravity);
+        b2BodyDef def;
+        def.type = b2_dynamicBody;
+        def.position.Set(float(center.x), float(center.y));
+        grains.push_back({nullptr, count, p.mass, p.energy, 0, 1});
+        auto &g = grains.back();
+        g.body = simulation.CreateBody(&def);
+        for (const auto &r : rects) {
+            const double hx = .5 * (r.x1 - r.x0) / domain.dx, hy = .5 * (r.y1 - r.y0) / domain.dy;
+            const b2Vec2 offset{float(.5 * (r.x0 + r.x1) / domain.dx - center.x),
+                                float(.5 * (r.y0 + r.y1) / domain.dy - center.y)};
+            b2PolygonShape shape;
+            shape.SetAsBox(float(hx), float(hy), offset, 0);
+            shape.m_radius = float(std::min({.5 * b2_linearSlop, .05 * hx, .05 * hy}));
+            b2FixtureDef fixture;
+            fixture.shape = &shape;
+            fixture.density = float(density);
+            fixture.friction = friction;
+            g.body->CreateFixture(&fixture);
+        }
+        g.inertia = g.body->GetInertia() - g.body->GetMass() * g.body->GetLocalCenter().LengthSquared();
+        g.body->SetUserData(&g);
+        return &g;
+    }
+    template <class F> void forEach(F apply) {
+        for (auto &grain : grains)
+            apply(grain);
+    }
+    void addWalls(const RockLayout &rock) {
+        b2BodyDef def;
+        b2Body *body = simulation.CreateBody(&def);
+        auto box = [&](double x, double y, double hx, double hy) {
+            b2PolygonShape shape;
+            shape.SetAsBox(float(hx), float(hy), {float(x), float(y)}, 0);
+            b2FixtureDef fixture;
+            fixture.shape = &shape;
+            fixture.friction = friction;
+            body->CreateFixture(&fixture);
+        };
+        const double w = domain.nx, h = domain.ny;
+        box(-.5, h / 2, .5, h / 2 + 1);
+        box(w + .5, h / 2, .5, h / 2 + 1);
+        box(w / 2, -.5, w / 2, .5);
+        box(w / 2, h + .5, w / 2, .5);
+        for (auto r : rock.solid)
+            box(.5 * (r.x0 + r.x1) / domain.dx, .5 * (r.y0 + r.y1) / domain.dy,
+                .5 * (r.x1 - r.x0) / domain.dx, .5 * (r.y1 - r.y0) / domain.dy);
     }
     size_t size() const { return grains.size(); }
     template <class F> void visit(F sample) const {
@@ -284,4 +374,4 @@ class Grains : public b2ContactListener {
         }
     }
 };
-} // namespace liquid
+} // namespace multi

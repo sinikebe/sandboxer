@@ -1,10 +1,12 @@
 #pragma once
-#include "grains.hpp"
+#include "../multiphase/rigid_grains.hpp"
 #include "water_field.hpp"
 #include <map>
 #include <new>
 
 namespace liquid {
+using multi::Grain;
+using multi::Grains;
 using multi::Vec;
 inline Vec vec(b2Vec2 v) { return {v.x, v.y}; }
 struct Parcel {
@@ -71,26 +73,6 @@ class World {
     static double particleDiameter(const multi::Domain &d) {
         const double samples = std::min(2., d.dx) * std::min(2., d.dy);
         return 4. / (3. * std::sqrt(samples));
-    }
-    void walls() {
-        b2BodyDef def;
-        b2Body *body = simulation.CreateBody(&def);
-        auto box = [&](double x, double y, double hx, double hy) {
-            b2PolygonShape shape;
-            shape.SetAsBox(float(hx), float(hy), {float(x), float(y)}, 0);
-            b2FixtureDef fixture;
-            fixture.shape = &shape;
-            fixture.friction = Grains::friction;
-            body->CreateFixture(&fixture);
-        };
-        const double w = domain.nx, h = domain.ny;
-        box(-.5, h / 2, .5, h / 2 + 1);
-        box(w + .5, h / 2, .5, h / 2 + 1);
-        box(w / 2, -.5, w / 2, .5);
-        box(w / 2, h + .5, w / 2, .5);
-        for (auto r : rock.solid)
-            box(.5 * (r.x0 + r.x1) / domain.dx, .5 * (r.y0 + r.y1) / domain.dy,
-                .5 * (r.x1 - r.x0) / domain.dx, .5 * (r.y1 - r.y0) / domain.dy);
     }
     void addWater(const multi::Point &p) {
         b2ParticleDef def;
@@ -246,7 +228,7 @@ class World {
         : domain(s, 72, 42), rock(domain), simulation({0, float(gravity)}),
           sand(domain, simulation, s.graine, particleDiameter(domain)), field(domain, !rock.solid.empty()),
           dilute(domain.initial.size()) {
-        walls();
+        sand.addWalls(rock);
         std::vector<multi::Point> water;
         if (rock.solid.empty()) {
             water = multi::stratified(domain, s, SBX_EAU, 1., gravity);

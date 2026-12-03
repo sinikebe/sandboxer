@@ -7,7 +7,7 @@ namespace cfd {
 // Different sides of a wall never share storage, even before the first step.
 class FluidGrid {
     const multi::Domain &d;
-    std::vector<int> owners, xEdges, yEdges;
+    std::vector<int> owners, xEdges, yEdges, first;
 
     static std::vector<int> boundaries(int pixels, int cells, double spacing) {
         std::vector<int> edges(cells + 1);
@@ -31,71 +31,96 @@ class FluidGrid {
         double length, invDistance, shareA, shareB;
     };
 
+    struct TimeLevel {
+        std::vector<int> faces, cells;
+    };
+    std::vector<TimeLevel> schedule;
     std::vector<Patch> patches;
     std::vector<Face> faces;
-    int substeps = 1;
-    bool fitted() const { return !owners.empty(); }
-    int size() const { return fitted() ? int(patches.size()) : d.nx * d.ny; }
+    int size() const { return int(patches.size()); }
 
     FluidGrid(const multi::Domain &domain, double signalTravel) : d(domain) {
-        if (std::none_of(d.initial.begin(), d.initial.end(),
-                         [](const auto &c) { return c.count[SBX_ROCHE] > 0; }))
-            return;
-        owners.assign(d.rock.size(), -1);
+        if (d.hasRock)
+            owners.assign(d.rock.size(), -1);
         xEdges = boundaries(d.width, d.nx, d.dx);
         yEdges = boundaries(d.height, d.ny, d.dy);
         for (int y = 0; y < d.ny; ++y)
-            for (int x = 0; x < d.nx; ++x)
+            for (int x = 0; x < d.nx; ++x) {
+                first.push_back(size());
                 partition(x, y);
-        for (auto &p : patches) {
+            }
+        first.push_back(size());
+        for (auto &p : patches)
             p.area = double(p.x1 - p.x0) * (p.y1 - p.y0) / d.area;
-            // Respect the acoustic and advective CFL even for a one-pixel sliver.
-            const double narrowest = std::min((p.x1 - p.x0) / d.dx, (p.y1 - p.y0) / d.dy);
-            substeps = std::max(substeps, int(std::ceil(signalTravel / (.85 * narrowest))));
-        }
-        for (int k = 0; k < int(patches.size()); ++k)
+        for (int k = 0; k < size(); ++k)
             connect(k);
+        scheduleSteps(signalTravel);
     }
 
     int at(int x, int y) const {
-        return fitted() ? owners[size_t(y) * d.width + x] : d.index(d.position(x, y));
+        return d.hasRock ? owners[size_t(y) * d.width + x] : d.index(d.position(x, y));
     }
-    int at(multi::Vec pos) const {
-        if (!fitted())
-            return d.index(pos);
-        return at(std::clamp(int(pos.x * d.dx), 0, d.width - 1),
-                  std::clamp(int(pos.y * d.dy), 0, d.height - 1));
-    }
-    // Sample the nearest pixel in the coarse cell used by the drag stencil.
-    int inBase(int base, multi::Vec pos) const {
-        if (!fitted())
-            return base;
-        const int x = base % d.nx, y = base / d.nx;
-        return at(std::clamp(int(pos.x * d.dx), xEdges[x], xEdges[x + 1] - 1),
-                  std::clamp(int(pos.y * d.dy), yEdges[y], yEdges[y + 1] - 1));
-    }
-    double centreY(int k) const {
-        if (!fitted())
-            return d.centre(k).y;
-        return .5 * (patches[k].y0 + patches[k].y1) / d.dy;
-    }
-    double heightFraction(int k, int y, double regularY) const {
-        if (!fitted())
-            return regularY - std::floor(regularY);
+    int at(multi::Vec pos) const { return at(d.pixelX(pos.x), d.pixelY(pos.y)); }
+    double centreY(int k) const { return .5 * (patches[k].y0 + patches[k].y1) / d.dy; }
+    multi::Vec centre(int k) const {
         const auto &p = patches[k];
-        return (y + .5 - p.y0) / (p.y1 - p.y0);
+        return {.5 * (p.x0 + p.x1) / d.dx, centreY(k)};
     }
-    unsigned openSides(int k) const {
-        if (fitted())
-            return patches[k].sides;
-        return (k % d.nx > 0 ? left : 0u) | (k % d.nx + 1 < d.nx ? right : 0u) | (k >= d.nx ? top : 0u) |
-               (k + d.nx < size() ? bottom : 0u);
+    // A segment meeting even a corner of rock cannot transmit a grain force.
+    bool visible(multi::Vec from, multi::Vec to) const {
+        if (!d.hasRock)
+            return true;
+        int x = d.pixelX(from.x), y = d.pixelY(from.y);
+        const int endX = d.pixelX(to.x), endY = d.pixelY(to.y);
+        if (at(x, y) < 0 || at(endX, endY) < 0)
+            return false;
+        if (at(x, y) == at(endX, endY))
+            return true; // patches are convex
+        const int sx = (endX > x) - (endX < x), sy = (endY > y) - (endY < y);
+        const double vx = (to.x - from.x) * d.dx, vy = (to.y - from.y) * d.dy;
+        const double ix = sx ? std::abs(1 / vx) : 0., iy = sy ? std::abs(1 / vy) : 0.;
+        double tx = sx ? (x + (sx > 0) - from.x * d.dx) / vx : 0.;
+        double ty = sy ? (y + (sy > 0) - from.y * d.dy) / vy : 0.;
+        while (x != endX || y != endY) {
+            if (y == endY || (x != endX && tx < ty)) {
+                x += sx;
+                tx += ix;
+            } else if (x == endX || ty < tx) {
+                y += sy;
+                ty += iy;
+            } else {
+                if (d.solid(x + sx, y) || d.solid(x, y + sy))
+                    return false;
+                x += sx;
+                y += sy;
+                tx += ix;
+                ty += iy;
+            }
+            if (d.solid(x, y))
+                return false;
+        }
+        return true;
+    }
+    int begin(int base) const { return first[base]; }
+    int end(int base) const { return first[base + 1]; }
+    template <class F> void nearbyPatches(int base, multi::Vec grain, F visit) const {
+        for (int k = first[base]; k < first[base + 1]; ++k) {
+            const auto &p = patches[k];
+            const multi::Vec near{std::clamp(grain.x * d.dx, p.x0 + .5, p.x1 - .5) / d.dx,
+                                  std::clamp(grain.y * d.dy, p.y0 + .5, p.y1 - .5) / d.dy};
+            if (visible(grain, near))
+                visit(k, p.area);
+        }
     }
 
   private:
     void partition(int x, int y) {
         int base = y * d.nx + x;
         const int x0 = xEdges[x], x1 = xEdges[x + 1], y0 = yEdges[y], y1 = yEdges[y + 1];
+        if (!d.hasRock) {
+            patches.push_back({base, x0, x1, y0, y1});
+            return;
+        }
         // Coalesce identical horizontal runs on successive scanlines. This keeps
         // a straight wall cheap without closing adjacent one-pixel apertures.
         for (int row = y0; row < y1; ++row) {
@@ -117,6 +142,31 @@ class FluidGrid {
                 std::fill(owners.begin() + start + begin, owners.begin() + start + col, id);
             }
         }
+    }
+    void scheduleSteps(double travel) {
+        std::vector<int> level(size()), update(size());
+        int maxLevel = 0;
+        for (int k = 0; k < size(); ++k) {
+            const auto &p = patches[k];
+            const double width = std::min((p.x1 - p.x0) / d.dx, (p.y1 - p.y0) / d.dy);
+            while (travel / (1 << level[k]) > .85 * width)
+                ++level[k];
+            maxLevel = std::max(maxLevel, level[k]);
+        }
+        schedule.resize(maxLevel + 1);
+        update = level;
+        // A shared face uses the finer neighbour's clock. Both sides apply its
+        // equal and opposite flux on that tick; only the one-cell halo needs
+        // the faster state update. The rest of the domain keeps its own step.
+        for (int i = 0; i < int(faces.size()); ++i) {
+            const auto &f = faces[i];
+            const int l = std::max(level[f.a], level[f.b]);
+            schedule[l].faces.push_back(i);
+            update[f.a] = std::max(update[f.a], l);
+            update[f.b] = std::max(update[f.b], l);
+        }
+        for (int k = 0; k < size(); ++k)
+            schedule[update[k]].cells.push_back(k);
     }
     void connect(int k) {
         auto &a = patches[k];
