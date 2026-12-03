@@ -38,6 +38,7 @@ typedef struct {
 enum {
     SBX_ETAT_LOCAL = 1,    /* sait porter température et humidité par pixel (selon ses réglages) */
     SBX_DETERMINISTE = 2,  /* même scène, même graine, même nombre de pas : même grille, quel que soit le nombre de fils */
+    SBX_MILIEU_POREUX = 4, /* le banc indique aussi le relief de la surface libre */
 };
 
 /* Un moteur = un modèle physique. Ses variantes sont des réglages (issue #33).
@@ -60,6 +61,11 @@ typedef struct {
     const char *nom;
     const int *valeurs;              /* nb_reglages indices de valeurs */
 } SbxPrereglage;
+
+/* Dimensions de la grille de calcul en mailles. */
+typedef struct {
+    int largeur, hauteur;
+} SbxGrille;
 
 typedef struct SbxMoteur {
     const char *id;            /* stable : réglages, rapports, ligne de commande */
@@ -92,6 +98,10 @@ typedef struct SbxMoteur {
      * le nombre de pixels d'eau visibles ne la donne pas (LBM : masse
      * fractionnaire). Elle ne doit jamais changer sans dépôt d'eau. */
     int64_t (*masse_eau)(void *monde);
+    /* Facultatif : sans rappel, chaque pixel est une maille. */
+    SbxGrille (*grille_physique)(void *monde);
+    /* Facultatif : quantité exacte portée par les grains si leur contour est rasterisé. */
+    int64_t (*masse_sable)(void *monde);
 } SbxMoteur;
 
 /* Registre généré par CMake à partir de moteurs.cmake */

@@ -6,4 +6,5 @@ set(SBX_MOTEURS
     pixels      moteurs/pixels.cpp
     lbm         moteurs/lbm.c
     mpm         moteurs/mpm.cpp
+    lf          moteurs/lf.cpp
 )
