@@ -2679,8 +2679,6 @@ void b2ParticleSystem::UpdateBodyContacts()
 				contact.body = b;
 				contact.fixture = fixture;
 				contact.weight = 1 - d * m_system->m_inverseDiameter;
-                if (b->GetType() == b2_dynamicBody && m_system->m_def.bodyContactWeight)
-                    contact.weight *= m_system->m_def.bodyContactWeight(b);
 				contact.normal = -n;
 				contact.mass = invM > 0 ? 1 / invM : 0;
 				m_system->DetectStuckParticle(a);
@@ -2706,6 +2704,18 @@ void b2ParticleSystem::UpdateBodyContacts()
 	{
 		RemoveSpuriousBodyContacts();
 	}
+
+    // The strict geometry filter above reconstructs distances from the native
+    // weight. Apply finite-grain coverage only after it has selected contacts.
+    if (m_def.bodyContactWeight)
+    {
+        for (int32 i = 0; i < m_bodyContactBuffer.GetCount(); ++i)
+        {
+            b2ParticleBodyContact& contact = m_bodyContactBuffer[i];
+            if (contact.body->GetType() == b2_dynamicBody)
+                contact.weight *= m_def.bodyContactWeight(contact.body);
+        }
+    }
 
 	NotifyBodyContactListenerPostContact(fixtureSet);
 }

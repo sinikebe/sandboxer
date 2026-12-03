@@ -38,6 +38,25 @@ void singlePixelBrush() {
                 world.waterParticleCount() == 0 && world.pixel(137, 93).materiau == SBX_SABLE && visible <= 3,
             "un grain d’un pixel doit garder sa taille dans une grande scène");
 }
+void thinLayers() {
+    // At this non-integer display scale both orientations cross coarse and fine cell boundaries.
+    constexpr int w = 287, h = 159;
+    std::vector<uint8_t> source(w * h, SBX_AIR), image(w * h);
+    std::vector<int16_t> temperature(w * h, 200);
+    for (int y = 10; y < 130; ++y)
+        for (int x = 71; x < 82; ++x) source[y * w + x] = SBX_SABLE;
+    for (int y = 60; y < 69; ++y)
+        for (int x = 121; x < 240; ++x) source[y * w + x] = SBX_SABLE;
+    SbxScene scene{w, h, source.data(), temperature.data(), nullptr, 1};
+    liquid::World world(scene, nullptr);
+    const auto initial = world.budget();
+    require(initial.sand == (120 * 11 + 9 * 119) * multi::quantum, "masse initiale des deux couches fines");
+    world.draw(image.data());
+    require(image == source, "les couches fines horizontales et verticales gardent leur silhouette initiale");
+    advance(world, 300);
+    conserved(world, initial);
+}
+
 void dryPile() {
     const int w = 360, h = 180;
     std::vector<uint8_t> grid(w * h, SBX_AIR);
@@ -122,9 +141,8 @@ int settledBath(bool withSand) {
     return *middle;
 }
 
-void flatBed(int w, int h) {
+void flatBed(int w, int h, int top, int bed) {
     std::vector<uint8_t> grid(size_t(w) * h);
-    const int top = h / 2, bed = 2 * h / 3;
     for (int y = top; y < h; ++y)
         std::fill_n(grid.begin() + size_t(y) * w, w, y < bed ? SBX_EAU : SBX_SABLE);
     SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1};
@@ -230,10 +248,12 @@ int main() {
     multi::verify<liquid::World>();
     weightedImpact();
     singlePixelBrush();
-    flatBed(96, 64);
-    flatBed(1920, 1080);
+    flatBed(96, 64, 32, 42);
+    flatBed(1920, 1080, 540, 720);
+    flatBed(144, 80, 60, 74); // Only three physical cells of sand, resting on the floor.
     brushCapacity();
     allocationFailure();
+    thinLayers();
     dryPile();
     require(singleGrainAfterDamBreak(true) > singleGrainAfterDamBreak(false) + 40,
             "le courant doit entraîner le grain");

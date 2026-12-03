@@ -123,6 +123,48 @@ class Grains : public b2ContactListener {
         shape.m_radius = float(std::min({.5 * b2_linearSlop, .05 * hx, .05 * hy}));
         create(multi::point(domain, pos, n, density, source.heat / n, gravity), shape, 0);
     }
+  private:
+    // A long layer only a few cells thick would otherwise consist of a handful
+    // of broad, aligned faces. Count the local span on both axes to identify it.
+    static bool thinLayer(const std::vector<SourceBatch> &cells, int cols, int rows, int x, int y) {
+        constexpr int widthLimit = 4;
+        struct Span { int cells; bool freeEnds; };
+        auto span = [&](int vx, int vy) {
+            Span result{1, true};
+            for (int direction : {-1, 1}) {
+                int i = x + direction * vx, j = y + direction * vy;
+                while (i >= 0 && i < cols && j >= 0 && j < rows) {
+                    if (!cells[j * cols + i].count) break;
+                    if (++result.cells > widthLimit) return result;
+                    i += direction * vx;
+                    j += direction * vy;
+                }
+                // The world edge or a rock partition supports that side of a bed.
+                if (i < 0 || i >= cols || j < 0 || j >= rows) result.freeEnds = false;
+            }
+            return result;
+        };
+        const Span horizontal = span(1, 0), vertical = span(0, 1);
+        return (horizontal.freeEnds && horizontal.cells <= widthLimit && vertical.cells > widthLimit) ||
+               (vertical.freeEnds && vertical.cells <= widthLimit && horizontal.cells > widthLimit);
+    }
+    void subdivide(const SourceBatch &cell, const SbxScene &scene, std::vector<SourceBatch> &inputs) const {
+        constexpr int divisions = 3;
+        SourceBatch fine[divisions * divisions]{};
+        const auto bounds = cell.bounds;
+        for (int y = bounds.y0; y < bounds.y1; ++y)
+            for (int x = bounds.x0; x < bounds.x1; ++x) {
+                const size_t i = size_t(y) * domain.width + x;
+                if (scene.materiaux[i] != SBX_SABLE) continue;
+                const auto p = domain.position(x, y);
+                const int col = int(p.x * divisions) % divisions, row = int(p.y * divisions) % divisions;
+                fine[row * divisions + col].add(x, y, p, scene.temperature ? scene.temperature[i] : 200);
+            }
+        for (const auto &part : fine)
+            if (part.count) inputs.push_back(part);
+    }
+
+  public:
     void load(const SbxScene &scene, const RockLayout &rock, double gravity) {
         // A cell can contain grains on both sides of the same thin wall.
         std::vector<SourceBatch> inputs;
@@ -142,9 +184,14 @@ class Grains : public b2ContactListener {
                     cells[(k / domain.nx - first / domain.nx) * cols + k % domain.nx - first % domain.nx].add(
                         x, y, p, scene.temperature ? scene.temperature[i] : 200);
                 }
-            for (const auto &c : cells)
-                if (c.count)
-                    inputs.push_back(c);
+            for (int i = 0; i < cols * rows; ++i) {
+                const auto &cell = cells[i];
+                if (!cell.count) continue;
+                if (thinLayer(cells, cols, rows, i % cols, i / cols))
+                    subdivide(cell, scene, inputs);
+                else
+                    inputs.push_back(cell);
+            }
         }
         // Reserve before publishing any pointers to Box2D in a fragmented scene.
         grains.reserve(std::max(limit(), inputs.size()));
