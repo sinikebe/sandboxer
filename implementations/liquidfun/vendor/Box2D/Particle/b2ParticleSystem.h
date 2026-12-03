@@ -155,14 +155,16 @@ struct b2ParticleSystemDef
     // Sandboxer extension: optional material-dependent mass and local contact work.
     typedef void (*PairImpulse)(void*, int32, int32, const b2Vec2&, b2Vec2&, b2Vec2&, bool);
     typedef float32 (*ParcelInvMass)(void*, int32);
+    typedef float32 (*BodyContactWeight)(b2Body*);
     typedef void (*BodyContactWork)(void*, int32, b2Body*, float32, float32, bool);
     ParcelInvMass parcelInvMass;
     BodyContactWork bodyContactWork;
+    BodyContactWeight bodyContactWeight;
     PairImpulse pairImpulse;
     void* pairContext;
 	b2ParticleSystemDef()
 	{
-		pairImpulse = NULL; pairContext = NULL; parcelInvMass = NULL; bodyContactWork = NULL;
+		pairImpulse = NULL; pairContext = NULL; parcelInvMass = NULL; bodyContactWork = NULL; bodyContactWeight = NULL;
 		strictContactCheck = false;
 		density = 1.0f;
 		gravityScale = 1.0f;

@@ -2679,6 +2679,8 @@ void b2ParticleSystem::UpdateBodyContacts()
 				contact.body = b;
 				contact.fixture = fixture;
 				contact.weight = 1 - d * m_system->m_inverseDiameter;
+                if (b->GetType() == b2_dynamicBody && m_system->m_def.bodyContactWeight)
+                    contact.weight *= m_system->m_def.bodyContactWeight(b);
 				contact.normal = -n;
 				contact.mass = invM > 0 ? 1 / invM : 0;
 				m_system->DetectStuckParticle(a);

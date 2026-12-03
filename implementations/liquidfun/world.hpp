@@ -68,6 +68,10 @@ class World {
         if (damping)
             w.dissipated += std::max(0., -double(grainWork) - waterWork);
     }
+    static double particleDiameter(const multi::Domain &d) {
+        const double samples = std::min(2., d.dx) * std::min(2., d.dy);
+        return 4. / (3. * std::sqrt(samples));
+    }
     void walls() {
         b2BodyDef def;
         b2Body *body = simulation.CreateBody(&def);
@@ -240,7 +244,7 @@ class World {
   public:
     World(const SbxScene &s, const int *)
         : domain(s, 72, 42), rock(domain), simulation({0, float(gravity)}),
-          sand(domain, simulation, s.graine), field(domain, !rock.solid.empty()),
+          sand(domain, simulation, s.graine, particleDiameter(domain)), field(domain, !rock.solid.empty()),
           dilute(domain.initial.size()) {
         walls();
         std::vector<multi::Point> water;
@@ -255,14 +259,16 @@ class World {
         b2ParticleSystemDef def;
         // At small canvas sizes each stratum can contain less than one source
         // pixel. Match the interaction radius to the actual sampling density.
-        const double samples = std::min(2., domain.dx) * std::min(2., domain.dy);
-        def.radius = float(2. / (3. * std::sqrt(samples)));
+        def.radius = float(.5 * particleDiameter(domain));
         def.destroyByAge = false;
         def.maxCount = int(std::max(8 * domain.initial.size(), water.size()));
         parcels.reserve(def.maxCount);
         def.dampingStrength = .8f;
         def.parcelInvMass = invWaterMass;
         def.bodyContactWork = waterGrainWork;
+        def.bodyContactWeight = [](b2Body *body) {
+            return static_cast<const Grain *>(body->GetUserData())->fluidContactWeight;
+        };
         def.pairContext = this;
         def.pairImpulse = contact;
         system = simulation.CreateParticleSystem(&def);
@@ -271,7 +277,8 @@ class World {
         sand.load(s, rock, gravity);
     }
     void step() {
-        simulation.Step(float(dt), 6, 3, 2);
+        // Three fluid iterations keep hydrostatic compression bounded in a deep bed.
+        simulation.Step(float(dt), 6, 3, 3);
         conductHeat();
         dirty = true;
     }

@@ -7,6 +7,7 @@ struct Grain {
     b2Body *body;
     int64_t pixels;
     double mass, energy, inertia;
+    float fluidContactWeight;
 
     double temperature(double gravity, int height) const {
         const double kinetic = .5 * (mass * body->GetLinearVelocity().LengthSquared() +
@@ -20,6 +21,7 @@ class Grains : public b2ContactListener {
     const multi::Domain &domain;
     b2World &simulation;
     std::vector<Grain> grains; // Storage stays fixed: Box2D holds pointers to these entries.
+    const double particleDiameter;
     uint32_t orientation;
     b2PolygonShape prototype;
     float prototypeArea;
@@ -46,7 +48,7 @@ class Grains : public b2ContactListener {
 
     void create(const multi::Point &p, const b2PolygonShape &shape, float angle) {
         // Allocate the stable user-data entry before handing a body to Box2D.
-        grains.push_back({nullptr, p.pixels, p.mass, p.energy, 0});
+        grains.push_back({nullptr, p.pixels, p.mass, p.energy, 0, 0});
         b2BodyDef def;
         def.type = b2_dynamicBody;
         def.position.Set(float(p.pos.x), float(p.pos.y));
@@ -60,6 +62,15 @@ class Grains : public b2ContactListener {
         fixture.friction = friction;
         body->CreateFixture(&fixture);
         auto &grain = grains.back();
+        // LiquidFun samples a linear contact kernel out to one particle diameter.
+        // Around a finite convex grain the integral of that kernel covers the
+        // area A plus P*D/2 + pi*D²/3 outside it (P is the perimeter). Scale
+        // the contact by the solid fraction so a tiny grain displaces its own area.
+        double perimeter = 0;
+        for (int i = 0; i < shape.m_count; ++i)
+            perimeter += (shape.m_vertices[i] - shape.m_vertices[(i + 1) % shape.m_count]).Length();
+        const double halo = .5 * perimeter * particleDiameter + multi::pi * particleDiameter * particleDiameter / 3.;
+        grain.fluidContactWeight = float(data.mass / (data.mass + halo));
         grain.body = body;
         grain.inertia = body->GetInertia() - body->GetMass() * body->GetLocalCenter().LengthSquared();
         body->SetUserData(&grain);
@@ -69,8 +80,8 @@ class Grains : public b2ContactListener {
     static constexpr double density = 2.65;
     static constexpr float friction = .82f;
 
-    Grains(const multi::Domain &d, b2World &world, uint32_t seed)
-        : domain(d), simulation(world), orientation(seed), bins(d.nx * d.ny) {
+    Grains(const multi::Domain &d, b2World &world, uint32_t seed, double diameter)
+        : domain(d), simulation(world), particleDiameter(diameter), orientation(seed), bins(d.nx * d.ny) {
         grains.reserve(limit());
         const b2Vec2 vertices[] = {{-.55f, -.25f}, {-.32f, -.48f}, {.42f, -.40f},
                                    {.55f, .25f},   {.32f, .48f},   {-.42f, .40f}};

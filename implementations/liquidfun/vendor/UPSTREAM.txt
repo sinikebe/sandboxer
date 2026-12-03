@@ -5,4 +5,6 @@ Sandboxer changes in Particle/b2ParticleSystem.h and .cpp introduce an optional
 per-pair impulse callback for pressure, impact damping and powder contacts.
 The optional dynamic-fixture hooks use the actual water parcel mass, apply a
 reciprocal impact impulse and report both partners’ mechanical contact work.
+An optional contact weight accounts for the area of a finite grain within the
+particle contact kernel. Static wall contacts keep the native weight.
 With no callbacks the upstream particle and rigid-body updates are used.

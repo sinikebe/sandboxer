@@ -27,7 +27,9 @@ bool membrane(const sbx::Configuration &config, int material, bool open) {
     if (m.masse_eau && material == SBX_EAU && initialWater == 0)
         return false;
     bool below = false;
-    for (int step = 0; step <= 200; ++step) {
+    // The slowest LBM preset needs about 480 ticks to fall from this height.
+    // Run the intact wall for the same duration as the open control.
+    for (int step = 0; step <= 600; ++step) {
         if (step)
             m.avancer(world.get(), 1);
         m.materiaux(world.get(), frame.data());
