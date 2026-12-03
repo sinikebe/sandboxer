@@ -1,7 +1,7 @@
 #pragma once
-#include "../multiphase/domain.hpp"
+#include "domain.hpp"
 
-namespace cfd {
+namespace multi {
 // Fit the existing finite-volume grid to the *pixel* rock geometry. A wet patch
 // is a rectangle containing only non-rock pixels inside one original cell.
 // Different sides of a wall never share storage, even before the first step.
@@ -54,7 +54,8 @@ class FluidGrid {
             p.area = double(p.x1 - p.x0) * (p.y1 - p.y0) / d.area;
         for (int k = 0; k < size(); ++k)
             connect(k);
-        scheduleSteps(signalTravel);
+        if (signalTravel > 0)
+            scheduleSteps(signalTravel);
     }
 
     int at(int x, int y) const {
@@ -214,4 +215,4 @@ class FluidGrid {
             }
     }
 };
-} // namespace cfd
+} // namespace multi

@@ -1,7 +1,7 @@
 #pragma once
-#include "../multiphase/rigid_grains.hpp"
+#include "rigid_grains.hpp"
 
-namespace cfd {
+namespace multi {
 // Split a clipped brush into four-connected grains. Each grain has one fixture
 // per maximal rectangle, so it has exactly the area and footprint that were free.
 class Brush {
@@ -106,4 +106,4 @@ class Emitter {
         leaving.push_back({grain, rects});
     }
 };
-} // namespace cfd
+} // namespace multi

@@ -1,14 +1,14 @@
 #pragma once
-#include "../multiphase/points.hpp"
+#include "points.hpp"
 #include <array>
 #include <iterator>
 #include <utility>
 
-namespace mpm {
+namespace multi {
 // Reconstruct the mass carried by the points as whole pixels. A compact tent
 // kernel supplies the surface shape; the cutoff is determined independently
 // for each phase and each rock-bounded region by its actual material volume.
-class Raster {
+class ParticleRaster {
     static constexpr int bins = 1024;
     int stride;
     std::vector<int> delta, region;
@@ -159,7 +159,7 @@ class Raster {
 
   public:
     std::vector<uint8_t> material;
-    Raster(const multi::Domain &d, const SbxScene &s)
+    ParticleRaster(const multi::Domain &d, const SbxScene &s)
         : stride(d.width + 2), material(s.materiaux, s.materiaux + d.rock.size()) {
         geometry(d);
         if (s.temperature)
@@ -175,10 +175,8 @@ class Raster {
     }
     size_t compartmentCount() const { return std::max<size_t>(1, regions.size()); }
 
-    template <class Phases> void reconstruct(const multi::Domain &d, const Phases &points) {
+    void beginFrame(const multi::Domain &d) {
         if (initial) {
-            delta.resize(size_t(stride) * d.height);
-            score.resize(material.size());
             std::vector<int16_t>().swap(initialTemperature);
             std::vector<uint8_t>().swap(initialHumidity);
             initial = false;
@@ -189,43 +187,50 @@ class Raster {
         }
         for (size_t i = 0; i < material.size(); ++i)
             material[i] = d.rock[i] ? SBX_ROCHE : SBX_AIR;
-        for (int f : {1, 0}) {
-            if (points[f].empty())
+    }
+    template <class Points, class Thermal>
+    void reconstructPhase(const multi::Domain &d, int f, const Points &points, Thermal thermal) {
+        if (points.empty())
+            return;
+        delta.assign(size_t(stride) * d.height, 0);
+        score.resize(material.size());
+        std::fill(heat[f].begin(), heat[f].end(), ThermalSample{});
+        std::vector<int> target(compartmentCount());
+        for (const auto &p : points) {
+            const int id = compartment(d, p.pos);
+            if (id < 0)
                 continue;
-            std::fill(delta.begin(), delta.end(), 0);
-            std::fill(heat[f].begin(), heat[f].end(), ThermalSample{});
-            std::vector<int> target(compartmentCount());
-            for (const auto &p : points[f]) {
-                const int id = compartment(d, p.pos);
-                if (id < 0)
-                    continue;
-                target[id] += int(p.pixels);
-                splat(d, p);
-                auto &t = heat[f][d.index(p.pos)];
-                t.energy += p.thermal;
-                t.mass += p.mass;
+            target[id] += int(p.pixels);
+            splat(d, p);
+            auto &t = heat[f][d.index(p.pos)];
+            t.energy += thermal(p);
+            t.mass += p.mass;
+        }
+        for (int y = 0; y < d.height; ++y) {
+            int slope = 0, value = 0;
+            for (int x = 0; x < d.width; ++x) {
+                slope += delta[size_t(y) * stride + x];
+                value += slope;
+                score[size_t(y) * d.width + x] = uint16_t(std::clamp(value / 16, 0, bins - 1));
             }
-            for (int y = 0; y < d.height; ++y) {
-                int slope = 0, value = 0;
-                for (int x = 0; x < d.width; ++x) {
-                    slope += delta[size_t(y) * stride + x];
-                    value += slope;
-                    score[size_t(y) * d.width + x] = uint16_t(std::clamp(value / 16, 0, bins - 1));
-                }
-            }
-            const int mat = f ? SBX_SABLE : SBX_EAU;
-            if (regions.empty())
-                assign(d, mat, target[0], [&](auto visit) {
-                    for (int i = int(material.size()) - 1; i >= 0; --i)
+        }
+        const int mat = f ? SBX_SABLE : SBX_EAU;
+        if (regions.empty())
+            assign(d, mat, target[0], [&](auto visit) {
+                for (int i = int(material.size()) - 1; i >= 0; --i)
+                    visit(i);
+            });
+        else
+            for (size_t k = 0; k < regions.size(); ++k)
+                assign(d, mat, target[k], [&](auto visit) {
+                    for (int i : regions[k])
                         visit(i);
                 });
-            else
-                for (size_t k = 0; k < regions.size(); ++k)
-                    assign(d, mat, target[k], [&](auto visit) {
-                        for (int i : regions[k])
-                            visit(i);
-                    });
-        }
+    }
+    template <class Phases> void reconstruct(const multi::Domain &d, const Phases &points) {
+        beginFrame(d);
+        for (int f : {1, 0})
+            reconstructPhase(d, f, points[f], [](const auto &p) { return p.thermal; });
     }
 
     SbxPixel inspect(const multi::Domain &d, int x, int y) const {
@@ -248,23 +253,33 @@ class Raster {
         return {m, 1, int16_t(std::clamp(mass ? energy / mass : 200., -32768., 32767.)), 0};
     }
 
+    void paint(int k, int mat) {
+        if (freshlyPainted.empty())
+            freshlyPainted.resize(material.size());
+        material[k] = uint8_t(mat);
+        freshlyPainted[k] = 1;
+        brushUsed = true;
+    }
+
     template <class Add> void deposit(const multi::Domain &d, int x, int y, int r, int mat, Add add) {
         // A run belongs to one open interval. A brush straddling a thin wall
         // puts distinct points on its two sides.
         std::vector<int> accepted;
         d.pixelsInDisc(x, y, r, [&](int i, int j, multi::Vec) {
             int k = j * d.width + i;
-            if (material[k] == SBX_AIR) {
+            if (material[k] == SBX_AIR)
                 accepted.push_back(k);
-                material[k] = uint8_t(mat);
-                if (freshlyPainted.empty())
-                    freshlyPainted.resize(material.size());
-                freshlyPainted[k] = 1;
-                brushUsed = true;
-            }
         });
         if (accepted.empty())
             return;
+        if (freshlyPainted.empty())
+            freshlyPainted.resize(material.size());
+        // Commit each batch only after its physical marker was created.
+        auto emit = [&](size_t first, size_t end, multi::Vec center) {
+            add(center, int(end - first));
+            for (size_t n = first; n < end; ++n)
+                paint(accepted[n], mat);
+        };
         if (2. * r <= std::min(d.dx, d.dy)) {
             const int left = std::max(0, x - r), right = std::min(d.width - 1, x + r);
             bool clear = true;
@@ -279,7 +294,7 @@ class Raster {
                 multi::Vec sum{};
                 for (int i : accepted)
                     sum += d.position(i % d.width, i / d.width);
-                add(sum / double(accepted.size()), int(accepted.size()));
+                emit(0, accepted.size(), sum / double(accepted.size()));
                 return;
             }
         }
@@ -291,11 +306,10 @@ class Raster {
                    d.index(d.position(accepted[end] % d.width, row)) ==
                        d.index(d.position(start % d.width, row)))
                 ++end;
-            const int count = int(end - first);
-            add((d.position(start % d.width, row) + d.position(accepted[end - 1] % d.width, row)) * .5,
-                count);
+            emit(first, end,
+                 (d.position(start % d.width, row) + d.position(accepted[end - 1] % d.width, row)) * .5);
             first = end;
         }
     }
 };
-} // namespace mpm
+} // namespace multi
