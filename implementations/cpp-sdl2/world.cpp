@@ -75,7 +75,13 @@ void World::exchange(int x, int y, int source, int dx, int dy) {
     std::swap(materials_[source], materials_[target]);
     std::swap(temperatures_[source], temperatures_[target]);
     std::swap(humidity_[source], humidity_[target]);
-    moved_[source] = moved_[target] = stamp_;
+    // The particle that moved is done for this step. The cell it left stays
+    // free when it now holds air: the particle above may fall into it in the
+    // same step, so a body of water or sand falls as one piece instead of
+    // leaving one row of air out of two (issue #44).
+    moved_[target] = stamp_;
+    if (materials_[source] != Material::Air) moved_[source] = stamp_;
+    changed_ = true;
     wake(std::min(x, x + dx), y, std::max(x, x + dx), y + dy);
 }
 
@@ -220,6 +226,7 @@ void World::sink(int x, int y, int source, int dx) {
     std::swap(humidity_[target], humidity_[source]);
     materials_[source] = Material::Air;
     moved_[aside] = moved_[target] = moved_[source] = stamp_;
+    changed_ = true;
     wake(std::min(x, tx) - 1, y, std::max(x, tx) + 1, y + 1);
     wake(ax, ay, ax, ay);
     surfaceActivity_[ay] = SurfaceActivity::Flowing;
@@ -299,6 +306,7 @@ bool World::copyLastMoveMask(std::vector<std::uint8_t>& mask) const {
 
 void World::step() {
     ++tick_;
+    changed_ = false;
     surfaceBudget_ = 16L * width_;
     if (++stamp_ == 0) {
         std::fill(moved_.begin(), moved_.end(), 0);

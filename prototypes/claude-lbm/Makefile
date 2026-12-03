@@ -1,5 +1,5 @@
 CC ?= gcc
-CFLAGS ?= -O3 -march=native -std=c11 -fno-math-errno -fopenmp -Wall -Wextra
+CFLAGS ?= -O3 -march=native -std=c11 -fno-math-errno -fno-trapping-math -fopenmp -Wall -Wextra
 all: tests barrage comparaison/banc_lbm
 tests: tests.c lbm.h
 	$(CC) $(CFLAGS) -o $@ tests.c -lm

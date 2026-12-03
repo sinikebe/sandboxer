@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <vector>
 
+namespace vases { class World; }
+
 namespace sandboxer {
 
 // The order of the IDs also gives the relative density in this prototype.
@@ -24,9 +26,12 @@ public:
     void step();
     // A subsequent solver can reserve cells already exchanged by gravity.
     bool copyLastMoveMask(std::vector<std::uint8_t>& mask) const;
+    // True when the last step moved at least one particle.
+    bool movedLastStep() const { return changed_; }
     const std::vector<Material>& cells() const { return materials_; }
 
 private:
+    friend class vases::World;  // the levelling pass moves water and its state directly
     enum class SurfaceActivity : std::uint8_t { Resting, Changed, Flowing };
     struct Span {
         int first;
@@ -52,6 +57,7 @@ private:
     std::vector<SurfaceActivity> surfaceActivity_;
     std::uint32_t tick_ = 0;
     std::uint8_t stamp_ = 0;
+    bool changed_ = false;
     // Columns surfaceSpot may still visit this tick (issue #14): a falling
     // cloud of sand and water would otherwise walk the surface thousands of
     // times per tick. When it runs out, displaced water rises as before.

@@ -1,10 +1,15 @@
 // Moteur Pixels : solveur par pixels avec état local (implementations/cpp-sdl2)
-// et un réglage de mise à niveau de l'eau (issue #33) :
-//   niveau   aucun / vases   à chaud   vases communicants : l'eau suit des chemins
-//                                      connexes en portant l'état de chaque particule
-//                                      (implementations/vases-communicants)
-// Il remplace deux anciens moteurs, qui restent disponibles comme préréglages et
-// donnent la même grille qu'avant : cpp-pixels (aucun) et cpp-vases (vases).
+// et un réglage de mise à niveau de l'eau (issues #33 et #44) :
+//   niveau   aucun / nappes / vases   à chaud
+// Dans chaque nappe d'eau connexe, une passe déplace l'eau des surfaces hautes
+// vers les places libres plus basses (implementations/vases-communicants), au
+// même débit que la passe « union » de Margolus :
+//   nappes   le pixel d'eau de la surface haute saute à la place basse, avec
+//            sa température et son humidité ;
+//   vases    vases communicants : chaque particule d'un chemin connexe dans
+//            l'eau avance d'une case et garde son état.
+// Sans la passe (aucun), l'eau ne s'aplanit que par sa surface, très lentement.
+// Préréglages : cpp-pixels (nappes) et cpp-vases (vases).
 #include "sbx_moteur.h"
 #include "../../implementations/vases-communicants/world.hpp"
 
@@ -18,8 +23,9 @@ using W = vases::World;
 using sandboxer::Material;
 
 void* creer(const SbxScene* s, const int* valeurs) {
-    const int niveau = valeurs ? valeurs[0] : 0;
-    if (niveau < 0 || niveau > 1) return nullptr;
+    // Sans valeurs : le premier préréglage, cpp-pixels (nappes).
+    const int niveau = valeurs ? valeurs[0] : static_cast<int>(W::Levelling::Sheets);
+    if (niveau < 0 || niveau > 2) return nullptr;
     W* w = nullptr;
     try {
         w = new W(s->largeur, s->hauteur);
@@ -33,7 +39,7 @@ void* creer(const SbxScene* s, const int* valeurs) {
             if (m == Material::Air && s->temperature[i] == 0 && s->humidite[i] == 0) continue;
             w->set(x, y, m, {s->temperature[i], s->humidite[i]});
         }
-    w->setPressureEnabled(niveau != 0);
+    w->setLevelling(static_cast<W::Levelling>(niveau));
     return w;
 }
 void detruire(void* p) { delete static_cast<W*>(p); }
@@ -73,14 +79,14 @@ void statistique(void* p, char* t, int n) {
 int reglage(void* p, int i, int v) {
     auto* w = static_cast<W*>(p);
     if (i != 0) return -1;
-    if (v == 0 || v == 1) w->setPressureEnabled(v != 0);
-    return w->pressureEnabled();
+    if (v >= 0 && v <= 2 && v != static_cast<int>(w->levelling())) w->setLevelling(static_cast<W::Levelling>(v));
+    return static_cast<int>(w->levelling());
 }
 
-const char* const NIVEAUX[] = {"aucun", "vases"};
-const char* const L_NIVEAUX[] = {"AUCUN", "VASES COMMUNICANTS"};
-const SbxReglage REGLAGES[] = {{"niveau", "MISE A NIVEAU", 2, NIVEAUX, L_NIVEAUX, 1}};
-const int V_PIXELS[] = {0}, V_VASES[] = {1};
+const char* const NIVEAUX[] = {"aucun", "nappes", "vases"};
+const char* const L_NIVEAUX[] = {"AUCUN", "NAPPES", "VASES COMMUNICANTS"};
+const SbxReglage REGLAGES[] = {{"niveau", "MISE A NIVEAU", 3, NIVEAUX, L_NIVEAUX, 1}};
+const int V_PIXELS[] = {1}, V_VASES[] = {2};
 const SbxPrereglage PREREGLAGES[] = {
     {"cpp-pixels", "C++ PIXELS", V_PIXELS},
     {"cpp-vases", "C++ VASES", V_VASES},
@@ -91,6 +97,6 @@ const SbxPrereglage PREREGLAGES[] = {
 extern "C" const SbxMoteur sbx_moteur_pixels = {
     "pixels", "PIXELS", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), 1, REGLAGES, 2, PREREGLAGES,
-    "vases : 8 transferts par pas au plus",
+    "nappes et vases : periode 4, debit 1/8 ; passe suspendue au repos",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage
 };

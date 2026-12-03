@@ -34,7 +34,7 @@ constexpr double pi = 3.14159265358979323846;
 constexpr int64_t quantum = 65536;
 struct Budget {
     int64_t water = 0, sand = 0;
-    double energy = 0;
+    double energy = 0, kinetic = 0, potential = 0, elastic = 0, thermal = 0;
 };
 struct Content {
     int count[4]{};
@@ -46,6 +46,7 @@ class Domain {
   public:
     int width, height, nx, ny;
     double dx, dy, area;
+    bool hasRock = false;
     std::vector<uint8_t> rock;
     std::vector<Content> initial;
 
@@ -68,9 +69,24 @@ class Domain {
                 cell.centre[m] += pos;
                 cell.temperature[m] += s.temperature ? s.temperature[p] : 200;
                 rock[p] = m == SBX_ROCHE;
+                hasRock |= rock[p] != 0;
             }
     }
     Vec position(int x, int y) const { return {(x + .5) / dx, (y + .5) / dy}; }
+    int pixelX(double x) const { return std::clamp(int(x * dx), 0, width - 1); }
+    int pixelY(double y) const { return std::clamp(int(y * dy), 0, height - 1); }
+    bool solid(int x, int y) const { return rock[size_t(y) * width + x] != 0; }
+    template <class F> void neighbors4(int i, F visit) const {
+        const int x = i % width, y = i / width;
+        if (x > 0)
+            visit(i - 1);
+        if (x + 1 < width)
+            visit(i + 1);
+        if (y > 0)
+            visit(i - width);
+        if (y + 1 < height)
+            visit(i + width);
+    }
     int index(Vec p) const { return std::clamp(int(p.x), 0, nx - 1) + nx * std::clamp(int(p.y), 0, ny - 1); }
     Vec centre(int i) const { return {i % nx + .5, i / nx + .5}; }
     double rockFill(int i) const {
