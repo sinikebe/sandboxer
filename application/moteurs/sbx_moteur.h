@@ -62,6 +62,11 @@ typedef struct {
     const int *valeurs;              /* nb_reglages indices de valeurs */
 } SbxPrereglage;
 
+/* Dimensions de la grille de calcul en mailles. */
+typedef struct {
+    int largeur, hauteur;
+} SbxGrille;
+
 typedef struct SbxMoteur {
     const char *id;            /* stable : réglages, rapports, ligne de commande */
     const char *nom;           /* affiché dans le sélecteur (majuscules, police bitmap) */
@@ -93,8 +98,10 @@ typedef struct SbxMoteur {
      * le nombre de pixels d'eau visibles ne la donne pas (LBM : masse
      * fractionnaire). Elle ne doit jamais changer sans dépôt d'eau. */
     int64_t (*masse_eau)(void *monde);
-    /* Facultatif : décrire la résolution physique effective du monde dans le rapport. */
-    void (*resolution)(void *monde, char *texte, int taille);
+    /* Facultatif : sans rappel, chaque pixel est une maille. */
+    SbxGrille (*grille_physique)(void *monde);
+    /* Facultatif : quantité exacte portée par les grains si leur contour est rasterisé. */
+    int64_t (*masse_sable)(void *monde);
 } SbxMoteur;
 
 /* Registre généré par CMake à partir de moteurs.cmake */

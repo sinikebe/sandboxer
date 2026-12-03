@@ -35,6 +35,11 @@ template <class World> struct Bridge {
         return 1;
     }
     static int64_t water(void *w) { return static_cast<World *>(w)->budget().water; }
+    static int64_t sand(void *w) { return static_cast<World *>(w)->budget().sand; }
+    static SbxGrille grid(void *w) {
+        const auto &domain = static_cast<World *>(w)->domain;
+        return {domain.nx, domain.ny};
+    }
     static void stats(void *w, char *s, int n) {
         const auto b = static_cast<World *>(w)->budget();
         std::snprintf(s, n, "EAU %.2f  SABLE %.2f  E %.6g", double(b.water) / quantum,

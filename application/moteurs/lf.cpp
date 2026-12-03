@@ -15,11 +15,6 @@ static void stats(void *ptr, char *text, int size) {
                   double(b.water) / multi::quantum, double(b.sand) / multi::quantum, b.energy,
                   world.dampingHeat(), world.waterParticleCount(), world.grainCount());
 }
-static void resolution(void *ptr, char *text, int size) {
-    const auto &d = static_cast<liquid::World *>(ptr)->domain;
-    std::snprintf(text, size, "Grille physique %d x %d mailles (%.1f x %.1f pixels/maille)", d.nx, d.ny, d.dx,
-                  d.dy);
-}
 static const SbxPrereglage presets[] = {{"liquidfun", "LIQUIDFUN", nullptr}};
 extern "C" const SbxMoteur sbx_moteur_lf = {
     "liquidfun",
@@ -41,4 +36,5 @@ extern "C" const SbxMoteur sbx_moteur_lf = {
     stats,
     nullptr,
     Engine::water,
-    resolution};
+    Engine::grid,
+    Engine::sand};
