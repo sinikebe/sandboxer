@@ -5,7 +5,7 @@ set(SBX_MOTEURS
     margolus    moteurs/margolus.cpp
     pixels      moteurs/pixels.cpp
     lbm         moteurs/lbm.c
+    mpm         moteurs/mpm.cpp
+    lf          moteurs/lf.cpp
     cfd_dem     moteurs/cfd_dem.cpp
 )
-
-set(SBX_PROTOTYPE "cfd-dem-moyenne")

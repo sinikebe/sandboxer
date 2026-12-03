@@ -79,16 +79,31 @@ set(SBX_SOURCES_IMPLEMENTATIONS
     ../implementations/cpp-sdl2/world.cpp
     ../implementations/vases-communicants/world.cpp)
 
+# LiquidFun 1.1.0 ships as pinned portable sources, including for offline Android/Web builds.
+set(SBX_LIQUIDFUN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../implementations/liquidfun/vendor")
+file(GLOB_RECURSE SBX_LIQUIDFUN_SOURCES CONFIGURE_DEPENDS "${SBX_LIQUIDFUN_DIR}/Box2D/*.cpp")
+add_library(sbx_liquidfun STATIC ${SBX_LIQUIDFUN_SOURCES})
+set_target_properties(sbx_liquidfun PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(sbx_liquidfun SYSTEM PUBLIC "${SBX_LIQUIDFUN_DIR}")
+
 add_library(sbx_moteurs STATIC
     ${SBX_SOURCES_MOTEURS} ${SBX_SOURCES_IMPLEMENTATIONS}
     moteurs/scenes.cpp moteurs/configuration.cpp moteurs/banc.cpp moteurs/fils.c
     ${CMAKE_BINARY_DIR}/genere/registre.c ${CMAKE_BINARY_DIR}/genere/historique.c)
-target_compile_definitions(sbx_moteurs PUBLIC SBX_PROTOTYPE="${SBX_PROTOTYPE}")
+target_link_libraries(sbx_moteurs PUBLIC sbx_liquidfun)
+if(EMSCRIPTEN)
+  target_compile_options(sbx_moteurs PRIVATE -fexceptions)
+  target_link_options(sbx_moteurs INTERFACE -fexceptions)
+endif()
 target_include_directories(sbx_moteurs PUBLIC moteurs ${CMAKE_BINARY_DIR}/genere)
 if(MSVC)
   target_compile_options(sbx_moteurs PRIVATE /O2)
 else()
   target_compile_options(sbx_moteurs PRIVATE -O3 -Wall -Wno-unknown-pragmas -Wno-unused-function)
+  # LBM : sans ces deux options le noyau de calcul n'est pas vectorisé (voir lbm.h).
+  if("moteurs/lbm.c" IN_LIST SBX_SOURCES_MOTEURS)
+    set_source_files_properties(moteurs/lbm.c PROPERTIES COMPILE_OPTIONS "-fno-math-errno;-fno-trapping-math")
+  endif()
 endif()
 
 if(SBX_OPENMP AND NOT EMSCRIPTEN)
@@ -134,6 +149,12 @@ target_link_libraries(sandboxer-empreintes PRIVATE sbx_moteurs)
 # Essais physiques propres à chaque moteur enregistré.
 include(CTest)
 if(BUILD_TESTING AND NOT EMSCRIPTEN)
+  add_executable(essai-impermeabilite essais/impermeabilite.cpp)
+  target_link_libraries(essai-impermeabilite PRIVATE sbx_moteurs)
+  add_test(NAME impermeabilite COMMAND essai-impermeabilite)
+  add_executable(essai-lf-u essais/lf-u.cpp)
+  target_link_libraries(essai-lf-u PRIVATE sbx_moteurs)
+  add_test(NAME lf-u COMMAND essai-lf-u)
   foreach(i RANGE 0 ${dernier} 2)
     list(GET SBX_MOTEURS ${i} id)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/essais/${id}.cpp")
