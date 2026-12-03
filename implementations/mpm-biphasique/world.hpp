@@ -1,7 +1,7 @@
 #pragma once
 #include "../multiphase/points.hpp"
 #include <array>
-#include "raster.hpp"
+#include "../multiphase/particle_raster.hpp"
 
 namespace mpm {
 using multi::Vec;
@@ -49,7 +49,7 @@ class World {
     std::vector<double> previousPressure;
     std::vector<std::array<int, 4>> neighbors;
     std::vector<uint8_t> solidNode;
-    mutable Raster raster;
+    mutable multi::ParticleRaster raster;
     mutable bool dirty = false;
     static double rho(int phase) { return phase ? 2.65 : 1.; }
     static double volume(const Marker &p) { return p.restVolume * std::exp(p.logVolume); }

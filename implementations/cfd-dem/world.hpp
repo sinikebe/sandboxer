@@ -1,7 +1,7 @@
 #pragma once
-#include "brush.hpp"
+#include "../multiphase/grain_brush.hpp"
 #include "grain_geometry.hpp"
-#include "fluid_grid.hpp"
+#include "../multiphase/fluid_grid.hpp"
 
 namespace cfd {
 using multi::Vec;
@@ -26,7 +26,7 @@ class World {
     const bool averaged;
     b2World contacts;
     multi::Grains solid;
-    Emitter emitter;
+    multi::Emitter emitter;
     // Until the first integration, the editor shows the supplied pixel contour
     // and temperature. After integration each coarse grain has a rigid outline.
     std::vector<uint8_t> sourceSand;
@@ -38,7 +38,7 @@ class World {
             needsIndex = false;
         }
     }
-    FluidGrid grid;
+    multi::FluidGrid grid;
     std::vector<Fluid> water, change;
     static constexpr int layers = 4;
     std::vector<std::array<double, layers>> pores;
@@ -334,11 +334,11 @@ class World {
         // Depth-averaged wall friction damps the long-wave seiche of an enclosed basin.
         w.momentum = w.momentum / (1 + .028 * h);
         const unsigned sides = grid.patches[k].sides;
-        if ((!(sides & FluidGrid::left) && w.momentum.x < 0) ||
-            (!(sides & FluidGrid::right) && w.momentum.x > 0))
+        if ((!(sides & multi::FluidGrid::left) && w.momentum.x < 0) ||
+            (!(sides & multi::FluidGrid::right) && w.momentum.x > 0))
             w.momentum.x = 0;
-        if ((!(sides & FluidGrid::top) && w.momentum.y < 0) ||
-            (!(sides & FluidGrid::bottom) && w.momentum.y > 0))
+        if ((!(sides & multi::FluidGrid::top) && w.momentum.y < 0) ||
+            (!(sides & multi::FluidGrid::bottom) && w.momentum.y > 0))
             w.momentum.y = 0;
         // Velocity ceiling sets the advective CFL. Mechanical energy removed
         // by the limiter is retained in the cell's internal energy.
@@ -446,7 +446,7 @@ class World {
     void add(int x, int y, int r, int mat) {
         if (mat != SBX_EAU && mat != SBX_SABLE)
             return;
-        Brush brush;
+        multi::Brush brush;
         if (mat == SBX_SABLE)
             emitter.prepare(x, y, r, domain);
         std::vector<int> wet;

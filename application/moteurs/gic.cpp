@@ -21,4 +21,6 @@ extern "C" const SbxMoteur sbx_moteur_gic = {
     Engine::inspect,
     Engine::stats,
     nullptr,
-    Engine::water};
+    Engine::water,
+    Engine::grid,
+    Engine::sand};
