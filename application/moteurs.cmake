@@ -11,4 +11,5 @@ set(SBX_MOTEURS
     gic         moteurs/gic.cpp
     lgca        moteurs/lgca.cpp
     tuyaux      moteurs/tuyaux.cpp
+    grille      moteurs/grille.cpp
 )

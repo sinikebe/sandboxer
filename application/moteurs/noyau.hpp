@@ -20,6 +20,7 @@
 #include "sbx_moteur.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -48,29 +49,58 @@ inline int max(int a, int b) { return a > b ? a : b; }
 inline int abs(int a) { return a < 0 ? -a : a; }
 inline int clamp(int v, int a, int b) { return v < a ? a : (v > b ? b : v); }
 
-// Texture vue par un noyau sur CPU.
+// Nombres flottants (moteurs à particules) : même texte des deux côtés, mais
+// les arrondis du CPU et de la carte diffèrent ; les résultats sont proches,
+// pas identiques. Écrire les constantes avec le suffixe f (1.0f).
+struct vec2 {
+    float x, y;
+    vec2() : x(0), y(0) {}
+    vec2(float a, float b) : x(a), y(b) {}
+    explicit vec2(ivec2 v) : x(float(v.x)), y(float(v.y)) {}
+};
+inline vec2 operator+(vec2 a, vec2 b) { return vec2(a.x + b.x, a.y + b.y); }
+inline vec2 operator-(vec2 a, vec2 b) { return vec2(a.x - b.x, a.y - b.y); }
+inline vec2 operator*(vec2 a, float k) { return vec2(a.x * k, a.y * k); }
+inline float dot(vec2 a, vec2 b) { return a.x * b.x + a.y * b.y; }
+struct vec4 {
+    float x, y, z, w;
+    vec4() : x(0), y(0), z(0), w(0) {}
+    vec4(float a, float b, float c, float d) : x(a), y(b), z(c), w(d) {}
+};
+inline float min(float a, float b) { return a < b ? a : b; }
+inline float max(float a, float b) { return a > b ? a : b; }
+inline float clamp(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
+using std::sqrt;
+
+// Textures vues par un noyau sur CPU.
 struct isampler2D {
     const ivec4* d = nullptr;
     int w = 0;
 };
 inline ivec4 texelFetch(const isampler2D& t, ivec2 p, int) { return t.d[std::size_t(p.y) * std::size_t(t.w) + std::size_t(p.x)]; }
+struct sampler2D {
+    const vec4* d = nullptr;
+    int w = 0;
+};
+inline vec4 texelFetch(const sampler2D& t, ivec2 p, int) { return t.d[std::size_t(p.y) * std::size_t(t.w) + std::size_t(p.x)]; }
 
-// Un champ de largeur × hauteur mailles de quatre entiers, en deux
-// exemplaires (lu, écrit) pour les passes ; il vit soit en mémoire, soit sur
-// la carte.
-class Champ {
+// Un champ de largeur × hauteur mailles de quatre nombres (entiers ou
+// flottants), en deux exemplaires (lu, écrit) pour les passes ; il vit soit en
+// mémoire, soit sur la carte.
+template<class T, class Echantillon, int FORMAT>
+class ChampDe {
 public:
     int w = 0, h = 0;
-    std::vector<ivec4> lu, ecrit;      // CPU
+    std::vector<T> lu, ecrit;          // CPU
     gpu::Cible cibles[2];              // GPU : cibles[courante] est lue
     int courante = 0;
 
     void creer(int largeur, int hauteur) {
         w = largeur; h = hauteur;
-        lu.assign(std::size_t(w) * h, ivec4());
-        ecrit.assign(lu.size(), ivec4());
+        lu.assign(std::size_t(w) * h, T());
+        ecrit.assign(lu.size(), T());
     }
-    isampler2D cpu() const { return {lu.data(), w}; }
+    Echantillon cpu() const { return {lu.data(), w}; }
     GLuint texture() const { return cibles[courante].texture; }
     void echanger(bool surGpu) {
         if (surGpu) courante = 1 - courante;
@@ -78,33 +108,35 @@ public:
     }
     // Demandent une Session ouverte.
     bool creerGpu() {
-        return gpu::creerCible(cibles[0], w, h, gpu::ENTIERS4) && gpu::creerCible(cibles[1], w, h, gpu::ENTIERS4);
+        return gpu::creerCible(cibles[0], w, h, gpu::Format(FORMAT)) && gpu::creerCible(cibles[1], w, h, gpu::Format(FORMAT));
     }
     void detruireGpu() { for (auto& c : cibles) gpu::detruireCible(c); }
     void versGpu() { gpu::ecrire(cibles[courante], lu.data()); }
     void versCpu() { gpu::relire(cibles[courante], lu.data()); }
 };
+using Champ = ChampDe<ivec4, isampler2D, gpu::ENTIERS4>;
+using ChampF = ChampDe<vec4, sampler2D, gpu::FLOTTANTS4>;
 
-// Applique `f(ivec2) -> ivec4` à toutes les mailles de `c` (écrit dans c.ecrit).
-template<class F>
-void passer(Champ& c, F f) {
+// Applique `f(ivec2)` à toutes les mailles de `c` (écrit dans c.ecrit).
+template<class C, class F>
+void passer(C& c, F f) {
     const int w = c.w, h = c.h;
-    ivec4* sortie = c.ecrit.data();
+    auto* sortie = c.ecrit.data();
 #pragma omp parallel for schedule(static)
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) sortie[std::size_t(y) * w + x] = f(ivec2(x, y));
 }
 
 // Programme d'une passe : déclarations (uniformes), texte commun du noyau et
-// appel de la fonction de la passe. `sortie` : "ivec4" pour un Champ, "vec4"
-// pour une image en octets (la fonction rend alors des valeurs de 0 à 255).
-inline GLuint compilerPasse(const char* declarations, const char* texte, const char* fonction, bool octets = false) {
+// appel de la fonction de la passe, qui rend la valeur de la maille.
+enum Sortie { ENTIERS, FLOTTANTS, OCTETS };  // OCTETS : image, la fonction rend des ivec4 de 0 à 255
+inline GLuint compilerPasse(const char* declarations, const char* texte, const char* fonction, Sortie sortie = ENTIERS) {
     std::string s = declarations;
     s += "\n";
     s += texte;
-    s += octets ? "\nout vec4 couleur;\nvoid main() { couleur = vec4(" : "\nout ivec4 couleur;\nvoid main() { couleur = (";
+    s += sortie == ENTIERS ? "\nout ivec4 couleur;\nvoid main() { couleur = (" : sortie == FLOTTANTS ? "\nout vec4 couleur;\nvoid main() { couleur = (" : "\nout vec4 couleur;\nvoid main() { couleur = vec4(";
     s += fonction;
-    s += octets ? "(ivec2(gl_FragCoord.xy))) / 255.0; }\n" : "(ivec2(gl_FragCoord.xy))); }\n";
+    s += sortie == OCTETS ? "(ivec2(gl_FragCoord.xy))) / 255.0; }\n" : "(ivec2(gl_FragCoord.xy))); }\n";
     return gpu::programme(s.c_str());
 }
 

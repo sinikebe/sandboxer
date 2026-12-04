@@ -66,7 +66,7 @@ bool preparerProgrammes() {
     p.debits = compilerPasse(DECLARATIONS, TEXTE, "passeDebits");
     p.hauteurs = compilerPasse(DECLARATIONS, TEXTE, "passeHauteurs");
     p.depot = compilerPasse(DECLARATIONS, TEXTE, "passeDepot");
-    p.image = compilerPasse(DECLARATIONS, TEXTE, "passeImage", true);
+    p.image = compilerPasse(DECLARATIONS, TEXTE, "passeImage", OCTETS);
     return p.ok = p.debits && p.hauteurs && p.depot && p.image;
 }
 
