@@ -138,4 +138,20 @@ std::uint32_t empreinte(const std::uint8_t* m, std::size_t n) {
     return e;
 }
 
+std::uint32_t empreinteEtat(const SbxMoteur& moteur, void* monde, int largeur, int hauteur) {
+    if (!(moteur.capacites & SBX_ETAT_LOCAL) || !moteur.inspecter) return 0;
+    bool avecEtat = false;
+    std::uint32_t e = 2166136261u;
+    for (int y = 0; y < hauteur; ++y)
+        for (int x = 0; x < largeur; ++x) {
+            SbxPixel p{};
+            if (moteur.inspecter(monde, x, y, &p) && p.a_etat) avecEtat = true;
+            else p = {};
+            const auto t = static_cast<std::uint16_t>(p.temperature);
+            const std::uint8_t octets[] = {std::uint8_t(t), std::uint8_t(t >> 8), p.humidite};
+            for (auto b : octets) { e ^= b; e *= 16777619u; }
+        }
+    return avecEtat ? e : 0;
+}
+
 } // namespace sbx

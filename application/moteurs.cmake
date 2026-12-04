@@ -9,4 +9,5 @@ set(SBX_MOTEURS
     lf          moteurs/lf.cpp
     cfd_dem     moteurs/cfd_dem.cpp
     gic         moteurs/gic.cpp
+    lgca        moteurs/lgca.cpp
 )

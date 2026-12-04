@@ -104,18 +104,7 @@ bool rejouer(Ligne& l, std::string& erreur) {
     std::vector<std::uint8_t> g(std::size_t(w) * h);
     m.materiaux(monde, g.data());
     l.materiaux = sbx::empreinte(g.data(), g.size());
-    l.etat = 0;
-    SbxPixel p{};
-    if (m.inspecter && m.inspecter(monde, 0, 0, &p) && p.a_etat) {
-        std::uint32_t e = 2166136261u;
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x) {
-                m.inspecter(monde, x, y, &p);
-                const std::uint8_t o[3] = {std::uint8_t(p.temperature & 255), std::uint8_t((p.temperature >> 8) & 255), p.humidite};
-                for (auto b : o) { e ^= b; e *= 16777619u; }
-            }
-        l.etat = e;
-    }
+    l.etat = sbx::empreinteEtat(m, monde, w, h);
     m.detruire(monde);
     return true;
 }

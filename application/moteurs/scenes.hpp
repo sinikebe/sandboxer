@@ -38,4 +38,7 @@ std::string decrireIncompatibilites(const SbxMoteur& moteur, unsigned manquants)
 // Empreinte FNV-1a d'une grille de matériaux : identique pour tous les moteurs.
 std::uint32_t empreinte(const std::uint8_t* materiaux, std::size_t n);
 
+// Température et humidité de la grille, ou zéro si aucun pixel ne porte d’état.
+std::uint32_t empreinteEtat(const SbxMoteur& moteur, void* monde, int largeur, int hauteur);
+
 } // namespace sbx

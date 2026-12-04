@@ -1,0 +1,409 @@
+#pragma once
+#include "../multiphase/fluid_grid.hpp"
+#include <array>
+
+namespace lgca {
+// Integer multiple-occupancy D2Q5 lattice gas. A unit is one source pixel.
+enum Direction { rest, east, west, south, north };
+struct Packet {
+    int count = 0;
+    int64_t heat = 0;
+};
+using Channels = std::array<Packet, 5>;
+struct Site {
+    Channels water{}, sand{};
+    int nw = 0, ns = 0;
+};
+class World {
+  public:
+    multi::Domain domain;
+
+  private:
+    // Each connected rectangle is its own reservoir, even inside one base cell.
+    // The volume that can stream through a face scales with its open pixel span.
+    struct Link {
+        int to, limit, next;
+    };
+    struct Cell {
+        std::array<int, 5> first{-1, -1, -1, -1, -1};
+        int width, capacity, potential;
+    };
+    multi::FluidGrid mesh;
+    std::vector<Cell> cells;
+    std::vector<Link> links;
+    std::vector<Site> grid, next;
+    std::vector<int> parent, depth, parentLimit, queue, route, tail;
+    mutable std::vector<uint8_t> frame, valid;
+    unsigned tick = 0;
+    static constexpr int heatScale = 16, kelvinOffset = 2732;
+    static int density(int m) { return m == SBX_SABLE ? 3 : 1; }
+    int level(int k, int d) const { return cells[k].potential + (d != rest); }
+    static Channels &phase(Site &s, int m) { return m == SBX_EAU ? s.water : s.sand; }
+    static int &count(Site &s, int m) { return m == SBX_EAU ? s.nw : s.ns; }
+    static int space(const Cell &c, const Site &s) { return c.capacity - s.ns - s.nw; }
+
+    // Heat travels with the outgoing fraction. A change of mechanical energy
+    // debits/credits the same packet. Pressure work is balanced over a whole path.
+    int move(std::vector<Site> &a, int src, int q, int dst, int dir, int m, int requested, int work = 0) {
+        Packet &from = phase(a[src], m)[q];
+        const int n = std::min(requested, from.count);
+        if (n <= 0)
+            return 0;
+        const int cost = density(m) * (level(dst, dir) - level(src, q)) - work;
+        const int64_t heat = (from.heat / from.count) * n + (from.heat % from.count) * n / from.count;
+        if (heat < int64_t(cost) * n)
+            return 0;
+        from.count -= n;
+        from.heat -= heat;
+        Packet &to = phase(a[dst], m)[dir];
+        to.count += n;
+        to.heat += heat - int64_t(cost) * n;
+        count(a[src], m) -= n;
+        count(a[dst], m) += n;
+        return n;
+    }
+    void inject(int k, int m, int temperature) {
+        Packet &p = phase(grid[k], m)[rest];
+        ++p.count;
+        p.heat += int64_t(std::max(0, temperature + kelvinOffset)) * density(m) * heatScale;
+        ++count(grid[k], m);
+    }
+    void scatter(int k, int m) {
+        auto &pop = phase(grid[k], m);
+        const bool flip = (tick + k) % 2;
+        const int a = flip ? east : north, b = flip ? west : south, c = flip ? north : east,
+                  d = flip ? south : west;
+        const int pairs = std::min(pop[a].count, pop[b].count);
+        move(grid, k, a, k, c, m, pairs);
+        move(grid, k, b, k, d, m, pairs);
+        for (int q = 1; q <= 4; ++q) {
+            const int n = pop[q].count;
+            move(grid, k, q, k, rest, m, m == SBX_SABLE ? n : (n + 1) / 2);
+        }
+    }
+    // Pixel row of the next empty slot (or of the topmost occupied slot).
+    int surface(int k, int occupied) const { return mesh.patches[k].y1 - 1 - occupied / cells[k].width; }
+    bool downhill(int k) const {
+        for (int i = cells[k].first[south]; i >= 0; i = links[i].next) {
+            const int j = links[i].to;
+            if (cells[j].capacity - grid[j].ns > cells[j].capacity / 2)
+                return true;
+        }
+        return false;
+    }
+    void collide(int k) {
+        Site &s = grid[k];
+        if (!s.nw && !s.ns)
+            return;
+        const auto side = ((tick + mesh.patches[k].base / domain.nx) & 1) ? east : west;
+        if (s.ns)
+            scatter(k, SBX_SABLE);
+        if (s.nw)
+            scatter(k, SBX_EAU);
+        for (int q : {south, side, side == east ? west : east}) {
+            for (int i = cells[k].first[q]; i >= 0; i = links[i].next) {
+                const auto &face = links[i];
+                const int to = face.to;
+                if (s.sand[rest].count && (q == south || downhill(to))) {
+                    int n = std::min(cells[to].capacity - grid[to].ns, face.limit);
+                    if (q != south)
+                        n = std::min(n, (s.ns + 2) / 3);
+                    move(grid, k, rest, k, q, SBX_SABLE, n);
+                }
+                if (!s.water[rest].count)
+                    continue;
+                int n = std::min(space(cells[to], grid[to]), face.limit);
+                if (q != south) {
+                    const int fall = surface(to, grid[to].ns + grid[to].nw) - surface(k, s.ns + s.nw - 1);
+                    // Equal discrete levels are already at equilibrium.
+                    n = std::min(n, (fall * std::min(cells[k].width, cells[to].width) + 1) / 2);
+                }
+                move(grid, k, rest, k, q, SBX_EAU, n);
+            }
+        }
+    }
+    void stream(int k, int m, int q) {
+        int left = phase(grid[k], m)[q].count;
+        for (int i = cells[k].first[q]; i >= 0 && left > 0; i = links[i].next) {
+            const auto &face = links[i];
+            const int to = face.to;
+            const int n = std::min(left, face.limit);
+            if (m == SBX_SABLE && (q == south || (q != north && downhill(to)))) {
+                // A descending or avalanching grain may exchange places with water.
+                int displace = std::min(n - space(cells[to], next[to]), next[to].nw);
+                for (int v = 0; v <= 4 && displace > 0; ++v)
+                    displace -= move(next, to, v, k, rest, SBX_EAU, displace);
+            }
+            left -= move(next, k, q, to, q, m, std::min(n, space(cells[to], next[to])));
+        }
+    }
+
+    bool wetFace(int k, int q, int j) const {
+        if (!grid[j].nw)
+            return false;
+        const auto top = [&](int a) { return surface(a, grid[a].ns + grid[a].nw - 1); };
+        const auto bottom = [&](int a) { return surface(a, grid[a].ns); };
+        if (q == north)
+            return top(k) == mesh.patches[k].y0 && bottom(j) == mesh.patches[j].y1 - 1;
+        if (q == south)
+            return bottom(k) == mesh.patches[k].y1 - 1 && top(j) == mesh.patches[j].y0;
+        return std::max(top(k), top(j)) <= std::min(bottom(k), bottom(j));
+    }
+    struct Surface {
+        int cell, via, limit, y;
+    };
+    std::vector<Surface> donors, receivers;
+
+    // Flood wet faces only. An adjacent dry patch may receive water
+    // but cannot connect two pools. Record an open-face tree for the fluxes.
+    void collectSurfaces(int seed) {
+        queue.clear();
+        donors.clear();
+        receivers.clear();
+        queue.push_back(seed);
+        parent[seed] = seed;
+        depth[seed] = 0;
+        for (size_t t = 0; t < queue.size(); ++t) {
+            const int k = queue[t];
+            const int occupied = grid[k].ns + grid[k].nw;
+            const int room = space(cells[k], grid[k]);
+            bool exposed = room > 0;
+            if (room)
+                receivers.push_back({k, k, room, surface(k, occupied)});
+            for (int q = east; q <= north; ++q) {
+                for (int i = cells[k].first[q]; i >= 0; i = links[i].next) {
+                    const auto &f = links[i];
+                    const int j = f.to;
+                    if (q == north && !grid[j].nw && !grid[j].ns) {
+                        exposed = true;
+                        if (!room)
+                            receivers.push_back({j, k, f.limit, surface(j, 0)});
+                    }
+                    // Pressure can advance a front across a dry horizontal
+                    // face at its own elevation (one pixel has no fractional fill).
+                    if ((q == east || q == west) && !grid[j].nw && space(cells[j], grid[j]) > 0) {
+                        const int freeBottom = surface(j, grid[j].ns);
+                        if (std::max(surface(k, occupied - 1), mesh.patches[j].y0) <=
+                            std::min(surface(k, grid[k].ns), freeBottom))
+                            receivers.push_back({j, k, f.limit, freeBottom});
+                    }
+                    if (parent[j] >= 0 || !wetFace(k, q, j))
+                        continue;
+                    parent[j] = k;
+                    depth[j] = depth[k] + 1;
+                    parentLimit[j] = f.limit;
+                    queue.push_back(j);
+                }
+            }
+            const int y = surface(k, occupied - 1);
+            if (exposed || y == 0)
+                donors.push_back({k, k, grid[k].nw, y});
+        }
+    }
+
+    // Shift one plug along the open faces between two surfaces. At each face
+    // the outgoing water carries its local heat. Intermediate sites keep their
+    // volume; pressure work sums to the net drop in gravitational potential.
+    void displace(const Surface &from, const Surface &to) {
+        const int src = from.cell, dst = to.cell;
+        if (src == dst || !grid[src].nw)
+            return;
+        const int srcFill = grid[src].ns + grid[src].nw, dstFill = grid[dst].ns + grid[dst].nw;
+        const int high = surface(src, srcFill - 1), low = surface(dst, dstFill);
+        if (low <= high)
+            return;
+        const int mid = (high + low + 1) / 2;
+        const auto below = [&](int k) { return (mesh.patches[k].y1 - mid) * cells[k].width; };
+        int n = std::min({grid[src].nw, srcFill - below(src), space(cells[dst], grid[dst]),
+                          below(dst) - dstFill, to.limit});
+        route.clear();
+        tail.clear();
+        int a = src, b = to.via;
+        while (a != b && n > 0) {
+            if (depth[a] >= depth[b]) {
+                route.push_back(a);
+                n = std::min(n, parentLimit[a]);
+                a = parent[a];
+            } else {
+                tail.push_back(b);
+                n = std::min(n, parentLimit[b]);
+                b = parent[b];
+            }
+        }
+        if (n <= 0)
+            return;
+        route.push_back(a);
+        route.insert(route.end(), tail.rbegin(), tail.rend());
+        if (dst != to.via)
+            route.push_back(dst);
+        for (size_t t = 0; t + 1 < route.size(); ++t)
+            n = std::min(n, grid[route[t]].nw);
+        if (!n)
+            return;
+        for (size_t t = route.size() - 1; t > 0; --t) {
+            const int u = route[t - 1], v = route[t];
+            if (v != dst || dst == to.via)
+                parentLimit[depth[u] > depth[v] ? u : v] -= n;
+            const int work = cells[v].potential - cells[u].potential;
+            int remaining = n;
+            for (int q = rest; q <= north && remaining; ++q)
+                remaining -= move(grid, u, q, v, rest, SBX_EAU, remaining, work);
+        }
+        grid[dst].water[rest].heat += int64_t(n) * (cells[src].potential - cells[dst].potential);
+        if (dst != to.via)
+            parent[dst] = dst; // joins the wet component next tick
+    }
+
+    void pressure() {
+        std::fill(parent.begin(), parent.end(), -1);
+        for (int seed = mesh.size() - 1; seed >= 0; --seed) {
+            if (!grid[seed].nw || parent[seed] >= 0)
+                continue;
+            collectSurfaces(seed);
+            // Pair higher donors with lower receivers. No pressure flux is
+            // needed on lakes at rest, including disconnected arms of a tube.
+            auto higher = [](const Surface &a, const Surface &b) { return a.y < b.y; };
+            auto lower = [](const Surface &a, const Surface &b) { return a.y > b.y; };
+            if (donors.empty() || receivers.empty() ||
+                std::min_element(donors.begin(), donors.end(), higher)->y >=
+                    std::max_element(receivers.begin(), receivers.end(), higher)->y)
+                continue;
+            std::stable_sort(donors.begin(), donors.end(), higher);
+            std::stable_sort(receivers.begin(), receivers.end(), lower);
+            for (size_t i = 0; i < std::min(donors.size(), receivers.size()) && donors[i].y < receivers[i].y;
+                 ++i)
+                displace(donors[i], receivers[i]);
+        }
+    }
+    // The exact source/brush image lives until the next tick. Thereafter each
+    // rectangle displays its exact integer populations, including partial rows.
+    void refresh(int k) const {
+        if (valid[k])
+            return;
+        const auto &p = mesh.patches[k];
+        const int w = cells[k].width;
+        int sand = grid[k].ns, filled = sand + grid[k].nw;
+        for (int y = p.y1 - 1; y >= p.y0; --y) {
+            auto row = frame.begin() + size_t(y) * domain.width + p.x0;
+            const int s = std::clamp(sand, 0, w), f = std::clamp(filled, 0, w);
+            std::fill_n(row, s, SBX_SABLE);
+            std::fill(row + s, row + f, SBX_EAU);
+            std::fill(row + f, row + w, SBX_AIR);
+            sand -= w;
+            filled -= w;
+        }
+        valid[k] = 1;
+    }
+
+  public:
+    World(const SbxScene &s, const int *)
+        : domain(s, 160, 90), mesh(domain, 0), cells(mesh.size()), grid(mesh.size()), next(mesh.size()),
+          parent(mesh.size()), depth(mesh.size()), parentLimit(mesh.size()), frame(domain.rock.size()),
+          valid(mesh.size(), 1) {
+        for (int k = 0; k < mesh.size(); ++k) {
+            const auto &p = mesh.patches[k];
+            auto &c = cells[k];
+            c.width = p.x1 - p.x0;
+            c.capacity = c.width * (p.y1 - p.y0);
+            c.potential = 2 * (domain.ny - 1 - p.base / domain.nx);
+        }
+        auto link = [&](int a, int b, int q, int limit) {
+            links.push_back({b, limit, cells[a].first[q]});
+            cells[a].first[q] = int(links.size()) - 1;
+        };
+        for (const auto &f : mesh.faces) {
+            const auto &a = mesh.patches[f.a], &b = mesh.patches[f.b];
+            const bool horizontal = f.normal.x != 0;
+            const int w = std::min(a.x1, b.x1) - std::max(a.x0, b.x0);
+            const int h = std::min(a.y1, b.y1) - std::max(a.y0, b.y0);
+            const int limit =
+                horizontal ? h * std::min(a.x1 - a.x0, b.x1 - b.x0) : w * std::min(a.y1 - a.y0, b.y1 - b.y0);
+            link(f.a, f.b, horizontal ? east : south, limit);
+            link(f.b, f.a, horizontal ? west : north, limit);
+        }
+        for (int y = 0; y < domain.height; ++y)
+            for (int x = 0; x < domain.width; ++x) {
+                const size_t i = size_t(y) * domain.width + x;
+                const int m = frame[i] = s.materiaux[i] & 3;
+                if (m == SBX_EAU || m == SBX_SABLE)
+                    inject(mesh.at(x, y), m, s.temperature ? s.temperature[i] : 200);
+            }
+    }
+    void step() {
+        for (int k = 0; k < mesh.size(); ++k)
+            collide(k);
+        next = grid;
+        const auto side = (tick & 1) ? east : west;
+        for (int y = domain.ny - 1; y >= 0; --y)
+            for (int col = 0; col < domain.nx; ++col) {
+                const int x = (tick & 1) ? col : domain.nx - 1 - col;
+                const int base = y * domain.nx + x;
+                for (int k = mesh.begin(base); k < mesh.end(base); ++k) {
+                    if (!grid[k].ns && !grid[k].nw)
+                        continue;
+                    for (int q : {south, side, side == east ? west : east, north}) {
+                        if (grid[k].ns)
+                            stream(k, SBX_SABLE, q);
+                        if (grid[k].nw)
+                            stream(k, SBX_EAU, q);
+                    }
+                }
+            }
+        grid.swap(next);
+        pressure();
+        std::fill(valid.begin(), valid.end(), 0);
+        ++tick;
+    }
+    SbxPixel pixel(int x, int y) const {
+        const int k = mesh.at(x, y);
+        if (k < 0)
+            return {SBX_ROCHE, 0, 0, 0};
+        refresh(k);
+        const int m = frame[size_t(y) * domain.width + x];
+        if (m == SBX_AIR)
+            return {SBX_AIR, 0, 0, 0};
+        const auto &s = grid[k];
+        const auto &pop = m == SBX_EAU ? s.water : s.sand;
+        int64_t heat = 0;
+        for (const auto &p : pop)
+            heat += p.heat;
+        const int n = m == SBX_EAU ? s.nw : s.ns;
+        return {uint8_t(m), 1,
+                int16_t(std::clamp<int64_t>(heat / (int64_t(n) * density(m) * heatScale) - kelvinOffset,
+                                            -32768, 32767)),
+                0};
+    }
+    void draw(uint8_t *out) const {
+        for (int k = 0; k < mesh.size(); ++k)
+            refresh(k);
+        std::copy(frame.begin(), frame.end(), out);
+    }
+    void add(int x, int y, int r, int m) {
+        if (m != SBX_EAU && m != SBX_SABLE)
+            return;
+        domain.pixelsInDisc(x, y, r, [&](int i, int j, multi::Vec) {
+            const int k = mesh.at(i, j);
+            refresh(k);
+            auto &at = frame[size_t(j) * domain.width + i];
+            if (at != SBX_AIR)
+                return;
+            at = uint8_t(m);
+            inject(k, m, m == SBX_EAU ? 180 : 220);
+        });
+    }
+    multi::Budget budget() const {
+        multi::Budget result;
+        int64_t energy = 0;
+        for (int k = 0; k < mesh.size(); ++k) {
+            const Site &s = grid[k];
+            result.water += int64_t(s.nw) * multi::quantum;
+            result.sand += int64_t(s.ns) * multi::quantum;
+            for (int q = 0; q < 5; ++q)
+                energy += s.water[q].heat + s.sand[q].heat +
+                          (int64_t(s.water[q].count) + 3LL * s.sand[q].count) * level(k, q);
+        }
+        result.energy = double(energy);
+        return result;
+    }
+};
+} // namespace lgca
