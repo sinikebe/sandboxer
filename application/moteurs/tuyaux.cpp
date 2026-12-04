@@ -13,7 +13,6 @@
 //
 // Réglages :
 //   gpu          non / oui               à chaud   passes calculées par la carte graphique
-//   cadence      x1 / x2 / x4            à chaud   pas d'eau par pas de simulation
 //   frottement   faible / moyen / fort   à chaud   perte d'élan des tuyaux (vagues plus ou moins longues)
 #include "noyau.hpp"
 
@@ -25,15 +24,14 @@ namespace {
 
 using namespace sbx::noyau;
 
-enum { R_GPU, R_CADENCE, R_FROTTEMENT, NB_REGLAGES };
+enum { R_GPU, R_FROTTEMENT, NB_REGLAGES };
 const int NIVEAU = 256;               // unités par niveau de hauteur
 const int EAU_SCENE = 16 * NIVEAU;    // profondeur d'un pixel d'eau de la scène
 const int SABLE_SCENE = 24 * NIVEAU;  // hauteur d'un pixel de sable de la scène
 const int DEPOT = 2 * NIVEAU;         // ajout du pinceau par dépôt
 const int TALUS = 160;                // pente du sable au repos : 0,625 niveau par pixel
 const int SEUIL = NIVEAU / 4;         // profondeur à partir de laquelle l'eau se voit
-const int CADENCES[] = {1, 2, 4};
-const int FROTTEMENTS[] = {7, 6, 4};  // le débit perd 1/128, 1/64 ou 1/16 par pas d'eau
+const int FROTTEMENTS[] = {7, 6, 4};  // le débit perd 1/128, 1/64 ou 1/16 par pas
 
 struct Noyau {
     isampler2D T, F;
@@ -75,9 +73,9 @@ public:
     ~Monde() { couperGpu(false); }
 
     bool initialiser(const SbxScene& s, const int* v) {
-        static const int defaut[NB_REGLAGES] = {0, 0, 0};
+        static const int defaut[NB_REGLAGES] = {0, 0};
         if (!v) v = defaut;
-        if (v[R_GPU] < 0 || v[R_GPU] > 1 || v[R_CADENCE] < 0 || v[R_CADENCE] > 2 || v[R_FROTTEMENT] < 0 || v[R_FROTTEMENT] > 2) return false;
+        if (v[R_GPU] < 0 || v[R_GPU] > 1 || v[R_FROTTEMENT] < 0 || v[R_FROTTEMENT] > 2) return false;
         w_ = s.largeur; h_ = s.hauteur;
         t_.creer(w_, h_);
         f_.creer(w_, h_);
@@ -86,7 +84,6 @@ public:
             t_.lu[i] = ivec4(m == SBX_SABLE ? SABLE_SCENE : 0, m == SBX_EAU ? EAU_SCENE : 0, m == SBX_ROCHE ? 1 : 0, 0);
         }
         image_.resize(t_.lu.size() * 4);
-        cadence_ = v[R_CADENCE];
         frottement_ = v[R_FROTTEMENT];
         demande_ = v[R_GPU] != 0;
         if (demande_) activerGpu();
@@ -96,7 +93,7 @@ public:
     void avancer(int n) {
         sbx::gpu::Session session;
         Noyau k = noyau();
-        for (int i = 0; i < n * CADENCES[cadence_]; ++i) {
+        for (int i = 0; i < n; ++i) {
             if (gpu_) {
                 lancer(programmes.debits, f_);
                 lancer(programmes.hauteurs, t_);
@@ -199,7 +196,6 @@ public:
             if (v == 1 && !gpu_) { demande_ = true; activerGpu(); }
             else if (v == 0) { demande_ = false; couperGpu(true); }
             return gpu_;
-        case R_CADENCE: if (v >= 0 && v <= 2) cadence_ = v; return cadence_;
         case R_FROTTEMENT: if (v >= 0 && v <= 2) frottement_ = v; return frottement_;
         }
         return -1;
@@ -260,7 +256,7 @@ private:
         cpuAJour_ = true;
     }
 
-    int w_ = 0, h_ = 0, cadence_ = 0, frottement_ = 0, rayon_ = 0;
+    int w_ = 0, h_ = 0, frottement_ = 0, rayon_ = 0;
     ivec2 centre_;
     ivec4 quantite_;
     Champ t_, f_;
@@ -292,16 +288,13 @@ int reliefEau(void* p) { return monde(p)->relief(); }
 
 const char* const NON_OUI[] = {"non", "oui"};
 const char* const L_NON_OUI[] = {"NON", "OUI"};
-const char* const V_CADENCE[] = {"x1", "x2", "x4"};
-const char* const L_CADENCE[] = {"X1", "X2", "X4"};
 const char* const V_FROTTEMENT[] = {"faible", "moyen", "fort"};
 const char* const L_FROTTEMENT[] = {"FAIBLE", "MOYEN", "FORT"};
 const SbxReglage REGLAGES[] = {
     {"gpu", "GPU", 2, NON_OUI, L_NON_OUI, 1},
-    {"cadence", "CADENCE DE L EAU", 3, V_CADENCE, L_CADENCE, 1},
     {"frottement", "FROTTEMENT", 3, V_FROTTEMENT, L_FROTTEMENT, 1},
 };
-const int V_DEFAUT[] = {0, 0, 0};
+const int V_DEFAUT[] = {0, 0};
 const SbxPrereglage PREREGLAGES[] = {{"tuyaux", "TUYAUX VUE DE DESSUS", V_DEFAUT}};
 
 } // namespace

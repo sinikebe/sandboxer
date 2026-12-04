@@ -13,9 +13,8 @@
 // carte graphique, en entiers : même grille des deux côtés, eau conservée à
 // l'unité près (1 024 unités par maille pleine).
 //
-// Réglages :
+// Réglage :
 //   gpu          non / oui       à chaud   passes calculées par la carte graphique
-//   pression     10 / 20 / 40    à chaud   itérations de pression par pas
 #include "noyau.hpp"
 
 #include <cstdio>
@@ -26,8 +25,8 @@ namespace {
 
 using namespace sbx::noyau;
 
-enum { R_GPU, R_PRESSION, NB_REGLAGES };
-const int ITERATIONS[] = {10, 20, 40};
+enum { R_GPU, NB_REGLAGES };
+const int ITERATIONS = 20;  // itérations de pression par pas (deux demi-passes chacune)
 const int GRAVITE = 24;  // 1/1024 de maille par pas², appliquée aux faces sous de l'eau
 const int AMORTI = 6;   // les vitesses perdent 1/64 par pas
 const int OMEGA = 470;  // sur-relaxation de la pression : 470/256 = 1,84
@@ -71,7 +70,7 @@ bool preparerProgrammes() {
 
 std::uint32_t hacher(std::uint32_t x) {
     x ^= x >> 16; x *= 0x7feb352du;
-    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 15; x *= ~0x7b935974u;
     x ^= x >> 16;
     return x;
 }
@@ -81,9 +80,9 @@ public:
     ~Monde() { couperGpu(false); }
 
     bool initialiser(const SbxScene& s, const int* v) {
-        static const int defaut[NB_REGLAGES] = {0, 1};
+        static const int defaut[NB_REGLAGES] = {0};
         if (!v) v = defaut;
-        if (v[R_GPU] < 0 || v[R_GPU] > 1 || v[R_PRESSION] < 0 || v[R_PRESSION] > 2) return false;
+        if (v[R_GPU] < 0 || v[R_GPU] > 1) return false;
         w_ = s.largeur; h_ = s.hauteur;
         graine_ = s.graine;
         m_.creer(w_, h_);
@@ -106,7 +105,6 @@ public:
             }
         }
         image_.resize(m_.lu.size() * 4);
-        pression_ = v[R_PRESSION];
         demande_ = v[R_GPU] != 0;
         if (demande_) activerGpu();
         return true;
@@ -117,7 +115,7 @@ public:
         for (int i = 0; i < n; ++i, ++pas_) {
             passe(P_VITESSES, v_);
             passe(P_SECOND, p_);
-            for (int k = 0; k < 2 * ITERATIONS[pression_]; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
+            for (int k = 0; k < 2 * ITERATIONS; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
             passe(P_PROJECTION, v_);
             axe_ = int(pas_ & 1);
             passe(P_TRANSPORT, m_);
@@ -188,7 +186,6 @@ public:
             if (v == 1 && !gpu_) { demande_ = true; activerGpu(); }
             else if (v == 0) { demande_ = false; couperGpu(true); }
             return gpu_;
-        case R_PRESSION: if (v >= 0 && v <= 2) pression_ = v; return pression_;
         }
         return -1;
     }
@@ -268,7 +265,7 @@ private:
         cpuAJour_ = true;
     }
 
-    int w_ = 0, h_ = 0, omega_ = 256, couleur_ = 0, pression_ = 1, rayon_ = 0, depot_ = 0, axe_ = 0, phase_ = 0;
+    int w_ = 0, h_ = 0, omega_ = 256, couleur_ = 0, rayon_ = 0, depot_ = 0, axe_ = 0, phase_ = 0;
     std::uint32_t graine_ = 1, sel_ = 0;
     long pas_ = 0;
     ivec2 centre_;
@@ -298,12 +295,10 @@ std::int64_t masseEau(void* p) { return monde(p)->eau(); }
 
 const char* const NON_OUI[] = {"non", "oui"};
 const char* const L_NON_OUI[] = {"NON", "OUI"};
-const char* const V_PRESSION[] = {"10", "20", "40"};
 const SbxReglage REGLAGES[] = {
     {"gpu", "GPU", 2, NON_OUI, L_NON_OUI, 1},
-    {"pression", "ITERATIONS DE PRESSION", 3, V_PRESSION, V_PRESSION, 1},
 };
-const int V_DEFAUT[] = {0, 1};
+const int V_DEFAUT[] = {0};
 const SbxPrereglage PREREGLAGES[] = {{"grille-fluide", "FLUIDE SUR GRILLE", V_DEFAUT}};
 
 } // namespace
@@ -311,6 +306,6 @@ const SbxPrereglage PREREGLAGES[] = {{"grille-fluide", "FLUIDE SUR GRILLE", V_DE
 extern "C" const SbxMoteur sbx_moteur_grille = {
     "grille", "GRILLE", SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
-    "grille MAC ; 1024 unites d eau par maille ; gravite 24/1024 ; vitesse max 960/1024 ; pression : 10, 20 ou 40 iterations rouge-noir, omega 470/256 ; amorti 1/64",
+    "grille MAC ; 1024 unites d eau par maille ; gravite 24/1024 ; vitesse max 960/1024 ; pression : 20 iterations rouge-noir, omega 470/256 ; amorti 1/64",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau
 };

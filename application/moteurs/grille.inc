@@ -35,7 +35,7 @@ bool ferme(ivec2 p) {
 int part(int v, int k) { return v >= 0 ? v >> k : -((-v) >> k); }
 uint hacher(uint x) {
     x ^= x >> 16; x *= 0x7feb352du;
-    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 15; x *= ~0x7b935974u;
     x ^= x >> 16;
     return x;
 }
