@@ -13,6 +13,7 @@
 #include "interface.hpp"
 #include "banc.hpp"
 #include "configuration.hpp"
+#include "gpu.hpp"
 #include "version.h"
 #include "scenes.hpp"
 #include "../../implementations/cpp-sdl2/playback.hpp"
@@ -217,6 +218,17 @@ private:
         moteurMonde_ = config_.moteur;
         avertissement_ = sbx::decrireIncompatibilites(moteur(), sbx::incompatibilites(s, moteur()));
         if (!monde_) avertissement_ = config_.nom() + " : CREATION IMPOSSIBLE A CETTE TAILLE";
+        // Un réglage à chaud que le monde n'a pas pu prendre (GPU absent) revient
+        // à sa valeur en vigueur : le bouton montre ce qui tourne vraiment.
+        if (monde_ && moteur().reglage)
+            for (int i = 0; i < moteur().nb_reglages; ++i) {
+                const SbxReglage& r = moteur().reglages[i];
+                if (!r.a_chaud) continue;
+                const int voulu = config_.valeurs[std::size_t(i)], obtenu = moteur().reglage(monde_, i, -1);
+                if (obtenu == voulu || obtenu < 0 || obtenu >= r.nb_valeurs) continue;
+                config_.valeurs[std::size_t(i)] = obtenu;
+                signalerRefus(r, voulu);
+            }
         materiaux_.assign(std::size_t(largeur()) * hauteur(), SBX_AIR);
         if (!texture_ || texW_ != largeur() || texH_ != hauteur()) {
             texture_.reset(SDL_CreateTexture(rendu_.get(), SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
@@ -236,6 +248,13 @@ private:
         peinture_ = false;
     }
 
+    void signalerRefus(const SbxReglage& r, int v) {
+        const bool gpu = !std::strcmp(r.id, "gpu");
+        message_ = gpu ? std::string(sbx::gpu::description())
+                       : std::string(r.nom) + " " + r.libelles[v] + " : INDISPONIBLE A CETTE TAILLE";
+        messageFin_ = SDL_GetTicks() + 5000;
+    }
+
     // Passe le réglage `i` du moteur à la valeur `v` : à chaud si le moteur le
     // permet, sinon en rechargeant la scène.
     void fixerReglage(int i, int v) {
@@ -243,7 +262,7 @@ private:
         if (r.a_chaud && monde_ && moteur().reglage) {
             const int obtenu = moteur().reglage(monde_, i, v);
             config_.valeurs[std::size_t(i)] = obtenu;
-            if (obtenu != v) { message_ = std::string(r.nom) + " " + r.libelles[v] + " : INDISPONIBLE A CETTE TAILLE"; messageFin_ = SDL_GetTicks() + 5000; }
+            if (obtenu != v) signalerRefus(r, v);
         } else {
             config_.valeurs[std::size_t(i)] = v;
             chargerScene();
@@ -671,6 +690,10 @@ bool Coquille::image() {
             case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS: lecture_.adjustSpeed(1); break;
             case SDLK_r: chargerScene(); pasDus = 0; break;
             case SDLK_m: if (monde_) reglageSuivant(); break;
+            case SDLK_g:
+                for (int i = 0; monde_ && i < moteur().nb_reglages; ++i)
+                    if (!std::strcmp(moteur().reglages[i].id, "gpu")) { fixerReglage(i, 1 - config_.valeurs[std::size_t(i)]); break; }
+                break;
             case SDLK_0: case SDLK_KP_0: camera_ = Camera(largeur(), hauteur()); break;
             case SDLK_1: case SDLK_KP_1: if (moteur().materiaux_pinceau & SBX_BIT(SBX_SABLE)) pinceau_ = SBX_SABLE; break;
             case SDLK_2: case SDLK_KP_2: if (moteur().materiaux_pinceau & SBX_BIT(SBX_EAU)) pinceau_ = SBX_EAU; break;
@@ -780,6 +803,11 @@ int main(int argc, char** argv) {
         }
     }
     SDL_SetMainReady();
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Le GPU des moteurs passe par EGL (moteurs/gpu.cpp). Sous X11, SDL prend
+    // GLX par défaut, et un fil ne peut pas mêler GLX et EGL : demander EGL.
+    SDL_SetHint("SDL_VIDEO_X11_FORCE_EGL", "1");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         std::fprintf(stderr, "SDL2 : %s\n", SDL_GetError());
         return 1;

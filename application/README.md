@@ -8,7 +8,7 @@ Un moteur par modèle physique ; ses variantes sont des réglages (issue [#33](h
 
 | Moteur | Modèle | Réglages | Source |
 |---|---|---|---|
-| `margolus` | blocs de Margolus 2 × 2, table de transitions | `etat` non / oui · `tuiles` non / oui · `surface` non / oui · `niveau` aucun / union / flux | [`moteurs/margolus.cpp`](moteurs/margolus.cpp), règle dans `prototypes/claude/c/sim.h` |
+| `margolus` | blocs de Margolus 2 × 2, table de transitions | `gpu` non / oui · `etat` non / oui · `tuiles` non / oui · `surface` non / oui · `niveau` aucun / union / flux | [`moteurs/margolus.cpp`](moteurs/margolus.cpp), règle dans `prototypes/claude/c/sim.h` |
 | `pixels` | solveur par pixels avec état local | `niveau` aucun / nappes / vases | [`moteurs/pixels.cpp`](moteurs/pixels.cpp), `implementations/cpp-sdl2`, `implementations/vases-communicants` |
 | `lbm` | Lattice Boltzmann à surface libre, sable en pixels | `cadence` x1 / x2 / x4 · `viscosite` faible / moyenne / forte | [`moteurs/lbm.c`](moteurs/lbm.c), `prototypes/claude-lbm` |
 | `mpm-biphasique` | eau et sable sur points matériels, contraintes élastoplastiques et traînée | grille physique de 72 × 42 mailles au maximum | [moteur MPM](moteurs/mpm.cpp) |
@@ -18,6 +18,7 @@ Réglages du moteur `margolus` :
 
 | Réglage | Valeurs | Changement | Effet |
 |---|---|---|---|
+| `gpu` (calcul sur la carte graphique) | `non`, `oui` | à chaud | avec : les blocs sont calculés par la carte graphique ; la grille reste la même, pixel pour pixel (voir « Calcul sur GPU ») |
 | `etat` (état local) | `non`, `oui` | à la création du monde | avec : température et humidité suivent chaque pixel ; ne change pas la grille de matériaux |
 | `tuiles` (tuiles actives de 32 × 32) | `non`, `oui` | à la création du monde | ne change pas la grille, seulement le coût |
 | `surface` (passe de surface, issue #14) | `non`, `oui` | à chaud | l’eau qu’un jet de sable soulève va à la surface du bassin |
@@ -58,6 +59,21 @@ Le moteur `margolus` utilise la graine de la scène ; les anciens moteurs C++ l�
 
 Chaque moteur se branche par l’interface C [`moteurs/sbx_moteur.h`](moteurs/sbx_moteur.h) : une liste de réglages, une liste de préréglages, et la création d’un monde à partir d’une valeur par réglage. La liste des moteurs livrés est dans [`moteurs.cmake`](moteurs.cmake) : retirer un moteur revient à retirer sa ligne.
 
+## Calcul sur GPU
+
+Le réglage `gpu` d’un moteur fait calculer la simulation par la carte graphique. Il vaut `non` dans tous les préréglages et se change pendant la simulation ; `non` garde le calcul sur le CPU, tel qu’avant.
+
+- Technique : des passes de « fragment shader » qui lisent une texture et écrivent dans une autre, dans un contexte OpenGL hors écran propre aux moteurs ([`moteurs/gpu.cpp`](moteurs/gpu.cpp)). OpenGL ES 3.0 sur Android et Linux (EGL), OpenGL 3.3 sur Windows, WebGL 2 sur le web. Les bibliothèques sont chargées au lancement du premier monde GPU : l’application démarre aussi sur une machine sans OpenGL.
+- Si la carte ou le pilote ne convient pas, le bouton revient à `NON`, la ligne d’état en donne la raison et le moteur continue sur le CPU. Dans le rapport du banc, les lignes `gpu=oui` portent alors cette raison à la place des temps et ne comptent pas comme des échecs ; l’en-tête du rapport nomme la carte utilisée.
+- Le temps d’un pas mesuré par le banc comprend le calcul de la carte (attente de la fin du rendu), pas seulement l’envoi des commandes.
+- `SBX_GPU=non` dans l’environnement force l’indisponibilité.
+
+| Moteur | Sur la carte | Sur le CPU | Résultat |
+|---|---|---|---|
+| `margolus` | le pas de blocs (table de permutations, hachage, état local) | les passes de surface et de mise à niveau, qui suivent des nappes entières : la grille est relue de la carte quand une passe en a besoin (à chaque pas où de l’eau est soulevée, à chaque passe de mise à niveau), et renvoyée si la passe l’a modifiée | identique au CPU, pixel pour pixel, état compris (`sandboxer-empreintes --verifier … --gpu`) |
+
+Avec `surface=non` et `niveau=aucun`, Margolus ne fait aucun aller-retour pendant le calcul : c’est la configuration qui montre le débit de la carte. Avec les passes, chaque relecture attend la carte ; le gain dépend alors de l’appareil et se mesure avec le banc. L’affichage relit la grille une fois par image. Le réglage `tuiles` n’a pas d’effet sur la carte.
+
 ## Scènes communes
 
 Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](moteurs/scenes.cpp)) : besoin, chute de sable, nuage dense, barrage, U ouvert, U fermé. Une scène fixe les dimensions, le matériau et l’état initial de chaque pixel et la graine. Si un moteur ne sait pas représenter un matériau de la scène, l’application l’affiche ; les cinq moteurs chargent les quatre matériaux, y compris la roche dans LBM (issue [#48](https://github.com/sinikebe/sandboxer/issues/48)).
@@ -66,10 +82,10 @@ Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](mot
 
 - Boutons du haut : pause, un pas, vitesse, matériau du pinceau, taille de la grille, mesure.
 - Deuxième rangée : moteur. Ensuite, les préréglages du moteur (les anciens moteurs), puis un bouton par réglage : un clic passe à la valeur suivante. Changer « état local » ou « tuiles actives » recharge la scène ; « passe de surface » et « mise à niveau » changent pendant la simulation. Le bouton « Réglages » replie ou déplie ces rangées ; elles sont repliées d’office dans une petite fenêtre (moins de 900 × 560), pour laisser la place à la scène, et le bouton rappelle alors le préréglage en cours. Dernière rangée : scène.
-- Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), 0, 1, 2.
+- Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), G (GPU oui / non), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (36 configurations × 2 scènes, soit 72 lignes), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
+- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (chaque moteur dans toutes ses combinaisons, sur 2 scènes ; les lignes `gpu=oui` sont mesurées si une carte est disponible), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
 
 Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 

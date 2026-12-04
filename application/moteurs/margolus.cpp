@@ -1,5 +1,6 @@
-// Moteur Margolus : un seul cœur de blocs 2 × 2 et quatre réglages (issue #33).
+// Moteur Margolus : un seul cœur de blocs 2 × 2 et cinq réglages (issue #33).
 //
+//   gpu          non / oui      à chaud         les blocs sont calculés par la carte graphique
 //   état local   non / oui      à la création   température et humidité suivent chaque pixel
 //   tuiles       non / oui      à la création   tuiles actives de 32 × 32 : ne change que le coût
 //   surface      non / oui      à chaud         l'eau qu'un jet de sable soulève va à la surface (issue #14)
@@ -26,7 +27,18 @@
 // Stockage : la grille de matériaux de sim.h (un octet par pixel, bord de
 // roche) dans tous les cas ; avec état, un mot de 32 bits par pixel dans un
 // tableau parallèle de même forme. Les passes ne lisent que les octets.
+//
+// GPU : le pas de blocs est un « fragment shader » qui lit la même table de
+// permutations ; la grille vit dans une texture de quatre octets par pixel
+// (matériau, température sur deux octets, humidité). Même hachage, même table :
+// la grille est identique, pixel pour pixel, à celle du CPU. Les passes de
+// surface et de mise à niveau suivent des nappes entières et restent sur le
+// CPU : la grille est relue de la carte quand une passe en a besoin (à chaque
+// pas où de l'eau est soulevée, et à chaque passe de mise à niveau), puis
+// renvoyée si la passe l'a modifiée. Avec surface=non et niveau=aucun, aucun
+// aller-retour n'a lieu pendant le calcul.
 #include "sbx_moteur.h"
+#include "gpu.hpp"
 #include "../../prototypes/claude-pression/c/pression.h"
 #include "../../prototypes/claude/c/surface.h"
 
@@ -43,7 +55,7 @@
 
 namespace {
 
-enum { R_ETAT, R_TUILES, R_SURFACE, R_NIVEAU, NB_REGLAGES };
+enum { R_GPU, R_ETAT, R_TUILES, R_SURFACE, R_NIVEAU, NB_REGLAGES };
 enum { N_AUCUN, N_UNION, N_FLUX, NB_NIVEAUX };
 
 // Paramètres numériques des passes de mise à niveau (valeurs des prototypes).
@@ -64,6 +76,9 @@ std::uint8_t PERMUTATION[4096];
 std::uint8_t MOUVEMENT[4096];
 enum { M_LEVE = 3, M_VERTICAL = 4 };
 bool tablesValides = false;
+// Vrai si un bloc qui ne déplace aucun pixel ne lève aucun drapeau : le shader
+// peut alors lire PERMUTATION et MOUVEMENT sans consulter INERTE.
+bool tablesGpuValides = false;
 
 // Probabilités du vol du sable, en quarts (2 bits d'aléa du bloc).
 enum { VOL_AIR = 1, VOL_EAU = 3 };
@@ -113,7 +128,7 @@ std::uint8_t permutationBloc(unsigned s, unsigned alea) {
 void construireTables() {
     static bool fait = false;
     if (fait) return;
-    bool ok = true;
+    bool ok = true, okGpu = true;
     for (unsigned s = 0; s < 256; ++s) {
         bool inerte = true;
         for (unsigned alea = 0; alea < 16; ++alea) {
@@ -130,16 +145,110 @@ void construireTables() {
             inerte &= r == s;
             // Un bloc dont les matériaux ne changent pas ne déplace aucun pixel.
             ok &= (p == IDENTITE) == (r == s);
+            okGpu &= p != IDENTITE || MOUVEMENT[i] == 0;
         }
         INERTE[s] = inerte;
     }
     construire_surface();
     tablesValides = ok;
+    tablesGpuValides = ok && okGpu;
     fait = true;
 }
 
 inline std::uint32_t emballer(std::int16_t temperature, std::uint8_t humidite) {
     return std::uint32_t(std::uint16_t(temperature)) | std::uint32_t(humidite) << 16;
+}
+
+// ---- GPU : programmes et table communs à tous les mondes ----
+// Octet rouge d'un pixel de la texture : bits 0-1 matériau, bit 2 « l'eau a
+// pris ici la place d'un grain » (LEVE), bit 3 « un pixel du bloc a changé de
+// ligne ». Les drapeaux ne valent que pour le dernier pas.
+const char* const SHADER_BLOCS = R"(
+uniform sampler2D grille;
+uniform sampler2D table;
+uniform int phase;
+uniform uint sel;
+uniform ivec2 taille;
+out vec4 couleur;
+uint hash32(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+uint octet(float v) { return uint(v * 255.0 + 0.5); }
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    ivec2 b = p - ((p - phase) & 1);
+    if (b.x < 0 || b.y < 0 || b.x + 1 >= taille.x || b.y + 1 >= taille.y) {
+        vec4 moi = texelFetch(grille, p, 0);
+        couleur = vec4(float(octet(moi.r) & 3u) / 255.0, moi.gba);
+        return;
+    }
+    vec4 t0 = texelFetch(grille, b, 0);
+    vec4 t1 = texelFetch(grille, b + ivec2(1, 0), 0);
+    vec4 t2 = texelFetch(grille, b + ivec2(0, 1), 0);
+    vec4 t3 = texelFetch(grille, b + ivec2(1, 1), 0);
+    uint s = (octet(t0.r) & 3u) | (octet(t1.r) & 3u) << 2 | (octet(t2.r) & 3u) << 4 | (octet(t3.r) & 3u) << 6;
+    uint alea = hash32(uint(b.y * taille.x + b.x) ^ sel) & 15u;
+    vec4 e = texelFetch(table, ivec2(int(s), int(alea)), 0);
+    uint perm = octet(e.r), mouv = octet(e.g);
+    int c = (p.x - b.x) + 2 * (p.y - b.y);
+    uint src = (perm >> uint(2 * c)) & 3u;
+    vec4 v = src == 0u ? t0 : (src == 1u ? t1 : (src == 2u ? t2 : t3));
+    uint drapeaux = (c < 2 && ((mouv >> uint(c)) & 1u) != 0u ? 4u : 0u) | ((mouv & 4u) != 0u ? 8u : 0u);
+    couleur = vec4(float((octet(v.r) & 3u) | drapeaux) / 255.0, v.gba);
+}
+)";
+// Réunit les drapeaux de 8 × 8 pixels en un seul : deux passes ramènent la
+// grille à quelques centaines de pixels, relus pour savoir si une passe du CPU
+// a du travail.
+const char* const SHADER_REDUIRE = R"(
+uniform sampler2D source;
+uniform ivec2 taille;
+uniform int decalage;
+out vec4 couleur;
+void main() {
+    ivec2 o = ivec2(gl_FragCoord.xy) * 8;
+    uint bits = 0u;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x) {
+            ivec2 q = o + ivec2(x, y);
+            if (q.x < taille.x && q.y < taille.y) bits |= uint(texelFetch(source, q, 0).r * 255.0 + 0.5);
+        }
+    couleur = vec4(float((bits >> uint(decalage)) & 3u) / 255.0, 0.0, 0.0, 1.0);
+}
+)";
+struct ProgrammesGpu {
+    bool essaye = false, ok = false;
+    GLuint blocs = 0, reduire = 0;
+    GLint uPhase = -1, uSel = -1, uTaille = -1, uTailleReduire = -1, uDecalage = -1;
+    sbx::gpu::Cible table;
+} gpuCommun;
+
+// À appeler dans une Session.
+bool preparerGpuCommun() {
+    auto& g = gpuCommun;
+    if (g.essaye) return g.ok;
+    g.essaye = true;
+    if (!tablesGpuValides) return false;
+    g.blocs = sbx::gpu::programme(SHADER_BLOCS);
+    g.reduire = sbx::gpu::programme(SHADER_REDUIRE);
+    if (!g.blocs || !g.reduire) return false;
+    g.uPhase = glGetUniformLocation(g.blocs, "phase");
+    g.uSel = glGetUniformLocation(g.blocs, "sel");
+    g.uTaille = glGetUniformLocation(g.blocs, "taille");
+    g.uTailleReduire = glGetUniformLocation(g.reduire, "taille");
+    g.uDecalage = glGetUniformLocation(g.reduire, "decalage");
+    // Table : colonne = état du bloc (256), ligne = aléa (16).
+    std::vector<std::uint8_t> t(256 * 16 * 4, 0);
+    for (unsigned s = 0; s < 256; ++s)
+        for (unsigned a = 0; a < 16; ++a) {
+            t[(a * 256 + s) * 4] = PERMUTATION[s << 4 | a];
+            t[(a * 256 + s) * 4 + 1] = MOUVEMENT[s << 4 | a];
+        }
+    g.ok = sbx::gpu::creerCible(g.table, 256, 16, sbx::gpu::OCTETS4, t.data());
+    return g.ok;
 }
 
 class Monde {
@@ -157,7 +266,14 @@ public:
 template <bool Etat, bool Tuiles>
 class Coeur final : public Monde {
 public:
-    ~Coeur() override { if (pressionPrete_) pression_libere(&p_); }
+    ~Coeur() override {
+        if (pressionPrete_) pression_libere(&p_);
+        if (cibles_[0].texture) {
+            sbx::gpu::Session session;
+            for (auto& c : cibles_) sbx::gpu::detruireCible(c);
+            for (auto& c : reduites_) sbx::gpu::detruireCible(c);
+        }
+    }
 
     bool initialiser(const SbxScene& s, const int* valeurs) override {
         const std::size_t n = std::size_t(TAILLE_GRILLE(s.largeur, s.hauteur));
@@ -186,16 +302,23 @@ public:
         niveau_ = valeurs[R_NIVEAU];
         if (niveau_ == N_UNION && !preparerUnion()) return false;
         if (niveau_ == N_FLUX) preparerFlux();
+        gpuDemande_ = valeurs[R_GPU] != 0;
+        gpu_ = gpuDemande_ && activerGpu();
         return true;
     }
 
     void avancer(int n) override {
+        // En mode GPU, les blocs sont calculés par la carte ; le reste du pas
+        // est le même code, précédé d'une relecture de la grille quand il la lit.
+        sbx::gpu::Session session;
         for (int k = 0; k < n; ++k) {
             const std::uint32_t pas = pas_++;
             const std::uint32_t sel = sel_du_pas(graine_, pas);
             const int phase = int(pas & 1u);
-            if (niveau_ == N_FLUX && !fileFlux_.empty()) fluxLocal();
-            const long cas = surface_ ? blocs<true>(sel, phase) : blocs<false>(sel, phase);
+            if (niveau_ == N_FLUX && !fileFlux_.empty()) { versCpu(); fluxLocal(); }
+            long cas;
+            if (gpu_) cas = blocsGpu(sel, phase);
+            else cas = surface_ ? blocs<true>(sel, phase) : blocs<false>(sel, phase);
             if (cas) placerEauSoulevee(pas);
             // Au repos, la passe est suspendue : une passe qui n'a rien déplacé
             // ne déplacera rien non plus tant qu'aucun pixel n'a changé de ligne.
@@ -203,11 +326,13 @@ public:
             const bool attendre = calme_ && pas - dernierePasse_ < NIVEAU_PERIODE_CALME;
             if (niveau_ == N_UNION) {
                 if (pas % UNION_PERIODE == 0 && !attendre) {
+                    versCpu();
                     calme_ = passeUnion(pas) == 0;
                     dernierePasse_ = pas;
                 }
             } else if (niveau_ == N_FLUX && --compteFlux_ <= 0) {
                 if (!attendre) {
+                    versCpu();
                     passeFlux();
                     calme_ = derniersTransferts_ == 0;
                     dernierePasse_ = pas;
@@ -215,10 +340,13 @@ public:
                 compteFlux_ = derniersTransferts_ ? FLUX_PERIODE_ACTIVE : FLUX_PERIODE_REPOS;
             }
         }
+        // Le temps d'un pas comprend le calcul de la carte, pas seulement son envoi.
+        if (gpu_) glFinish();
     }
 
     void deposer(int cx, int cy, int r, int m) override {
         if (m < SBX_EAU || m > SBX_ROCHE) return;
+        relire();
         bool pose = false;
         for (int y = std::max(0, cy - r); y <= std::min(g_.h - 1, cy + r); ++y)
             for (int x = std::max(0, cx - r); x <= std::min(g_.w - 1, cx + r); ++x) {
@@ -231,16 +359,18 @@ public:
                 pose = true;
             }
         // Un dépôt peut rompre l'équilibre : la passe de flux repasse bientôt.
-        if (pose) { compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE); calme_ = false; }
+        if (pose) { compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE); calme_ = false; gpuAJour_ = false; }
     }
 
     void materiaux(std::uint8_t* sortie) override {
+        relire();
         for (int y = 0; y < g_.h; ++y)
             std::memcpy(sortie + std::size_t(y) * g_.w, g_.c + indice(0, y), std::size_t(g_.w));
     }
 
     int inspecter(int x, int y, SbxPixel* p) override {
         if (x < 0 || y < 0 || x >= g_.w || y >= g_.h) return 0;
+        relire();
         const int c = indice(x, y);
         p->materiau = g_.c[c];
         p->a_etat = Etat;
@@ -259,11 +389,30 @@ public:
                           100.0 * visitees_ / double(colonnes_ * rangees_));
             t += morceau;
         }
+        if (gpuDemande_) {
+            if (!t.empty()) t += "  ";
+            if (gpu_) t += std::string("GPU ") + sbx::gpu::description();
+            else t += sbx::gpu::disponible() ? "GPU REFUSE (SHADER OU TAILLE DE TEXTURE)" : sbx::gpu::description();
+        }
         std::snprintf(texte, std::size_t(taille), "%s", t.c_str());
     }
 
     int reglage(int i, int v) override {
         switch (i) {
+        case R_GPU:
+            if (v == 1 && !gpu_) {
+                gpuDemande_ = true;
+                gpu_ = activerGpu();
+            } else if (v == 0) {
+                gpuDemande_ = false;
+                if (gpu_) {
+                    relire();
+                    gpu_ = false;
+                    // La carte n'a pas tenu les tuiles à jour : tout réveiller.
+                    for (auto& a : actives_) std::fill(a.begin(), a.end(), std::uint8_t(1));
+                }
+            }
+            return gpu_;
         case R_ETAT: return Etat;
         case R_TUILES: return Tuiles;
         case R_SURFACE:
@@ -283,6 +432,118 @@ public:
 
 private:
     int indice(int x, int y) const { return (y + 1) * g_.ligne + (x + 1); }
+
+    // ---- GPU ----
+    // Deux copies de la grille : celle du CPU (g_, etat_) et celle de la carte.
+    // cpuAJour_ / gpuAJour_ disent laquelle porte le dernier état ; versCpu() et
+    // versGpu() recopient à la demande.
+    bool activerGpu() {
+        if (!sbx::gpu::disponible()) return false;
+        sbx::gpu::Session session;
+        if (!preparerGpuCommun()) return false;
+        const int L = g_.ligne, hp = g_.hp;
+        if (!cibles_[0].texture) {
+            const int l1 = (L + 7) / 8, h1 = (hp + 7) / 8;
+            const bool ok = sbx::gpu::creerCible(cibles_[0], L, hp, sbx::gpu::OCTETS4) &&
+                            sbx::gpu::creerCible(cibles_[1], L, hp, sbx::gpu::OCTETS4) &&
+                            sbx::gpu::creerCible(reduites_[0], l1, h1, sbx::gpu::OCTETS4) &&
+                            sbx::gpu::creerCible(reduites_[1], (l1 + 7) / 8, (h1 + 7) / 8, sbx::gpu::OCTETS4);
+            if (!ok) {
+                for (auto& c : cibles_) sbx::gpu::detruireCible(c);
+                for (auto& c : reduites_) sbx::gpu::detruireCible(c);
+                return false;
+            }
+            tampon_.resize(std::size_t(L) * hp * 4);
+        }
+        cpuAJour_ = true;
+        gpuAJour_ = false;
+        return true;
+    }
+
+    void versGpu() {
+        if (!gpu_ || gpuAJour_) return;
+        const std::size_t n = std::size_t(g_.ligne) * g_.hp;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint32_t e = Etat ? etat_[i] : 0u;
+            tampon_[4 * i] = g_.c[i];
+            tampon_[4 * i + 1] = std::uint8_t(e);
+            tampon_[4 * i + 2] = std::uint8_t(e >> 8);
+            tampon_[4 * i + 3] = std::uint8_t(e >> 16);
+        }
+        glBindTexture(GL_TEXTURE_2D, cibles_[courante_].texture);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_.ligne, g_.hp, GL_RGBA, GL_UNSIGNED_BYTE, tampon_.data());
+        gpuAJour_ = true;
+    }
+
+    // Demande une Session ouverte. Rend vrai si la grille vient d'être relue
+    // (tampon_ porte alors les drapeaux du dernier pas).
+    bool versCpu() {
+        if (!gpu_ || cpuAJour_) return false;
+        glBindFramebuffer(GL_FRAMEBUFFER, cibles_[courante_].cadre);
+        glReadPixels(0, 0, g_.ligne, g_.hp, GL_RGBA, GL_UNSIGNED_BYTE, tampon_.data());
+        const std::size_t n = std::size_t(g_.ligne) * g_.hp;
+        for (std::size_t i = 0; i < n; ++i) {
+            g_.c[i] = tampon_[4 * i] & 3u;
+            if (Etat) etat_[i] = std::uint32_t(tampon_[4 * i + 1]) | std::uint32_t(tampon_[4 * i + 2]) << 8 |
+                                 std::uint32_t(tampon_[4 * i + 3]) << 16;
+        }
+        cpuAJour_ = true;
+        return true;
+    }
+
+    void relire() {
+        if (!gpu_ || cpuAJour_) return;
+        sbx::gpu::Session session;
+        versCpu();
+    }
+
+    // Un pas de blocs sur la carte. Rend le nombre de cases où l'eau a pris la
+    // place d'un grain, après avoir relu la grille et rempli leve_ et lignes_
+    // comme blocs<true> ; 0 sans passe de surface ou si rien n'est soulevé.
+    long blocsGpu(std::uint32_t sel, int phase) {
+        const auto& g = gpuCommun;
+        const int L = g_.ligne, hp = g_.hp;
+        versGpu();
+        glUseProgram(g.blocs);
+        sbx::gpu::lier(g.blocs, "grille", 0, cibles_[courante_].texture);
+        sbx::gpu::lier(g.blocs, "table", 1, g.table.texture);
+        glUniform1i(g.uPhase, phase);
+        glUniform1ui(g.uSel, sel);
+        glUniform2i(g.uTaille, L, hp);
+        sbx::gpu::dessiner(cibles_[1 - courante_]);
+        courante_ = 1 - courante_;
+        cpuAJour_ = false;
+        if (!surface_ && niveau_ == N_AUCUN) return 0;
+
+        // Drapeaux du pas : deux réductions, puis quelques centaines de pixels relus.
+        glUseProgram(g.reduire);
+        sbx::gpu::lier(g.reduire, "source", 0, cibles_[courante_].texture);
+        glUniform2i(g.uTailleReduire, L, hp);
+        glUniform1i(g.uDecalage, 2);
+        sbx::gpu::dessiner(reduites_[0]);
+        sbx::gpu::lier(g.reduire, "source", 0, reduites_[0].texture);
+        glUniform2i(g.uTailleReduire, reduites_[0].largeur, reduites_[0].hauteur);
+        glUniform1i(g.uDecalage, 0);
+        sbx::gpu::dessiner(reduites_[1]);
+        const std::size_t nr = std::size_t(reduites_[1].largeur) * reduites_[1].hauteur;
+        petit_.resize(nr * 4);
+        glReadPixels(0, 0, reduites_[1].largeur, reduites_[1].hauteur, GL_RGBA, GL_UNSIGNED_BYTE, petit_.data());
+        unsigned bits = 0;
+        for (std::size_t i = 0; i < nr; ++i) bits |= petit_[4 * i];
+        if (bits & 2u) calme_ = false;
+        if (!surface_ || !(bits & 1u)) return 0;
+
+        versCpu();
+        long cas = 0;
+        for (int y = 1; y < hp - 1; ++y) {
+            const std::uint8_t* ligne = tampon_.data() + std::size_t(y) * L * 4;
+            bool marque = false;
+            for (int x = 1; x + 1 < L; ++x)
+                if (ligne[4 * x] & 4u) { leve_[std::size_t(y) * L + x] = 1; ++cas; marque = true; }
+            if (marque) lignes_[y] = 1;
+        }
+        return cas;
+    }
 
     // ---- tuiles actives (coordonnées de la grille en mémoire, bord compris) ----
     struct Changement { bool peutBouger, bouge, bordV, bordH, coin, marque; };
@@ -447,6 +708,7 @@ private:
             // Rotation : l'eau va en d, le jet descend d'une case, l'air de d
             // prend la place du haut du jet.
             calme_ = false;
+            gpuAJour_ = false;
             c0[d] = EAU;
             for (int r = y - 1; r > haut; --r) c0[r * L + x - 1] = SABLE;
             c0[haut * L + x - 1] = AIR;
@@ -466,6 +728,7 @@ private:
 
     // Un pixel d'eau et un pixel d'air échangent leur place, avec leur état.
     void echangerEauAir(int eau, int air) {
+        gpuAJour_ = false;
         g_.c[eau] = AIR;
         g_.c[air] = EAU;
         if (Etat) std::swap(etat_[eau], etat_[air]);
@@ -494,6 +757,7 @@ private:
     int passeUnion(std::uint32_t pas) {
         const int n = pas_pression(&p_, &g_, graine_, pas);
         deplaces_ += n;
+        if (n) gpuAJour_ = false;
         if (!(Etat || Tuiles)) return n;
         const int L = g_.ligne;
         for (int k = 0; k < n; ++k) {
@@ -630,6 +894,11 @@ private:
         transferts_ += static_cast<unsigned long long>(derniersTransferts_);
     }
 
+    bool gpu_ = false, gpuDemande_ = false, cpuAJour_ = true, gpuAJour_ = false;
+    int courante_ = 0;
+    sbx::gpu::Cible cibles_[2], reduites_[2];
+    std::vector<std::uint8_t> tampon_, petit_;
+
     grille g_{};
     std::vector<std::uint8_t> mem_, leve_, lignes_;
     std::vector<std::uint32_t> etat_;
@@ -666,17 +935,19 @@ const char* const L_ETAT[] = {"SANS", "AVEC"};
 const char* const L_NON_OUI[] = {"NON", "OUI"};
 const char* const NIVEAUX[] = {"aucun", "union", "flux"};
 const char* const L_NIVEAUX[] = {"AUCUN", "UNION-FIND", "FLUX"};
+const char* const L_GPU[] = {"NON", "OUI"};
 const SbxReglage REGLAGES[NB_REGLAGES] = {
+    {"gpu", "GPU", 2, NON_OUI, L_GPU, 1},
     {"etat", "ETAT LOCAL", 2, NON_OUI, L_ETAT, 0},
     {"tuiles", "TUILES ACTIVES", 2, NON_OUI, L_NON_OUI, 0},
     {"surface", "PASSE DE SURFACE", 2, NON_OUI, L_NON_OUI, 1},
     {"niveau", "MISE A NIVEAU", NB_NIVEAUX, NIVEAUX, L_NIVEAUX, 1},
 };
-//                                     état tuiles surface niveau
-const int V_CLAUDE_MARGOLUS[] = {0, 0, 1, N_UNION};
-const int V_CPP_MARGOLUS_ETAT[] = {1, 1, 1, N_UNION};
-const int V_CPP_FLUX_TUILE[] = {1, 1, 1, N_FLUX};
-const int V_CLAUDE_PRESSION[] = {0, 0, 0, N_UNION};
+//                              gpu état tuiles surface niveau
+const int V_CLAUDE_MARGOLUS[] = {0, 0, 0, 1, N_UNION};
+const int V_CPP_MARGOLUS_ETAT[] = {0, 1, 1, 1, N_UNION};
+const int V_CPP_FLUX_TUILE[] = {0, 1, 1, 1, N_FLUX};
+const int V_CLAUDE_PRESSION[] = {0, 0, 0, 0, N_UNION};
 const SbxPrereglage PREREGLAGES[] = {
     {"cpp-margolus-etat", "C++ MARGOLUS ETAT", V_CPP_MARGOLUS_ETAT},
     {"cpp-flux-tuile", "C++ FLUX TUILE", V_CPP_FLUX_TUILE},
