@@ -1,4 +1,5 @@
 #pragma once
+#include <stdexcept>
 #include "../multiphase/wake.hpp"
 #include "../multiphase/grain_brush.hpp"
 #include "grain_geometry.hpp"
@@ -30,7 +31,7 @@ class World {
     multi::Emitter emitter;
     // Until the first integration, the editor shows the supplied pixel contour
     // and temperature. After integration each coarse grain has a rigid outline.
-    std::vector<uint8_t> sourceSand;
+    std::vector<uint8_t> sourceMaterial;
     std::vector<int16_t> sourceTemperature;
     mutable bool needsIndex = true;
     void indexGrains() const {
@@ -368,19 +369,95 @@ class World {
         multi::RockLayout rock(domain);
         solid.addWalls(rock);
         solid.load(s, rock, gravity, averaged ? 1 : 2, averaged ? 4 : 3);
-        if (solid.size()) {
-            sourceSand.resize(domain.rock.size());
-            if (s.temperature)
-                sourceTemperature.assign(s.temperature, s.temperature + sourceSand.size());
-        }
+        sourceMaterial.assign(s.materiaux, s.materiaux + domain.rock.size());
+        if (s.temperature)
+            sourceTemperature.assign(s.temperature, s.temperature + sourceMaterial.size());
         for (int y = 0; y < domain.height; ++y)
             for (int x = 0; x < domain.width; ++x) {
                 const size_t p = size_t(y) * domain.width + x;
-                if (!sourceSand.empty())
-                    sourceSand[p] = (s.materiaux[p] & 3) == SBX_SABLE;
                 if ((s.materiaux[p] & 3) == SBX_EAU)
                     put(grid.at(x, y), 1, s.temperature ? s.temperature[p] : 200);
             }
+        geometry();
+    }
+    void updateBodies() {
+        solid.updateBodies(domain, gravity);
+        needsIndex = true;
+        multi::FluidGrid mesh(domain, dt * (std::sqrt(bulk) + maxSpeed));
+        std::vector<Fluid> resized(mesh.size());
+        for (int k = 0; k < grid.size(); ++k) {
+            const auto &f = water[k];
+            if (!f.amount) continue;
+            const auto &r = grid.patches[k];
+            auto transfer = [&](int j, int64_t amount, bool moved) {
+                auto &dest = resized[j];
+                const double fraction = double(amount) / f.amount;
+                dest.amount += amount;
+                dest.momentum += f.momentum * fraction;
+                dest.energy += f.energy * fraction;
+                if (moved) dest.energy += mass(amount) * gravity * (grid.centreY(k) - mesh.centreY(j));
+            };
+            const int whole = domain.remapCell[r.base] ? -1 : mesh.containing(r);
+            if (whole >= 0) {
+                transfer(whole, f.amount, false);
+                continue;
+            }
+            // Reconstruct the wet portion before intersecting it with the new
+            // control volumes. Keep the final integer remainder in the last piece.
+            struct Part {
+                int index;
+                double weight;
+                bool moved;
+            };
+            std::vector<Part> parts;
+            double total = 0;
+            for (int y = r.y0; y < r.y1; ++y) {
+                const double rowFraction = multi::unit(y + 1. - surface(k));
+                for (int x = r.x0; x < r.x1; ++x) {
+                    const int src = y * domain.width + x;
+                    const double wet = sourceMaterial.empty() ? rowFraction : double(sourceMaterial[src] == SBX_EAU);
+                    if (wet == 0) continue;
+                    const int dst = domain.transport(src);
+                    if (dst < 0) continue;
+                    parts.push_back({mesh.at(dst % domain.width, dst / domain.width), wet, dst != src});
+                    total += wet;
+                }
+            }
+            if (parts.empty()) {
+                // A fractional cell can round to a dry surface in floating point.
+                const int to = domain.freePixel((r.y1 - 1) * domain.width + r.x0);
+                if (to < 0) throw std::logic_error("volume liquide enferme");
+                transfer(mesh.at(to % domain.width, to / domain.width), f.amount, true);
+            } else {
+                int64_t sent = 0;
+                double weight = 0;
+                for (size_t j = 0; j < parts.size(); ++j) {
+                    const auto &part = parts[j];
+                    weight += part.weight;
+                    const int64_t end =
+                        j + 1 == parts.size() ? f.amount : int64_t(f.amount * (weight / total));
+                    transfer(part.index, end - sent, part.moved);
+                    sent = end;
+                }
+            }
+        }
+        // Preserve the supplied subcell shape across edits made while paused.
+        if (!sourceMaterial.empty())
+            for (auto [from, to] : domain.displacement.mouvements) {
+                std::swap(sourceMaterial[from], sourceMaterial[to]);
+                if (!sourceTemperature.empty()) std::swap(sourceTemperature[from], sourceTemperature[to]);
+            }
+        grid.replace(std::move(mesh));
+        water.swap(resized);
+        change.assign(grid.size(), {});
+        pores.resize(grid.size());
+        open.resize(grid.size());
+        pressure.resize(grid.size());
+        hydrostatic.resize(grid.size());
+        liquidFraction.resize(grid.size());
+        depth.resize(grid.size());
+        speed.resize(grid.size());
+        cutGradient.resize(averaged ? grid.size() : 0);
         geometry();
     }
     void wake(SbxContactEau c) {
@@ -394,8 +471,8 @@ class World {
         water[k].energy += wake.work(u, du, m);
     }
     void step() {
-        if (!sourceSand.empty()) {
-            std::vector<uint8_t>().swap(sourceSand);
+        if (!sourceMaterial.empty()) {
+            std::vector<uint8_t>().swap(sourceMaterial);
             std::vector<int16_t>().swap(sourceTemperature);
         }
         solid.forEach([&](multi::Grain &a) {
@@ -412,19 +489,18 @@ class World {
         geometry();
     }
     SbxPixel pixel(int x, int y) const {
-        if (domain.rock[size_t(y) * domain.width + x])
-            return {SBX_ROCHE, 0, 0, 0};
-        const Vec p = domain.position(x, y);
-        if (!sourceSand.empty()) {
-            const size_t i = size_t(y) * domain.width + x;
-            if (sourceSand[i])
-                return {SBX_SABLE, 1, int16_t(sourceTemperature.empty() ? 200 : sourceTemperature[i]), 0};
-        } else {
-            indexGrains();
-            if (const auto *a = solid.at(p))
-                return {SBX_SABLE, 1,
-                        int16_t(std::clamp(a->temperature(gravity, domain.ny), -32768., 32767.)), 0};
+        const size_t i = size_t(y) * domain.width + x;
+        if (domain.rock[i]) return {SBX_ROCHE, 0, 0, 0};
+        if (domain.body(i)) return {SBX_CORPS, 0, 0, 0};
+        if (!sourceMaterial.empty()) {
+            const uint8_t mat = sourceMaterial[i];
+            if (mat == SBX_AIR) return {SBX_AIR, 0, 0, 0};
+            return {mat, 1, int16_t(sourceTemperature.empty() ? 200 : sourceTemperature[i]), 0};
         }
+        const Vec p = domain.position(x, y);
+        indexGrains();
+        if (const auto *a = solid.at(p))
+            return {SBX_SABLE, 1, int16_t(std::clamp(a->temperature(gravity, domain.ny), -32768., 32767.)), 0};
         const int k = grid.at(x, y);
         if (water[k].amount && y + .5 >= surface(k)) {
             const double m = mass(water[k].amount);
@@ -435,6 +511,10 @@ class World {
         return {SBX_AIR, 0, 0, 0};
     }
     void draw(uint8_t *out) const {
+        if (!sourceMaterial.empty()) {
+            std::copy(sourceMaterial.begin(), sourceMaterial.end(), out);
+            return;
+        }
         std::fill_n(out, domain.rock.size(), domain.hasRock ? SBX_ROCHE : SBX_AIR);
         for (int k = 0; k < grid.size(); ++k) {
             const auto &p = grid.patches[k];
@@ -443,12 +523,7 @@ class World {
                 std::fill_n(out + size_t(y) * domain.width + p.x0, p.x1 - p.x0,
                             water[k].amount && y + .5 >= top ? SBX_EAU : SBX_AIR);
         }
-        if (!sourceSand.empty()) {
-            for (size_t i = 0; i < sourceSand.size(); ++i)
-                if (sourceSand[i])
-                    out[i] = SBX_SABLE;
-        } else
-            solid.draw(out);
+        solid.draw(out);
         if (domain.hasRock)
             for (size_t i = 0; i < domain.rock.size(); ++i)
                 if (domain.rock[i])
@@ -464,9 +539,15 @@ class World {
         domain.pixelsInDisc(x, y, r, [&](int i, int j, Vec) {
             if ((mat == SBX_SABLE && !emitter.available(i, j)) || pixel(i, j).materiau != SBX_AIR)
                 return;
-            if (mat == SBX_EAU)
+            if (mat == SBX_EAU) {
                 wet.push_back(grid.at(i, j));
-            else
+                if (!sourceMaterial.empty()) {
+                    const size_t p = size_t(j) * domain.width + i;
+                    sourceMaterial[p] = SBX_EAU;
+                    if (sourceTemperature.empty()) sourceTemperature.assign(sourceMaterial.size(), 200);
+                    sourceTemperature[p] = 180;
+                }
+            } else
                 brush.accept(i, j);
         });
         for (int k : wet)
@@ -476,13 +557,13 @@ class World {
             emitter.emitted(solid.paint(rects, gravity, 220), rects);
             addedSand = true;
             needsIndex = true;
-            if (!sourceSand.empty()) {
+            if (!sourceMaterial.empty()) {
                 if (sourceTemperature.empty())
-                    sourceTemperature.assign(sourceSand.size(), 200);
+                    sourceTemperature.assign(sourceMaterial.size(), 200);
                 for (const auto &r : rects)
                     for (int j = r.y0; j < r.y1; ++j) {
                         const size_t start = size_t(j) * domain.width + r.x0;
-                        std::fill_n(sourceSand.begin() + start, r.x1 - r.x0, 1);
+                        std::fill_n(sourceMaterial.begin() + start, r.x1 - r.x0, SBX_SABLE);
                         std::fill_n(sourceTemperature.begin() + start, r.x1 - r.x0, 220);
                     }
             }

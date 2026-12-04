@@ -38,4 +38,4 @@ extern "C" const SbxMoteur sbx_moteur_lf = {
     Engine::water,
     Engine::grid,
     Engine::sand,
-    Engine::wake};
+    Engine::wake, Engine::occupy};

@@ -81,6 +81,13 @@ void Banc::demarrer() {
     pas_ = 0;
     temps_.clear();
     temps_.reserve(std::size_t(p_.mesures));
+    if (monde_ && !personnages_.placer(*t.config.moteur, monde_)) {
+        t.config.moteur->detruire(monde_);
+        monde_ = nullptr;
+        resultats_.push_back({t.config.id(), t.config.reglages(), t.scene->id, "VOLUME INDISPONIBLE POUR LES CORPS"});
+        ++courante_;
+        return;
+    }
     if (!monde_) {
         resultats_.push_back({t.config.id(), t.config.reglages(), t.scene->id,
                               "CREATION IMPOSSIBLE (MEMOIRE OU TAILLE NON PRISE EN CHARGE PAR CES REGLAGES)"});

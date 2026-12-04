@@ -1,4 +1,5 @@
 #include "configuration.hpp"
+#include "formes_personnages.hpp"
 #include "personnages.hpp"
 #include "scenes.hpp"
 
@@ -49,6 +50,18 @@ bool valider(const sbx::Configuration& c, const sbx::Scene& scene, int& indispon
     std::vector<uint8_t> image(scene.materiaux.size()), sansSillage(image.size());
     m.materiaux(monde.get(), image.data());
     const auto initial = masses(m, monde.get(), image);
+    if (!acteurs.placer(m, monde.get())) return echec("placement initial refusé");
+    const auto contoursOccupes = [&]() {
+        bool ok = true;
+        for (const auto& acteur : acteurs.liste())
+            sbx::parcourirSilhouette(acteur, acteurs.pas(), s.largeur, s.hauteur, [&](int x, int y, char) {
+                const int i = y * s.largeur + x;
+                if (image[i] != SBX_CORPS && scene.materiaux[i] != SBX_ROCHE) ok = false;
+            });
+        return ok;
+    };
+    m.materiaux(monde.get(), image.data());
+    if (!contoursOccupes()) return echec("silhouette non occupée au chargement");
     std::array<int, 3> touches{}, secs{}, passages{};
     bool sable = false, envol = false, atterrissage = false, sillage = false;
     for (int n = 1; n <= 1000; ++n) {
@@ -79,11 +92,13 @@ bool valider(const sbx::Configuration& c, const sbx::Scene& scene, int& indispon
             if (n % 5 == 0) {
                 m.materiaux(monde.get(), image.data());
                 m.materiaux(temoin.get(), sansSillage.data());
-                sillage = image != sansSillage;
+                for (std::size_t p = 0; p < image.size() && !sillage; ++p)
+                    sillage = image[p] != SBX_CORPS && image[p] != sansSillage[p];
             }
         }
         if (n % 25 == 0) {
             m.materiaux(monde.get(), image.data());
+            if (!contoursOccupes()) return echec("silhouette traversée pendant le parcours");
             if (masses(m, monde.get(), image) != initial) return echec("masse de sable ou d'eau modifiée");
         }
     }

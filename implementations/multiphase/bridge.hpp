@@ -31,12 +31,25 @@ template <class World> struct Bridge {
         for (int i = 0; i < n; ++i)
             world.wake(contacts[i]);
     }
-    static void draw(void *w, uint8_t *out) { static_cast<World *>(w)->draw(out); }
+    static int occupy(void *w, const SbxBande *spans, int n) {
+        auto &world = *static_cast<World *>(w);
+        auto &d = world.domain;
+        if (!d.occupy(spans, n, [&](int p) { return int(world.pixel(p % d.width, p / d.width).materiau); }))
+            return 0;
+        if (d.displacement.change) world.updateBodies();
+        return 1;
+    }
+    static void draw(void *w, uint8_t *out) {
+        auto &world = *static_cast<World *>(w);
+        world.draw(out);
+        for (int p : world.domain.displacement.volume.pixels())
+            out[p] = SBX_CORPS;
+    }
     static int inspect(void *w, int x, int y, SbxPixel *p) {
         auto &a = *static_cast<World *>(w);
         if (!p || x < 0 || y < 0 || x >= a.domain.width || y >= a.domain.height)
             return 0;
-        *p = a.pixel(x, y);
+        *p = a.domain.body(y * a.domain.width + x) ? SbxPixel{SBX_CORPS,0,0,0} : a.pixel(x, y);
         return 1;
     }
     static int64_t water(void *w) { return static_cast<World *>(w)->budget().water; }

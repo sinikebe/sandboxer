@@ -1,6 +1,7 @@
 #pragma once
 #include "../multiphase/fluid_grid.hpp"
 #include <array>
+#include <stdexcept>
 
 namespace lgca {
 // Integer multiple-occupancy D2Q5 lattice gas. A unit is one source pixel.
@@ -296,11 +297,7 @@ class World {
         valid[k] = 1;
     }
 
-  public:
-    World(const SbxScene &s, const int *)
-        : domain(s, 160, 90), mesh(domain, 0), cells(mesh.size()), grid(mesh.size()), next(mesh.size()),
-          parent(mesh.size()), depth(mesh.size()), parentLimit(mesh.size()), frame(domain.rock.size()),
-          valid(mesh.size(), 1) {
+    void buildLinks() {
         for (int k = 0; k < mesh.size(); ++k) {
             const auto &p = mesh.patches[k];
             auto &c = cells[k];
@@ -322,6 +319,14 @@ class World {
             link(f.a, f.b, horizontal ? east : south, limit);
             link(f.b, f.a, horizontal ? west : north, limit);
         }
+    }
+
+  public:
+    World(const SbxScene &s, const int *)
+        : domain(s, 160, 90), mesh(domain, 0), cells(mesh.size()), grid(mesh.size()), next(mesh.size()),
+          parent(mesh.size()), depth(mesh.size()), parentLimit(mesh.size()), frame(domain.rock.size()),
+          valid(mesh.size(), 1) {
+        buildLinks();
         for (int y = 0; y < domain.height; ++y)
             for (int x = 0; x < domain.width; ++x) {
                 const size_t i = size_t(y) * domain.width + x;
@@ -329,6 +334,60 @@ class World {
                 if (m == SBX_EAU || m == SBX_SABLE)
                     inject(mesh.at(x, y), m, s.temperature ? s.temperature[i] : 200);
             }
+    }
+    void updateBodies() {
+        multi::FluidGrid updated(domain, 0);
+        std::vector<Site> target(updated.size());
+        for (int k = 0; k < mesh.size(); ++k) {
+            auto &site = grid[k];
+            if (!site.nw && !site.ns) continue;
+            const auto &r = mesh.patches[k];
+            const int whole = domain.remapCell[r.base] ? -1 : updated.containing(r);
+            if (whole >= 0) {
+                auto &to = target[whole];
+                for (int m : {SBX_SABLE, SBX_EAU}) {
+                    count(to, m) += count(site, m);
+                    for (int q = 0; q < 5; ++q) {
+                        auto &dest = phase(to, m)[q];
+                        const auto &src = phase(site, m)[q];
+                        dest.count += src.count;
+                        dest.heat += src.heat;
+                    }
+                }
+                continue;
+            }
+            refresh(k);
+            for (int y = r.y0; y < r.y1; ++y)
+                for (int x = r.x0; x < r.x1; ++x) {
+                    const int p = y * domain.width + x, m = frame[p];
+                    if (m != SBX_SABLE && m != SBX_EAU) continue;
+                    const int dst = domain.transport(p);
+                    if (dst < 0) throw std::logic_error("paquet enferme");
+                    auto &to = target[updated.at(dst % domain.width, dst / domain.width)];
+                    auto &pop = phase(site, m);
+                    for (int q = 0; q < 5; ++q)
+                        if (pop[q].count) {
+                            const int64_t heat = pop[q].heat / pop[q].count;
+                            --pop[q].count;
+                            pop[q].heat -= heat;
+                            auto &dest = phase(to, m)[q];
+                            ++dest.count;
+                            dest.heat += heat;
+                            ++count(to, m);
+                            break;
+                        }
+                }
+        }
+        mesh.replace(std::move(updated));
+        grid.swap(target);
+        cells.assign(mesh.size(), {});
+        links.clear();
+        buildLinks();
+        next.resize(mesh.size());
+        parent.resize(mesh.size());
+        depth.resize(mesh.size());
+        parentLimit.resize(mesh.size());
+        valid.assign(mesh.size(), 0);
     }
     void wake(SbxContactEau c) { wakes.push_back(c); }
     void step() {

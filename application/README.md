@@ -62,7 +62,7 @@ Chaque moteur se branche par l’interface C [`moteurs/sbx_moteur.h`](moteurs/sb
 
 Le catalogue propose Besoin, Chute de sable, Nuage dense, Barrage, U ouvert, U fermé et Personnages. Chaque moteur reçoit les mêmes matériaux, états initiaux, dimensions, graine et parcours. L’application signale les capacités manquantes. [Catalogue des scènes](moteurs/scenes.cpp)
 
-Dans **Personnages**, un humain traverse le gué à pied et revient, une grenouille le franchit par bonds et une libellule suit quatre points dont un à la surface. Le sable porte et bloque les acteurs. L’eau ralentit les déplacements terrestres et réagit aux contacts selon le moteur. Les personnages peuvent se croiser. Leurs silhouettes, leur état et leur déplacement suivent la pause, le pas unique, la vitesse et le zoom.
+Dans **Personnages**, un humain traverse le gué à pied et revient, une grenouille le franchit par bonds et une libellule suit quatre points dont un à la surface. Le sable porte et bloque les acteurs. L’eau ralentit les déplacements terrestres. La partie immergée de chaque silhouette déplace l’eau et continue d’occuper sa place à l’arrêt. À sa sortie, l’eau reprend la place libérée. Les personnages peuvent se croiser. Une zone qu’ils occupent ensemble déplace l’eau une seule fois. Leurs silhouettes, leur état et leur déplacement suivent la pause, le pas unique, la vitesse et le zoom.
 
 ## Utilisation
 

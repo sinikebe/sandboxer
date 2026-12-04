@@ -140,6 +140,7 @@ void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w,
             switch (c[x]) {
             case SBX_AIR: out[x] = tons.air; break;
             case SBX_EAU: out[x] = y > 0 && c[x - w] == SBX_AIR ? 0xffa9e1d7 : tons.eau; break;
+            case SBX_CORPS: out[x] = 0xff545d63; break;
             case SBX_ROCHE: out[x] = (y == 0 || c[x - w] != SBX_ROCHE) ? 0xff84918b : 0xff4f5c58; break;
             default: {
                 std::uint32_t bruit = graineLigne ^ (std::uint32_t(x) * 2246822519u);
@@ -219,6 +220,8 @@ private:
         monde_ = config_.creer(contrat);
         moteurMonde_ = config_.moteur;
         avertissement_ = sbx::decrireIncompatibilites(moteur(), sbx::incompatibilites(s, moteur()));
+        if (monde_ && !personnages_.placer(moteur(), monde_))
+            avertissement_ = "VOLUME INDISPONIBLE POUR LES CORPS";
         if (!s.parcours.empty() && !moteur().remuer_eau)
             avertissement_ = "SILLAGE DES PERSONNAGES INDISPONIBLE SUR CE MOTEUR";
         if (!monde_) avertissement_ = config_.nom() + " : CREATION IMPOSSIBLE A CETTE TAILLE";
@@ -567,12 +570,12 @@ void Coquille::dessiner(int sx, int sy) {
         const auto p = camera_.pixel(vue_, sx, sy);
         SbxPixel px{};
         if (moteur().inspecter(monde_, p.x, p.y, &px)) {
-            static const char* noms[] = {"AIR", "EAU", "SABLE", "ROCHE"};
+            static const char* noms[] = {"AIR", "EAU", "SABLE", "ROCHE", "CORPS"};
             if (px.a_etat)
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  TEMPERATURE %d  HUMIDITE %u", noms[px.materiau & 3], p.x, p.y,
+                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  TEMPERATURE %d  HUMIDITE %u", noms[px.materiau], p.x, p.y,
                               int(px.temperature), unsigned(px.humidite));
             else
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  PAS D'ETAT LOCAL DANS CE MOTEUR", noms[px.materiau & 3], p.x, p.y);
+                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  PAS D'ETAT LOCAL DANS CE MOTEUR", noms[px.materiau], p.x, p.y);
             inspection = ligne;
         }
     }

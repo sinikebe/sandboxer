@@ -14,6 +14,8 @@ extern "C" {
 
 /* Matériaux communs. Mêmes codes que sim.h (Claude) et sandboxer::Material (C++). */
 enum { SBX_AIR = 0, SBX_EAU = 1, SBX_SABLE = 2, SBX_ROCHE = 3, SBX_NB_MATERIAUX = 4 };
+/* Valeur de lecture d’une case réservée par un corps extérieur. */
+#define SBX_CORPS 4
 #define SBX_BIT(m) (1u << (m))
 #define SBX_TOUS_MATERIAUX (SBX_BIT(SBX_AIR) | SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE) | SBX_BIT(SBX_ROCHE))
 
@@ -29,6 +31,10 @@ typedef struct {
 
 /* Centre mouillé, rayon en pixels, sens horizontal (-1 ou +1). */
 typedef struct { int x, y, rayon, sens; } SbxContactEau;
+
+/* Empreinte physique d'un élément quelconque, en bandes horizontales.
+ * x0 inclus, x1 exclu. Des bandes superposées occupent une seule fois leur aire. */
+typedef struct { int y, x0, x1; } SbxBande;
 
 /* Contrat de scène : dimensions, matériau et état initial de chaque pixel,
  * graine de l'aléa. Tableaux de largeur × hauteur, ligne par ligne. */
@@ -121,6 +127,10 @@ typedef struct SbxMoteur {
      * sa matière existante. Travail mécanique extérieur, aucun dépôt ni retrait.
      * Commandes groupées pour permettre aussi leur traitement sur GPU. */
     void (*remuer_eau)(void *monde, const SbxContactEau *contacts, int nombre);
+    /* Remplace l'union des volumes cinématiques. Une liste vide libère la place.
+     * Les solides natifs restent dans le solveur. Un refus (cuve pleine)
+     * conserve la géométrie précédente et toute la matière. */
+    int (*occuper)(void *monde, const SbxBande *bandes, int nombre);
 } SbxMoteur;
 
 /* Registre généré par CMake à partir de moteurs.cmake */
