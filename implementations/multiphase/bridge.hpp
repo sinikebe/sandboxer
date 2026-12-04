@@ -3,7 +3,7 @@
 
 // The same callbacks power the launcher, inspector, brush, and both benchmarks.
 namespace multi {
-template <class World> struct Bridge {
+template <class World, bool (World::*CanOccupy)(bool) const = nullptr> struct Bridge {
     static void *create(const SbxScene *s, const int *settings) {
         if (!s || !s->materiaux || s->largeur < 1 || s->hauteur < 1)
             return nullptr;
@@ -34,7 +34,13 @@ template <class World> struct Bridge {
     static int occupy(void *w, const SbxBande *spans, int n) {
         auto &world = *static_cast<World *>(w);
         auto &d = world.domain;
-        if (!d.occupy(spans, n, [&](int p) { return int(world.pixel(p % d.width, p / d.width).materiau); }))
+        auto validate = [&](bool projected) {
+            if constexpr (CanOccupy != nullptr) return (world.*CanOccupy)(projected);
+            return projected;
+        };
+        if (!d.occupy(
+                spans, n, [&](int p) { return int(world.pixel(p % d.width, p / d.width).materiau); },
+                validate))
             return 0;
         if (d.displacement.change) world.updateBodies();
         return 1;

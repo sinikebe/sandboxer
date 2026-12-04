@@ -1,5 +1,6 @@
 #pragma once
 #include <stdexcept>
+#include <numeric>
 #include "../multiphase/wake.hpp"
 #include "../multiphase/grain_brush.hpp"
 #include "grain_geometry.hpp"
@@ -379,6 +380,62 @@ class World {
                     put(grid.at(x, y), 1, s.temperature ? s.temperature[p] : 200);
             }
         geometry();
+    }
+    bool canOccupy(bool projected) const {
+        // A film thinner than a display pixel still carries native water. The
+        // geometry transaction must reserve its actual volume before remeshing.
+        const auto &volume = domain.displacement.volume;
+        auto subpixelWater = [&](int p) {
+            const int y = p / domain.width, k = grid.at(p % domain.width, y);
+            return water[k].amount && y + 1. > surface(k) && y + .5 < surface(k);
+        };
+        if (projected && (!sourceMaterial.empty() ||
+                          std::none_of(volume.entrees.begin(), volume.entrees.end(), subpixelWater)))
+            return true;
+
+        // Join the old control volumes through open faces and through any
+        // pixels released by the same move. Unchanged walls separate budgets.
+        const int patches = grid.size();
+        std::vector<int> parent(patches + volume.sorties.size());
+        std::iota(parent.begin(), parent.end(), 0);
+        auto root = [&](int k) {
+            while (parent[k] != k) {
+                parent[k] = parent[parent[k]];
+                k = parent[k];
+            }
+            return k;
+        };
+        for (const auto &f : grid.faces)
+            parent[root(f.a)] = root(f.b);
+        for (size_t j = 0; j < volume.sorties.size(); ++j) {
+            const int node = patches + int(j);
+            domain.neighbors4(volume.sorties[j], [&](int p) {
+                int next = grid.at(p % domain.width, p / domain.width);
+                if (next < 0) {
+                    const auto it = std::lower_bound(volume.sorties.begin(), volume.sorties.end(), p);
+                    if (it == volume.sorties.end() || *it != p) return;
+                    next = patches + int(it - volume.sorties.begin());
+                }
+                parent[root(node)] = root(next);
+            });
+        }
+        std::vector<int64_t> remaining(parent.size());
+        for (int k = 0; k < patches; ++k) {
+            const auto &r = grid.patches[k];
+            remaining[root(k)] += (r.x1 - r.x0) * int64_t(r.y1 - r.y0) * multi::quantum - water[k].amount;
+        }
+        solid.visit([&](Vec pos, int64_t pixels) {
+            const int k = grid.at(domain.pixelX(pos.x), domain.pixelY(pos.y));
+            if (k >= 0) remaining[root(k)] -= pixels * multi::quantum;
+        });
+        for (int k = patches; k < int(parent.size()); ++k)
+            remaining[root(k)] += multi::quantum;
+        for (int p : volume.entrees) {
+            const int k = root(grid.at(p % domain.width, p / domain.width));
+            remaining[k] -= multi::quantum;
+            if (remaining[k] < 0) return false;
+        }
+        return true;
     }
     void updateBodies() {
         solid.updateBodies(domain, gravity);

@@ -11,7 +11,7 @@ extern "C" int sbx_volumes_cellules(SbxVolumesCellules** stock, int w, int h, co
     if (!*stock) *stock = new SbxVolumesCellules;
     auto& s = **stock;
     const auto lire = [&](int p) { return a->lire(monde, p); };
-    if (!s.preparer(w, h, b, n, lire, [&](int p) { return lire(p) == SBX_ROCHE; })) return 0;
+    if (!s.preparer(w, h, b, n, lire, [&](int p) { return lire(p) == SBX_ROCHE; }, [](bool possible) { return possible; })) return 0;
     if (s.change) {
         for (int p : s.volume.sorties)
             a->paroi(monde, p, 0);

@@ -1,6 +1,7 @@
 #include "../../implementations/cfd-dem/world.hpp"
 #include "../../implementations/multiphase/verify.hpp"
 #include "scenes.hpp"
+#include "configuration.hpp"
 
 namespace {
 using multi::require;
@@ -228,6 +229,51 @@ void checkInitialSand(int coupling) {
     }
 }
 
+void checkThinFilmVolume(int coupling) {
+    constexpr int w = 128, h = 96, left = 16, right = 42, top = 16, bottom = 48;
+    sbx::Configuration cfg;
+    require(sbx::lireConfiguration(coupling ? "cfd-dem-moyenne" : "cfd-dem-resolu", cfg), "préréglage CFD");
+    for (int drops : {0, 1, 2}) {
+        std::vector<uint8_t> in(w * h, SBX_ROCHE);
+        for (int y = top; y < bottom; ++y) {
+            std::fill(in.begin() + y * w + left, in.begin() + y * w + right, SBX_AIR);
+            std::fill_n(in.begin() + y * w + 80, 10, SBX_AIR); // poche d’air isolée
+        }
+        for (int i = 0; i < drops; ++i)
+            in[(bottom - 1) * w + left + 9 + i] = SBX_EAU;
+        cfd::World world({w, h, in.data(), nullptr, nullptr, 1}, &coupling);
+        const auto &m = *cfg.moteur;
+        m.avancer(&world, 500);
+        const auto initial = world.budget();
+        require(initial.water == drops * multi::quantum, "masse initiale du film");
+        std::vector<uint8_t> before(in.size()), after(in.size());
+        m.materiaux(&world, before.data());
+        std::vector<SbxBande> box;
+        for (int y = top; y < bottom; ++y)
+            box.push_back({y, left, right});
+        for (int spare = 0; spare <= drops; ++spare) {
+            box.back().x0 = left + spare;
+            const bool accepted = m.occuper(&world, box.data(), int(box.size()));
+            if (accepted != (spare == drops))
+                std::fprintf(stderr, "couplage %d, gouttes %d, place %d, accepté %d\n", coupling, drops, spare, accepted);
+            require(accepted == (spare == drops), "la capacité doit être calculée avec les quanta du film");
+            m.materiaux(&world, after.data());
+            if (!accepted) {
+                require(after == before && initial.energy == world.budget().energy,
+                        "refus atomique du volume");
+            } else {
+                m.avancer(&world, 20);
+                m.materiaux(&world, after.data());
+                require(world.budget().water == initial.water &&
+                            std::count(after.begin(), after.end(), SBX_EAU) == drops,
+                        "masse visible du film");
+                for (int i = 0; i < spare; ++i)
+                    require(after[(bottom - 1) * w + left + i] == SBX_EAU, "film déplacé dans sa poche");
+            }
+        }
+    }
+}
+
 void checkBrushRelease(int coupling) {
     constexpr int w = 160, h = 90, x = 65, y = 10;
     std::vector<uint8_t> in(w * h, SBX_AIR);
@@ -268,6 +314,7 @@ int main() {
         checkInitialSand(coupling);
         checkBrushSlot(coupling);
         checkBrushRelease(coupling);
+        checkThinFilmVolume(coupling);
         checkSandShelf(coupling, false);
         checkSandShelf(coupling, true);
         checkSeparatedPorosity(coupling);

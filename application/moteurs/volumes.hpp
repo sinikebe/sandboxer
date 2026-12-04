@@ -178,8 +178,8 @@ class DeplacementVolume {
         return true;
     }
 
-    template <class Lire, class Roche>
-    bool preparer(int w, int h, const SbxBande* b, int n, Lire lire, Roche roche) {
+    template <class Lire, class Roche, class Valider>
+    bool preparer(int w, int h, const SbxBande* b, int n, Lire lire, Roche roche, Valider valider) {
         change = false;
         if (n < 0 || (n > 0 && !b)) return false;
         change = volume.preparer(w, h, b, n, roche);
@@ -217,6 +217,10 @@ class DeplacementVolume {
             pris[de] = 0;
             pris[vers] = 0;
         }
+        // Un solveur à masse fractionnaire peut résoudre un placement refusé
+        // par les pixels affichés. Il repart alors de ses propres volumes.
+        if (!accepte) mouvements.clear();
+        accepte = valider(accepte);
         volume.terminer(accepte);
         change = accepte;
         return accepte;

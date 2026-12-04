@@ -60,8 +60,8 @@ class Domain {
     bool blocked(int i) const { return rock[i] || body(i); }
     double occupiedFraction(int k) const { return bodyPixels.empty() ? 0. : bodyPixels[k] / area; }
 
-    template <class Read> bool occupy(const SbxBande *spans, int n, Read read) {
-        if (!displacement.preparer(width, height, spans, n, read, [&](int i) { return rock[i] != 0; }))
+    template <class Read, class Validate> bool occupy(const SbxBande *spans, int n, Read read, Validate validate) {
+        if (!displacement.preparer(width, height, spans, n, read, [&](int i) { return rock[i] != 0; }, validate))
             return false;
         if (!displacement.change) return true;
         if (destination.empty()) destination.resize(rock.size(), -1);
@@ -75,7 +75,8 @@ class Domain {
             --bodyPixels[index(position(p % width, p / width))];
         }
         for (int p : displacement.volume.entrees) {
-            destination[p] = -1;
+            destination[p] = -2;  // newly swept, still reachable before the move
+            lastMoved.push_back(p);
             ++bodyPixels[index(position(p % width, p / width))];
         }
         for (auto [from, to] : displacement.mouvements) {
@@ -104,8 +105,10 @@ class Domain {
                 search.visite[p] = search.passage;
                 if (!body(p))
                     target = p;
-                else
+                else if (destination[p] == -2)
                     search.file.push_back(p);
+                else if (destination[p] >= 0 && !blocked(destination[p]))
+                    target = destination[p];
             });
             if (target >= 0) {
                 destination[source] = target;
