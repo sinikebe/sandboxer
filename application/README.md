@@ -13,6 +13,9 @@ Un moteur par modèle physique ; ses variantes sont des réglages (issue [#33](h
 | `lbm` | Lattice Boltzmann à surface libre, sable en pixels | `cadence` x1 / x2 / x4 · `viscosite` faible / moyenne / forte | [`moteurs/lbm.c`](moteurs/lbm.c), `prototypes/claude-lbm` |
 | `mpm-biphasique` | eau et sable sur points matériels, contraintes élastoplastiques et traînée | grille physique de 72 × 42 mailles au maximum | [moteur MPM](moteurs/mpm.cpp) |
 | `liquidfun` | prototype optionnel, eau en particules LiquidFun et grains de sable rigides à frottement dans Box2D | grille physique de 72 × 42 mailles au maximum | [moteur LiquidFun](moteurs/lf.cpp) |
+| `tuyaux` | eau peu profonde par tuyaux virtuels, **vue de dessus** : chaque pixel est une colonne (hauteur de sable, profondeur d’eau), le sable s’éboule au-delà de son talus ; conçu pour le GPU (issue [#62](https://github.com/sinikebe/sandboxer/issues/62)) | `gpu` non / oui · `frottement` faible / moyen / fort | [`moteurs/tuyaux.cpp`](moteurs/tuyaux.cpp), passes dans [`moteurs/tuyaux.inc`](moteurs/tuyaux.inc) |
+| `grille` | eau incompressible sur une grille (vitesses aux faces, transport semi-lagrangien, pression par sur-relaxation rouge-noir), sable en blocs de Margolus ; conçu pour le GPU (issue [#63](https://github.com/sinikebe/sandboxer/issues/63)) | `gpu` non / oui | [`moteurs/grille.cpp`](moteurs/grille.cpp), passes dans [`moteurs/grille.inc`](moteurs/grille.inc) |
+| `pbf` | eau en particules (Position Based Fluids), sable en blocs de Margolus ; conçu pour le GPU (issue [#64](https://github.com/sinikebe/sandboxer/issues/64)) | `gpu` non / oui · `particule` grosse / fine | [`moteurs/pbf.cpp`](moteurs/pbf.cpp), passes dans [`moteurs/pbf.inc`](moteurs/pbf.inc) et [`moteurs/pbf_grille.inc`](moteurs/pbf_grille.inc) |
 
 Réglages du moteur `margolus` :
 
@@ -71,6 +74,12 @@ Le réglage `gpu` d’un moteur (suivi : issue [#59](https://github.com/sinikebe
 | Moteur | Sur la carte | Sur le CPU | Résultat |
 |---|---|---|---|
 | `margolus` | le pas de blocs (table de permutations, hachage, état local) | les passes de surface et de mise à niveau, qui suivent des nappes entières : la grille est relue de la carte quand une passe en a besoin (à chaque pas où de l’eau est soulevée, à chaque passe de mise à niveau), et renvoyée si la passe l’a modifiée | identique au CPU, pixel pour pixel, état compris (`sandboxer-empreintes --verifier … --gpu`) |
+| `tuyaux` | tout le pas (débits des tuyaux, hauteurs d’eau et de sable), le pinceau et l’image | rien pendant le calcul | identique au CPU, à l’unité près (calcul entier ; `sandboxer-empreintes --verifier … --gpu`) |
+| `grille` | tout le pas (vitesses, pression, transport de l’eau, sable), le pinceau et l’image | rien pendant le calcul | identique au CPU, à l’unité près (calcul entier ; `sandboxer-empreintes --verifier … --gpu`) |
+| `pbf` | tout le pas (particules, grille de recherche dessinée par points, sable) et l’image | l’ajout d’eau au pinceau (les particules sont relues puis renvoyées) | proche du CPU, pas identique : le calcul est en flottants ; demande les textures de flottants (`EXT_color_buffer_float`) |
+
+
+Les trois moteurs `tuyaux`, `grille` et `pbf` ont été écrits pour cette technique : chaque passe calcule une maille à partir de ses voisines, et le texte des passes (fichiers `.inc`, GLSL restreint) est le même pour la carte et pour le CPU, où il est compilé en C++ ([`moteurs/noyau.hpp`](moteurs/noyau.hpp)). Sur CPU ils sont lents, surtout `grille` et `pbf` : c’est le repli, pas l’usage visé.
 
 Les autres moteurs n’ont pas ce réglage : leur portage n’est pas faisable en l’état (parcours dont le résultat dépend de l’ordre, passes globales, calculs en double précision, corps rigides Box2D). Les raisons, moteur par moteur, et ce qu’il faudrait pour y arriver sont dans l’issue [#59](https://github.com/sinikebe/sandboxer/issues/59).
 
@@ -127,7 +136,7 @@ sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1
 
 ## Empreintes des préréglages
 
-`sandboxer-empreintes --verifier essais/empreintes-reference.tsv` rejoue les 801 simulations du fichier de référence. Il signale chaque cas manquant ou dupliqué et chaque différence d’empreinte. Les références proviennent des sept préréglages, tous déterministes (LBM depuis l’issue #48), et de quatre configurations avec un mode coupé. Elles couvrent six scènes, trois tailles (201 × 113, 320 × 180 et 960 × 540), 1, 2 et 4 fils et 400 pas. Les scénarios comprennent la simulation libre, des dépôts au pinceau et la remise en marche de la mise à niveau de l’eau. Chaque ligne porte l’empreinte des matériaux et celle de l’état (température et humidité de chaque pixel). `--ecrire` produit ces lignes pour les configurations données.
+`sandboxer-empreintes --verifier essais/empreintes-reference.tsv` rejoue les 990 simulations du fichier de référence (dont `tuyaux` et `grille-fluide` ; `pbf`, calculé en flottants, n’en a pas). Il signale chaque cas manquant ou dupliqué et chaque différence d’empreinte. Les références proviennent des sept préréglages, tous déterministes (LBM depuis l’issue #48), et de quatre configurations avec un mode coupé. Elles couvrent six scènes, trois tailles (201 × 113, 320 × 180 et 960 × 540), 1, 2 et 4 fils et 400 pas. Les scénarios comprennent la simulation libre, des dépôts au pinceau et la remise en marche de la mise à niveau de l’eau. Chaque ligne porte l’empreinte des matériaux et celle de l’état (température et humidité de chaque pixel). `--ecrire` produit ces lignes pour les configurations données.
 
 ## Vérification de régression
 

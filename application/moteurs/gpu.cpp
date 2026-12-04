@@ -391,6 +391,7 @@ bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* p
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     if (format == OCTETS4) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, largeur, hauteur, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     else if (format == ENTIERS4) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32I, largeur, hauteur, 0, GL_RGBA_INTEGER, GL_INT, pixels);
+    else if (format == ENTIER1) glTexImage2D(GL_TEXTURE_2D, 0, GL_R32I, largeur, hauteur, 0, GL_RED_INTEGER, GL_INT, pixels);
     else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, largeur, hauteur, 0, GL_RGBA, GL_FLOAT, pixels);
     glGenFramebuffers(1, &c.cadre);
     glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
@@ -432,6 +433,7 @@ void dessinerPoints(const Cible& c, int n) {
 void relire(const Cible& c, void* pixels) {
     glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
     if (c.format == ENTIERS4) glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_INT, pixels);
+    else if (c.format == ENTIER1) return;  // jamais relue (OpenGL ES ne garantit pas la lecture d'un seul canal)
     else if (c.format == FLOTTANTS4) glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA, GL_FLOAT, pixels);
     else glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 }
@@ -439,6 +441,7 @@ void relire(const Cible& c, void* pixels) {
 void ecrire(const Cible& c, const void* pixels) {
     glBindTexture(GL_TEXTURE_2D, c.texture);
     if (c.format == ENTIERS4) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_INT, pixels);
+    else if (c.format == ENTIER1) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RED_INTEGER, GL_INT, pixels);
     else if (c.format == FLOTTANTS4) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA, GL_FLOAT, pixels);
     else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 }

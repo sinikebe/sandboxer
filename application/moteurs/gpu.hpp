@@ -53,6 +53,8 @@ typedef unsigned int GLbitfield;
 #define GL_RGBA16F 0x881A
 #define GL_RGBA32F 0x8814
 #define GL_RGBA32I 0x8D82
+#define GL_R32I 0x8235
+#define GL_RED_INTEGER 0x8D94
 #define GL_RGBA_INTEGER 0x8D99
 #define GL_NEAREST 0x2600
 #define GL_TEXTURE_MAG_FILTER 0x2800
@@ -228,7 +230,8 @@ struct Cible {
 };
 // ENTIERS4 : quatre entiers signés de 32 bits (isampler2D, sortie « out ivec4 »),
 // toujours disponible ; le calcul entier donne le même résultat que le CPU.
-enum Format { OCTETS4, FLOTTANTS4, ENTIERS4 };
+// ENTIER1 : un seul entier signé de 32 bits par pixel (grilles de recherche).
+enum Format { OCTETS4, FLOTTANTS4, ENTIERS4, ENTIER1 };
 bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* pixels = nullptr);
 void detruireCible(Cible& c);
 // Lie `texture` à l'unité `unite` et au sampler `nom` du programme courant.
