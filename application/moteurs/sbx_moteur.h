@@ -17,6 +17,19 @@ enum { SBX_AIR = 0, SBX_EAU = 1, SBX_SABLE = 2, SBX_ROCHE = 3, SBX_NB_MATERIAUX 
 #define SBX_BIT(m) (1u << (m))
 #define SBX_TOUS_MATERIAUX (SBX_BIT(SBX_AIR) | SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE) | SBX_BIT(SBX_ROCHE))
 
+/* Parcours en pixels du monde, origine en haut à gauche. Un point désigne le
+ * milieu des pieds. Le point de surface du volant est une profondeur maximale. */
+typedef struct { int x, y; } SbxPoint;
+enum { SBX_HUMAIN, SBX_GRENOUILLE, SBX_LIBELLULE };
+enum { SBX_MAX_POINTS = 4 };
+typedef struct {
+    int espece, largeur, hauteur, nb_points, point_surface; /* -1 : aucun */
+    SbxPoint points[SBX_MAX_POINTS];
+} SbxParcours;
+
+/* Centre mouillé, rayon en pixels, sens horizontal (-1 ou +1). */
+typedef struct { int x, y, rayon, sens; } SbxContactEau;
+
 /* Contrat de scène : dimensions, matériau et état initial de chaque pixel,
  * graine de l'aléa. Tableaux de largeur × hauteur, ligne par ligne. */
 typedef struct {
@@ -25,6 +38,8 @@ typedef struct {
     const int16_t *temperature;
     const uint8_t *humidite;
     uint32_t graine;
+    const SbxParcours *parcours;
+    int nb_parcours;
 } SbxScene;
 
 typedef struct {
@@ -102,6 +117,10 @@ typedef struct SbxMoteur {
     SbxGrille (*grille_physique)(void *monde);
     /* Facultatif : quantité exacte portée par les grains si leur contour est rasterisé. */
     int64_t (*masse_sable)(void *monde);
+    /* Contact cinématique avant le pas. Le moteur fournit l'eau du sillage avec
+     * sa matière existante. Travail mécanique extérieur, aucun dépôt ni retrait.
+     * Commandes groupées pour permettre aussi leur traitement sur GPU. */
+    void (*remuer_eau)(void *monde, const SbxContactEau *contacts, int nombre);
 } SbxMoteur;
 
 /* Registre généré par CMake à partir de moteurs.cmake */

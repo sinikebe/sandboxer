@@ -35,7 +35,7 @@ Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
     for (const auto& c : configs)
         for (const auto& id : p_.scenes) {
             attendus_.push_back(c.id() + "\t" + id);
-            if (auto* s = trouverScene(id)) taches_.push_back({c, s});
+            if (auto* s = trouverSceneBanc(id)) taches_.push_back({c, s});
             else resultats_.push_back({c.id(), c.reglages(), id, "SCENE INCONNUE"});
         }
 }
@@ -76,6 +76,7 @@ void Banc::demarrer() {
     const auto& t = taches_[courante_];
     const Scene scene = construireScene(*t.scene, p_.largeur, p_.hauteur, p_.graine);
     const SbxScene contrat = scene.contrat();
+    personnages_.charger(contrat);
     monde_ = t.config.creer(contrat);
     pas_ = 0;
     temps_.clear();
@@ -107,6 +108,8 @@ void Banc::terminer() {
     }
     const Scene scene = construireScene(*t.scene, p_.largeur, p_.hauteur, p_.graine);
     r.remarque = decrireIncompatibilites(moteur, incompatibilites(scene, moteur));
+    if (!personnages_.liste().empty() && !moteur.remuer_eau)
+        r.remarque += "SILLAGE INDISPONIBLE";
     if (grille.largeur > 0 && grille.hauteur > 0) {
         char resolution[120];
         std::snprintf(resolution, sizeof resolution, "Grille physique %d x %d mailles (%.1f x %.1f pixels/maille)",
@@ -126,7 +129,7 @@ bool Banc::travailler(double budget) {
         const auto& t = taches_[courante_];
         while (pas_ < p_.echauffement + p_.mesures) {
             const double a = maintenant();
-            t.config.moteur->avancer(monde_, 1);
+            personnages_.avancer(*t.config.moteur, monde_);
             const double b = maintenant();
             if (pas_ >= p_.echauffement) temps_.push_back(b - a);
             ++pas_;

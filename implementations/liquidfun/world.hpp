@@ -1,4 +1,5 @@
 #pragma once
+#include "../multiphase/wake.hpp"
 #include "../multiphase/rigid_grains.hpp"
 #include "water_field.hpp"
 #include <map>
@@ -257,6 +258,16 @@ class World {
         for (const auto &p : water)
             addWater(p);
         sand.load(s, rock, gravity);
+    }
+    void wake(SbxContactEau c) {
+        const multi::Wake wake(domain, c);
+        const auto *positions = system->GetPositionBuffer();
+        auto *velocities = system->GetVelocityBuffer();
+        for (int i = 0; i < system->GetParticleCount(); ++i) {
+            const Vec u = vec(velocities[i]), du = wake.delta(vec(positions[i]), u);
+            velocities[i] += b2Vec2(float(du.x), float(du.y));
+            parcels[i].energy += wake.work(u, vec(velocities[i]) - u, parcels[i].mass);
+        }
     }
     void step() {
         // Three fluid iterations keep hydrostatic compression bounded in a deep bed.

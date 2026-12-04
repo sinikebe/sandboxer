@@ -10,7 +10,7 @@
 //            l'eau avance d'une case et garde son état.
 // Sans la passe (aucun), l'eau ne s'aplanit que par sa surface, très lentement.
 // Préréglages : cpp-pixels (nappes) et cpp-vases (vases).
-#include "sbx_moteur.h"
+#include "sillage_pixels.hpp"
 #include "../../implementations/vases-communicants/world.hpp"
 
 #include <cstdio>
@@ -56,6 +56,17 @@ void deposer(void* p, int cx, int cy, int r, int m) {
             if (w->at(x, y) == Material::Air) w->set(x, y, mat, {temperature, 0});
         }
 }
+void remuer(void* p, const SbxContactEau* contacts, int n) {
+    auto& w = *static_cast<W*>(p);
+    for (int i = 0; i < n; ++i)
+        sbx::sillagePixels(w.width(), w.height(), contacts[i],
+            [&](int x, int y) { return int(w.at(x, y)); },
+            [&](int x, int y, int nx, int ny) {
+                const auto eau = w.state(x, y), air = w.state(nx, ny);
+                w.set(nx, ny, Material::Water, eau);
+                w.set(x, y, Material::Air, air);
+            });
+}
 void materiaux(void* p, std::uint8_t* out) {
     const auto& c = static_cast<W*>(p)->cells();
     std::memcpy(out, c.data(), c.size());
@@ -98,5 +109,5 @@ extern "C" const SbxMoteur sbx_moteur_pixels = {
     "pixels", "PIXELS", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), 1, REGLAGES, 2, PREREGLAGES,
     "nappes et vases : periode 4, debit 1/8 ; passe suspendue au repos",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, nullptr, nullptr, nullptr, remuer
 };

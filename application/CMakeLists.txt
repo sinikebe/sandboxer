@@ -87,6 +87,7 @@ set_target_properties(sbx_liquidfun PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(sbx_liquidfun SYSTEM PUBLIC "${SBX_LIQUIDFUN_DIR}")
 
 add_library(sbx_moteurs STATIC
+    moteurs/personnages.cpp
     ${SBX_SOURCES_MOTEURS} ${SBX_SOURCES_IMPLEMENTATIONS}
     moteurs/scenes.cpp moteurs/configuration.cpp moteurs/banc.cpp moteurs/fils.c
     ${CMAKE_BINARY_DIR}/genere/registre.c ${CMAKE_BINARY_DIR}/genere/historique.c)
@@ -149,6 +150,9 @@ target_link_libraries(sandboxer-empreintes PRIVATE sbx_moteurs)
 # Essais physiques propres à chaque moteur enregistré.
 include(CTest)
 if(BUILD_TESTING AND NOT EMSCRIPTEN)
+  add_executable(essai-personnages essais/personnages.cpp)
+  target_link_libraries(essai-personnages PRIVATE sbx_moteurs)
+  add_test(NAME personnages COMMAND essai-personnages)
   add_executable(essai-impermeabilite essais/impermeabilite.cpp)
   target_link_libraries(essai-impermeabilite PRIVATE sbx_moteurs)
   add_test(NAME impermeabilite COMMAND essai-impermeabilite)

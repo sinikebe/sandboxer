@@ -15,6 +15,7 @@
 #include "configuration.hpp"
 #include "version.h"
 #include "scenes.hpp"
+#include "silhouettes.hpp"
 #include "../../implementations/cpp-sdl2/playback.hpp"
 #ifndef __EMSCRIPTEN__
 #include "../lanceur/systeme.hpp"
@@ -126,7 +127,7 @@ struct Palette {
     }
 };
 
-void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w, int h, const Palette& pal) {
+void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w, int h, const Palette& pal, const sbx::Personnages& personnages) {
     void* pixels = nullptr;
     int pitch = 0;
     if (SDL_LockTexture(tex, nullptr, &pixels, &pitch) < 0) throw erreurSdl("Texture");
@@ -148,6 +149,7 @@ void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w,
             }
         }
     }
+    dessinerPersonnages(pixels, pitch, w, h, personnages);
     SDL_UnlockTexture(tex);
 }
 
@@ -213,9 +215,12 @@ private:
         const auto& def = sbx::scenes()[std::size_t(scene_)];
         const sbx::Scene s = sbx::construireScene(def, largeur(), hauteur(), graine_);
         const SbxScene contrat = s.contrat();
+        personnages_.charger(contrat);
         monde_ = config_.creer(contrat);
         moteurMonde_ = config_.moteur;
         avertissement_ = sbx::decrireIncompatibilites(moteur(), sbx::incompatibilites(s, moteur()));
+        if (!s.parcours.empty() && !moteur().remuer_eau)
+            avertissement_ = "SILLAGE DES PERSONNAGES INDISPONIBLE SUR CE MOTEUR";
         if (!monde_) avertissement_ = config_.nom() + " : CREATION IMPOSSIBLE A CETTE TAILLE";
         materiaux_.assign(std::size_t(largeur()) * hauteur(), SBX_AIR);
         if (!texture_ || texW_ != largeur() || texH_ != hauteur()) {
@@ -267,6 +272,10 @@ private:
         p.echauffement = 100; p.mesures = 300;
         // Toutes les combinaisons de réglages, quel que soit le moteur affiché (issue #33).
         p.matrice = true;
+        if (!personnages_.liste().empty()) {
+            p.scenes.push_back("personnages-temoin");
+            p.scenes.push_back("personnages");
+        }
         banc_ = std::make_unique<sbx::Banc>(p);
         message_ = "MESURE EN COURS";
     }
@@ -305,6 +314,7 @@ private:
     std::uint32_t graine_ = 1;
     void* monde_ = nullptr;
     std::vector<std::uint8_t> materiaux_;
+    sbx::Personnages personnages_;
     Camera camera_;
     int pinceau_ = SBX_SABLE, pinceauRayon_ = 2;
     bool enPause_ = false, peinture_ = false, sale_ = true;
@@ -477,7 +487,7 @@ void Coquille::cliquer(int x, int y) {
     if (aPropos_) { cliquerAPropos(x, y); return; }
     auto touche = [&](const Bouton& b) { return b.r.w > 0 && dans(b.r, x, y); };
     if (touche(pause_)) { enPause_ = !enPause_; lecture_.clearFraction(); }
-    else if (touche(pasAPas_)) { enPause_ = true; if (monde_) { moteur().avancer(monde_, 1); ++pas_; sale_ = true; } }
+    else if (touche(pasAPas_)) { enPause_ = true; if (monde_) { personnages_.avancer(moteur(), monde_); ++pas_; sale_ = true; } }
     else if (touche(ralentir_)) lecture_.adjustSpeed(-1);
     else if (touche(accelerer_)) lecture_.adjustSpeed(1);
     else if (touche(sable_) && sable_.actif) pinceau_ = SBX_SABLE;
@@ -509,7 +519,7 @@ void Coquille::dessiner(int sx, int sy) {
     SDL_RenderClear(r);
     if (sale_ && monde_) {
         moteur().materiaux(monde_, materiaux_.data());
-        dessinerGrille(texture_.get(), materiaux_, largeur(), hauteur(), *palette_);
+        dessinerGrille(texture_.get(), materiaux_, largeur(), hauteur(), *palette_, personnages_);
         sale_ = false;
     }
     if (aPropos_) dessinerAPropos();
@@ -536,6 +546,19 @@ void Coquille::dessiner(int sx, int sy) {
     }
     texte(r, 12, ligneStatut_, etat, 0xa6b9b3, e);
     if (!avertissement_.empty()) texte(r, 12, vue_.y + 4, avertissement_, 0xe58a6f, e);
+
+    if (!aPropos_ && monde_ && !personnages_.liste().empty()) {
+        int y = vue_.y + (avertissement_.empty() ? 4 : 7 * e + 10);
+        for (const auto& a : personnages_.liste()) {
+            const auto& style = silhouette(a, personnages_.pas());
+            const std::string libelle = std::string(style.nom) + "  " + a.etat();
+            SDL_Rect fond{vue_.x + 4, y, largeurTexte(libelle, e) + 6, 8 * e + 2};
+            encre(r, 0x22302f);
+            SDL_RenderFillRect(r, &fond);
+            texte(r, fond.x + 3, y + 1, libelle, style.accent & 0xffffff, e);
+            y += fond.h;
+        }
+    }
 
     // Inspection du pixel sous le curseur
     const int hl = 7 * e + 8;
@@ -666,7 +689,7 @@ bool Coquille::image() {
             case SDLK_ESCAPE: continuer = false; break;
             case SDLK_AC_BACK: continuer = false; break;
             case SDLK_SPACE: enPause_ = !enPause_; lecture_.clearFraction(); pasDus = 0; break;
-            case SDLK_n: enPause_ = true; pasDus = 0; if (monde_) { moteur().avancer(monde_, 1); ++pas_; sale_ = true; } break;
+            case SDLK_n: enPause_ = true; pasDus = 0; if (monde_) { personnages_.avancer(moteur(), monde_); ++pas_; sale_ = true; } break;
             case SDLK_MINUS: case SDLK_KP_MINUS: lecture_.adjustSpeed(-1); break;
             case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS: lecture_.adjustSpeed(1); break;
             case SDLK_r: chargerScene(); pasDus = 0; break;
@@ -707,7 +730,7 @@ bool Coquille::image() {
     } else if (monde_) {
         for (int i = 0; i < pasDus; ++i) {
             const auto a = SDL_GetPerformanceCounter();
-            moteur().avancer(monde_, 1);
+            personnages_.avancer(moteur(), monde_);
             const double ms = (SDL_GetPerformanceCounter() - a) / frequence * 1000;
             msParPas_ = msParPas_ == 0 ? ms : msParPas_ * 0.9 + ms * 0.1;
             ++pas_;

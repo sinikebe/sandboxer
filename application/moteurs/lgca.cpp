@@ -22,4 +22,5 @@ extern "C" const SbxMoteur sbx_moteur_lgca = {"lgca-thermique",
                                               nullptr,
                                               Engine::water,
                                               Engine::grid,
-                                              Engine::sand};
+                                              Engine::sand,
+                                              Engine::wake};

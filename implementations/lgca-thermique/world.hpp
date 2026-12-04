@@ -34,6 +34,7 @@ class World {
     std::vector<Site> grid, next;
     std::vector<int> parent, depth, parentLimit, queue, route, tail;
     mutable std::vector<uint8_t> frame, valid;
+    std::vector<SbxContactEau> wakes;
     unsigned tick = 0;
     static constexpr int heatScale = 16, kelvinOffset = 2732;
     static int density(int m) { return m == SBX_SABLE ? 3 : 1; }
@@ -329,9 +330,31 @@ class World {
                     inject(mesh.at(x, y), m, s.temperature ? s.temperature[i] : 200);
             }
     }
+    void wake(SbxContactEau c) { wakes.push_back(c); }
     void step() {
         for (int k = 0; k < mesh.size(); ++k)
             collide(k);
+        // Apply the foot impulse after scattering, before the ordinary stream.
+        // On a full row packets can splash up through an open face instead.
+        for (const auto &c : wakes) {
+            const int k = mesh.at(c.x, c.y);
+            if (k < 0) continue;
+            const Direction heading = c.sens > 0 ? east : west;
+            int left = std::min(cells[k].width, 2 * c.rayon + 1);
+            for (int dir : {heading, north}) {
+                int room = 0;
+                for (int i = cells[k].first[dir]; i >= 0; i = links[i].next)
+                    room += std::min(links[i].limit, space(cells[links[i].to], grid[links[i].to]));
+                for (int q = 0; q <= 4 && left > 0 && room > 0; ++q) {
+                    if (q == dir) continue;
+                    const int moved = move(grid, k, q, k, dir, SBX_EAU, std::min(left, room),
+                                           level(k, dir) - level(k, q));
+                    room -= moved;
+                    left -= moved;
+                }
+            }
+        }
+        wakes.clear();
         next = grid;
         const auto side = (tick & 1) ? east : west;
         for (int y = domain.ny - 1; y >= 0; --y)

@@ -104,6 +104,28 @@ static void statistique(void *p, char *t, int n) {
     snprintf(t, (size_t)n, "MASSE EAU %lld", (long long)(lbm_masse(&((monde *)p)->s) / UN));
 }
 
+/* Transfert entre les populations est et ouest de D2Q9. La masse de chaque
+ * cellule reste intacte, y compris les fractions des cellules d'interface. */
+static void remuer(void *p, const SbxContactEau *contacts, int n) {
+    lbm *s = &((monde *)p)->s;
+    for (int k = 0; k < n; ++k) {
+        const SbxContactEau c = contacts[k];
+        const int vers = c.sens > 0 ? 1 : 3;
+        for (int y = c.y - c.rayon; y <= c.y + c.rayon; ++y)
+            for (int x = c.x - c.rayon; x <= c.x + c.rayon; ++x) {
+                if (x < 0 || x >= s->w || y < 0 || y >= s->h ||
+                    (x-c.x)*(x-c.x) + (y-c.y)*(y-c.y) > c.rayon*c.rayon) continue;
+                const int i = idx(s, x, y);
+                if (!est_eau(s->t[i]) || s->m[i] <= 0) continue;
+                float *f = s->f[s->cur];
+                const size_t a = fidx(s, vers, i), b = fidx(s, OPP[vers], i);
+                const float transfert = fminf(.018f, fmaxf(0.f, .2f * f[b]));
+                f[a] += transfert;
+                f[b] -= transfert;
+                lbm_reveille(s);
+            }
+    }
+}
 static int64_t masse_eau(void *p) { return lbm_masse(&((monde *)p)->s); }
 
 static const char *const V_CADENCE[] = {"x1", "x2", "x4"};
@@ -121,5 +143,5 @@ const SbxMoteur sbx_moteur_lbm = {
     "lbm", "LBM", SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "gravite 0.054 / hauteur ; cadence : 1, 2 ou 4 pas d eau par pas ; viscosite : tau 0.6, 1.0, 2.0 ; eau au repos non calculee",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau, NULL, NULL, remuer
 };

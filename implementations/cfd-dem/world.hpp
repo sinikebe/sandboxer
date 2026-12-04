@@ -1,4 +1,5 @@
 #pragma once
+#include "../multiphase/wake.hpp"
 #include "../multiphase/grain_brush.hpp"
 #include "grain_geometry.hpp"
 #include "../multiphase/fluid_grid.hpp"
@@ -381,6 +382,16 @@ class World {
                     put(grid.at(x, y), 1, s.temperature ? s.temperature[p] : 200);
             }
         geometry();
+    }
+    void wake(SbxContactEau c) {
+        const int k = grid.at(c.x, c.y);
+        if (k < 0 || !water[k].amount) return;
+        const double m = mass(water[k].amount);
+        const Vec u = water[k].momentum / m;
+        const multi::Wake wake(domain, c);
+        const Vec du = wake.delta(wake.centre, u);
+        water[k].momentum += du * m;
+        water[k].energy += wake.work(u, du, m);
     }
     void step() {
         if (!sourceSand.empty()) {

@@ -26,6 +26,11 @@ template <class World> struct Bridge {
             std::fputs("Dépôt de matière interrompu par le moteur.\n", stderr);
         }
     }
+    static void wake(void *w, const SbxContactEau *contacts, int n) {
+        auto &world = *static_cast<World *>(w);
+        for (int i = 0; i < n; ++i)
+            world.wake(contacts[i]);
+    }
     static void draw(void *w, uint8_t *out) { static_cast<World *>(w)->draw(out); }
     static int inspect(void *w, int x, int y, SbxPixel *p) {
         auto &a = *static_cast<World *>(w);

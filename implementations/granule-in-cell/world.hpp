@@ -1,4 +1,5 @@
 #pragma once
+#include "../multiphase/wake.hpp"
 #include "../multiphase/fluid_grid.hpp"
 #include "../multiphase/grain_brush.hpp"
 #include "../multiphase/particle_raster.hpp"
@@ -217,6 +218,14 @@ class World {
         // The bulk bed uses coarse grains. Thin unsupported layers need smaller
         // grains to collapse and slide past each other under the water load.
         grains.load(s, rock, gravity, 2, 5);
+    }
+    void wake(SbxContactEau c) {
+        const multi::Wake wake(domain, c);
+        for (auto &p : liquid) {
+            const Vec du = wake.delta(p.pos, p.velocity);
+            p.energy += wake.work(p.velocity, du, p.mass);
+            p.velocity += du;
+        }
     }
     void step() {
         if (!liquid.empty()) {

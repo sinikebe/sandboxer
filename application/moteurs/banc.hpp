@@ -5,6 +5,7 @@
 #pragma once
 #include "configuration.hpp"
 #include "scenes.hpp"
+#include "personnages.hpp"
 
 #include <memory>
 #include <string>
@@ -63,6 +64,7 @@ private:
     std::vector<ResultatBanc> resultats_;
     std::size_t courante_ = 0;
     void* monde_ = nullptr;
+    Personnages personnages_;
     int pas_ = 0;
     std::vector<double> temps_;
 };

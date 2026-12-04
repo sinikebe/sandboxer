@@ -1,4 +1,5 @@
 #pragma once
+#include "../multiphase/wake.hpp"
 #include "../multiphase/points.hpp"
 #include <array>
 #include "../multiphase/particle_raster.hpp"
@@ -484,6 +485,12 @@ class World {
                  multi::stratified(domain, s, phase ? SBX_SABLE : SBX_EAU, rho(phase), gravity))
                 addPoint(phase, p);
         preloadBed(s);
+    }
+    void wake(SbxContactEau c) {
+        const multi::Wake wake(domain, c);
+        for (auto &p : points[0])
+            p.velocity += wake.delta(p.pos, p.velocity);
+        // Marker thermal energy is independent of externally supplied kinetic work.
     }
     void step() {
         previous = points;

@@ -41,6 +41,7 @@ int main(int argc, char** argv) {
             }
             for (const auto& c : sbx::matrice()) std::printf("combinaison %s\n", c.id().c_str());
             for (const auto& s : sbx::scenes()) std::printf("scene %s\n", s.id);
+            std::puts("scene personnages-temoin");
             return 0;
         }
         else if (!std::strcmp(a, "--largeur")) entier(p.largeur);
