@@ -82,6 +82,9 @@ jobs:
       - name: Essais
         run: |
           ctest --test-dir build --output-on-failure
+          if ./build/sandboxer-banc --liste | awk '$1=="reglage" && $3=="gpu"{gpu=1} END{exit !gpu}'; then
+            ./build/essai-personnages --exiger-gpu
+          fi
           for m in $(./build/sandboxer-banc --liste | awk '$1=="moteur"{print $2}'); do
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene u-ferme
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene personnages --taille 320X180 --fils 1

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 
 namespace {
@@ -21,7 +22,13 @@ bool memeActeur(const sbx::Personnage& a, const sbx::Personnage& b) {
            a.sauts == b.sauts && a.appui == b.appui && a.mouille == b.mouille;
 }
 
-bool valider(const sbx::Configuration& c, const sbx::Scene& scene) {
+int reglageGpu(const SbxMoteur& m) {
+    for (int i = 0; i < m.nb_reglages; ++i)
+        if (!std::strcmp(m.reglages[i].id, "gpu")) return i;
+    return -1;
+}
+
+bool valider(const sbx::Configuration& c, const sbx::Scene& scene, int& indisponibles) {
     const auto& m = *c.moteur;
     const auto s = scene.contrat();
     const auto echec = [&](const char* description) {
@@ -31,6 +38,11 @@ bool valider(const sbx::Configuration& c, const sbx::Scene& scene) {
     if (!m.remuer_eau) return echec("sillage absent");
     Monde monde(c.creer(s), m.detruire), temoin(c.creer(s), m.detruire);
     if (!monde || !temoin) return echec("création impossible");
+    const int gpu = reglageGpu(m);
+    if (gpu >= 0 && c.valeurs[gpu] && m.reglage(monde.get(), gpu, -1) != c.valeurs[gpu]) {
+        ++indisponibles;
+        return true;
+    }
     sbx::Personnages acteurs;
     acteurs.charger(s);
     if (acteurs.liste().size() != 3) return echec("trois parcours attendus");
@@ -98,6 +110,50 @@ bool valider(const sbx::Configuration& c, const sbx::Scene& scene) {
     return image == sansSillage || echec("matière différente après rechargement");
 }
 
+// Le moteur GPU peut arriver dans une autre branche. Un essai explicite doit
+// échouer si le backend demandé a tourné en repli CPU, même si les images coïncident.
+bool basculesGpu(const sbx::Scene& scene) {
+    int verifies = 0;
+    for (int i = 0; i < sbx_nb_moteurs; ++i) {
+        const auto& m = *sbx_moteurs[i];
+        const int gpu = reglageGpu(m);
+        if (gpu < 0) continue;
+        auto c = sbx::configurationDuPrereglage(m, 0);
+        c.valeurs[gpu] = 0;
+        const auto s = scene.contrat();
+        Monde cpu(c.creer(s), m.detruire), mixte(c.creer(s), m.detruire);
+        if (!cpu || !mixte || !m.reglage || m.reglage(cpu.get(), gpu, -1) != 0) return false;
+        sbx::Personnages a, b;
+        a.charger(s); b.charger(s);
+        std::vector<uint8_t> imageA(scene.materiaux.size()), imageB(imageA.size());
+        for (int n = 0; n < 350; ++n) {
+            if (n == 80 || n == 165 || n == 230) {
+                const int demande = n != 165;
+                if (m.reglage(mixte.get(), gpu, demande) != demande) {
+                    std::fprintf(stderr, "%s : bascule GPU=%d refusée au pas %d\n", m.id, demande, n);
+                    return false;
+                }
+            }
+            a.avancer(m, cpu.get()); b.avancer(m, mixte.get());
+            for (std::size_t k = 0; k < a.liste().size(); ++k)
+                if (!memeActeur(a.liste()[k], b.liste()[k])) {
+                    std::fprintf(stderr, "%s : trajectoire CPU/GPU différente au pas %d\n", m.id, n + 1);
+                    return false;
+                }
+            if ((n + 1) % 25) continue;
+            m.materiaux(cpu.get(), imageA.data()); m.materiaux(mixte.get(), imageB.data());
+            if (imageA != imageB || sbx::empreinteEtat(m, cpu.get(), s.largeur, s.hauteur) !=
+                                    sbx::empreinteEtat(m, mixte.get(), s.largeur, s.hauteur)) {
+                std::fprintf(stderr, "%s : matériaux ou état CPU/GPU différents au pas %d\n", m.id, n + 1);
+                return false;
+            }
+        }
+        ++verifies;
+    }
+    std::printf("%d moteurs vérifiés avec la bascule CPU/GPU active\n", verifies);
+    return verifies > 0;
+}
+
 // Une paroi verticale d'un pixel, plus haute que la marche de l'humain.
 // Le repli par lecture groupée doit également la détecter, sans inspecter().
 bool obstacle(sbx::Configuration c) {
@@ -116,17 +172,20 @@ bool obstacle(sbx::Configuration c) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     sbx_fixer_fils(1);
     const auto scene = sbx::construireScene(*sbx::trouverScene("personnages"), 144, 81);
+    if (argc == 2 && !std::strcmp(argv[1], "--exiger-gpu")) return basculesGpu(scene) ? 0 : 1;
+    if (argc != 1) return 2;
     const auto configs = sbx::matrice();
+    int indisponibles = 0;
     bool ok = !configs.empty();
-    for (const auto& c : configs) ok &= valider(c, scene);
+    for (const auto& c : configs) ok &= valider(c, scene, indisponibles);
     sbx::Configuration pixels;
     if (!sbx::lireConfiguration("cpp-pixels", pixels) || !obstacle(pixels)) {
         std::fputs("Collision avec la paroi d'un pixel en lecture groupée\n", stderr);
         ok = false;
     }
-    std::printf("%zu configurations : parcours, contacts, conservation et rechargement\n", configs.size());
+    std::printf("%zu configurations vérifiées, %d GPU indisponibles\n", configs.size() - indisponibles, indisponibles);
     return ok ? 0 : 1;
 }
