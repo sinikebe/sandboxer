@@ -39,6 +39,9 @@ enum {
     SBX_ETAT_LOCAL = 1,    /* sait porter température et humidité par pixel (selon ses réglages) */
     SBX_DETERMINISTE = 2,  /* même scène, même graine, même nombre de pas : même grille, quel que soit le nombre de fils */
     SBX_MILIEU_POREUX = 4, /* le banc indique aussi le relief de la surface libre */
+    SBX_VUE_DESSUS = 8,    /* champ de hauteurs vu d'en haut : chaque pixel est une colonne, la
+                              gravité est perpendiculaire à l'image (les essais de vue de côté
+                              ne s'appliquent pas) */
 };
 
 /* Un moteur = un modèle physique. Ses variantes sont des réglages (issue #33).
@@ -102,6 +105,13 @@ typedef struct SbxMoteur {
     SbxGrille (*grille_physique)(void *monde);
     /* Facultatif : quantité exacte portée par les grains si leur contour est rasterisé. */
     int64_t (*masse_sable)(void *monde);
+    /* Facultatif (vue de dessus) : écart entre la plus haute et la plus basse
+     * surface d'eau, en niveaux ; -1 sans eau. */
+    int   (*relief_eau)(void *monde);
+    /* Facultatif : nuance de chaque pixel (largeur × hauteur octets, 255 = couleur
+     * normale du matériau, moins = plus sombre), pour montrer une hauteur ou une
+     * profondeur. */
+    void  (*nuances)(void *monde, uint8_t *sortie);
 } SbxMoteur;
 
 /* Registre généré par CMake à partir de moteurs.cmake */

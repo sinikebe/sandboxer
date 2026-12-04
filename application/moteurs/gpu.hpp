@@ -39,9 +39,11 @@ typedef float GLfloat;
 typedef char GLchar;
 typedef unsigned int GLbitfield;
 #define GL_NO_ERROR 0
+#define GL_POINTS 0x0000
 #define GL_TRIANGLES 0x0004
 #define GL_TEXTURE_2D 0x0DE1
 #define GL_UNSIGNED_BYTE 0x1401
+#define GL_INT 0x1404
 #define GL_FLOAT 0x1406
 #define GL_HALF_FLOAT 0x140B
 #define GL_RED 0x1903
@@ -50,6 +52,8 @@ typedef unsigned int GLbitfield;
 #define GL_R8 0x8229
 #define GL_RGBA16F 0x881A
 #define GL_RGBA32F 0x8814
+#define GL_RGBA32I 0x8D82
+#define GL_RGBA_INTEGER 0x8D99
 #define GL_NEAREST 0x2600
 #define GL_TEXTURE_MAG_FILTER 0x2800
 #define GL_TEXTURE_MIN_FILTER 0x2801
@@ -125,6 +129,7 @@ typedef unsigned int GLbitfield;
     X(void, Uniform1ui, (GLint, GLuint)) \
     X(void, Uniform1f, (GLint, GLfloat)) \
     X(void, Uniform2f, (GLint, GLfloat, GLfloat)) \
+    X(void, Uniform4i, (GLint, GLint, GLint, GLint, GLint)) \
     X(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
     X(void, Uniform1fv, (GLint, GLsizei, const GLfloat*))
 
@@ -179,6 +184,7 @@ extern SbxGl sbx_gl;
 #define glUniform1ui sbx_gl.Uniform1ui
 #define glUniform1f sbx_gl.Uniform1f
 #define glUniform2f sbx_gl.Uniform2f
+#define glUniform4i sbx_gl.Uniform4i
 #define glUniform4f sbx_gl.Uniform4f
 #define glUniform1fv sbx_gl.Uniform1fv
 #endif
@@ -210,18 +216,31 @@ private:
 // sans ligne #version ni precision : elles sont ajoutées selon la plateforme).
 // La sortie se déclare « out vec4 couleur; ». Renvoie 0 en cas d'échec.
 GLuint programme(const char* fragment, std::string* erreur = nullptr);
+// Même chose avec un « vertex shader » fourni (corps GLSL ES 3.0), pour les
+// passes qui dessinent des points (dessinerPoints).
+GLuint programmePoints(const char* sommet, const char* fragment, std::string* erreur = nullptr);
 
 // Texture sans filtrage (lue par texelFetch) et son cadre de rendu.
 struct Cible {
     GLuint texture = 0, cadre = 0;
     int largeur = 0, hauteur = 0;
+    int format = 0;
 };
-enum Format { OCTETS4, FLOTTANTS4 };
+// ENTIERS4 : quatre entiers signés de 32 bits (isampler2D, sortie « out ivec4 »),
+// toujours disponible ; le calcul entier donne le même résultat que le CPU.
+enum Format { OCTETS4, FLOTTANTS4, ENTIERS4 };
 bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* pixels = nullptr);
 void detruireCible(Cible& c);
 // Lie `texture` à l'unité `unite` et au sampler `nom` du programme courant.
 void lier(GLuint prog, const char* nom, int unite, GLuint texture);
 // Dessine un triangle plein cadre dans `c` avec le programme courant.
 void dessiner(const Cible& c);
+// Dessine `n` points dans `c` avec le programme courant (programmePoints) : le
+// « vertex shader » place chaque point d'après gl_VertexID.
+void dessinerPoints(const Cible& c, int n);
+// Relit `c` en entier (4 octets, 4 flottants ou 4 entiers par pixel selon son format).
+void relire(const Cible& c, void* pixels);
+// Remplace le contenu de `c`.
+void ecrire(const Cible& c, const void* pixels);
 
 } // namespace sbx::gpu

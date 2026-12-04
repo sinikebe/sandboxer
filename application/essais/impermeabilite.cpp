@@ -67,6 +67,9 @@ int main() {
             const unsigned required = SBX_BIT(SBX_ROCHE) | SBX_BIT(material);
             if ((c.moteur->materiaux_scene & required) != required)
                 continue;
+            // Top view: sand is a heap that settles at its angle of repose, it does not pour through a gap.
+            if (material == SBX_SABLE && (c.moteur->capacites & SBX_VUE_DESSUS))
+                continue;
             ++pairs;
             for (bool open : {false, true})
                 ok &= membrane(c, material, open);

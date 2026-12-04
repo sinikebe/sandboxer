@@ -1,0 +1,315 @@
+// Moteur « tuyaux » : eau peu profonde par tuyaux virtuels, vue de dessus.
+//
+// Chaque pixel est une colonne vue d'en haut : une hauteur de sable et une
+// profondeur d'eau. Quatre tuyaux relient chaque colonne à ses voisines ; le
+// débit d'un tuyau garde son élan et accélère selon l'écart des surfaces
+// (modèle de Mei, Decaudin et Hu, 2007). Le sable s'éboule quand sa pente
+// dépasse le talus. Une scène se lit comme une carte : sable = terrain
+// surélevé, eau = lac, roche = mur infranchissable, air = sol nu.
+//
+// Tout le calcul tient en deux passes par pas, écrites une seule fois
+// (tuyaux.inc) pour le CPU et la carte graphique, en entiers : les deux
+// donnent la même grille, et l'eau comme le sable sont conservés à l'unité près.
+//
+// Réglages :
+//   gpu          non / oui               à chaud   passes calculées par la carte graphique
+//   cadence      x1 / x2 / x4            à chaud   pas d'eau par pas de simulation
+//   frottement   faible / moyen / fort   à chaud   perte d'élan des tuyaux (vagues plus ou moins longues)
+#include "noyau.hpp"
+
+#include <cstdio>
+#include <cstring>
+#include <new>
+
+namespace {
+
+using namespace sbx::noyau;
+
+enum { R_GPU, R_CADENCE, R_FROTTEMENT, NB_REGLAGES };
+const int NIVEAU = 256;               // unités par niveau de hauteur
+const int EAU_SCENE = 16 * NIVEAU;    // profondeur d'un pixel d'eau de la scène
+const int SABLE_SCENE = 24 * NIVEAU;  // hauteur d'un pixel de sable de la scène
+const int DEPOT = 2 * NIVEAU;         // ajout du pinceau par dépôt
+const int TALUS = 160;                // pente du sable au repos : 0,625 niveau par pixel
+const int SEUIL = NIVEAU / 4;         // profondeur à partir de laquelle l'eau se voit
+const int CADENCES[] = {1, 2, 4};
+const int FROTTEMENTS[] = {7, 6, 4};  // le débit perd 1/128, 1/64 ou 1/16 par pas d'eau
+
+struct Noyau {
+    isampler2D T, F;
+    ivec2 taille, centre;
+    int frottement = 6, talus = TALUS, seuil = SEUIL, rayon = 0, mince = NIVEAU / 8;
+    ivec4 quantite;
+#define SBX_NOYAU(...) __VA_ARGS__
+#include "tuyaux.inc"
+#undef SBX_NOYAU
+};
+
+const char* const TEXTE =
+#define SBX_NOYAU(...) #__VA_ARGS__
+#include "tuyaux.inc"
+#undef SBX_NOYAU
+    ;
+const char* const DECLARATIONS =
+    "uniform isampler2D T; uniform isampler2D F; uniform ivec2 taille; uniform ivec2 centre;"
+    "uniform int frottement; uniform int talus; uniform int seuil; uniform int rayon; uniform int mince; uniform ivec4 quantite;";
+
+struct Programmes {
+    bool essaye = false, ok = false;
+    GLuint debits = 0, hauteurs = 0, depot = 0, image = 0;
+} programmes;
+
+bool preparerProgrammes() {
+    auto& p = programmes;
+    if (p.essaye) return p.ok;
+    p.essaye = true;
+    p.debits = compilerPasse(DECLARATIONS, TEXTE, "passeDebits");
+    p.hauteurs = compilerPasse(DECLARATIONS, TEXTE, "passeHauteurs");
+    p.depot = compilerPasse(DECLARATIONS, TEXTE, "passeDepot");
+    p.image = compilerPasse(DECLARATIONS, TEXTE, "passeImage", true);
+    return p.ok = p.debits && p.hauteurs && p.depot && p.image;
+}
+
+class Monde {
+public:
+    ~Monde() { couperGpu(false); }
+
+    bool initialiser(const SbxScene& s, const int* v) {
+        static const int defaut[NB_REGLAGES] = {0, 0, 0};
+        if (!v) v = defaut;
+        if (v[R_GPU] < 0 || v[R_GPU] > 1 || v[R_CADENCE] < 0 || v[R_CADENCE] > 2 || v[R_FROTTEMENT] < 0 || v[R_FROTTEMENT] > 2) return false;
+        w_ = s.largeur; h_ = s.hauteur;
+        t_.creer(w_, h_);
+        f_.creer(w_, h_);
+        for (std::size_t i = 0; i < t_.lu.size(); ++i) {
+            const int m = s.materiaux[i] & 3;
+            t_.lu[i] = ivec4(m == SBX_SABLE ? SABLE_SCENE : 0, m == SBX_EAU ? EAU_SCENE : 0, m == SBX_ROCHE ? 1 : 0, 0);
+        }
+        image_.resize(t_.lu.size() * 4);
+        cadence_ = v[R_CADENCE];
+        frottement_ = v[R_FROTTEMENT];
+        demande_ = v[R_GPU] != 0;
+        if (demande_) activerGpu();
+        return true;
+    }
+
+    void avancer(int n) {
+        sbx::gpu::Session session;
+        Noyau k = noyau();
+        for (int i = 0; i < n * CADENCES[cadence_]; ++i) {
+            if (gpu_) {
+                lancer(programmes.debits, f_);
+                lancer(programmes.hauteurs, t_);
+            } else {
+                k.T = t_.cpu(); k.F = f_.cpu();
+                passer(f_, [&](ivec2 p) { return k.passeDebits(p); });
+                f_.echanger(false);
+                k.F = f_.cpu();
+                passer(t_, [&](ivec2 p) { return k.passeHauteurs(p); });
+                t_.echanger(false);
+            }
+        }
+        if (gpu_) glFinish();
+        imageAJour_ = false;
+    }
+
+    void deposer(int x, int y, int r, int m) {
+        if (m != SBX_EAU && m != SBX_SABLE) return;
+        centre_ = ivec2(x, y);
+        rayon_ = r;
+        quantite_ = m == SBX_EAU ? ivec4(0, DEPOT, 0, 0) : ivec4(DEPOT, 0, 0, 0);
+        imageAJour_ = false;
+        if (gpu_) {
+            sbx::gpu::Session session;
+            lancer(programmes.depot, t_);
+        } else {
+            Noyau k = noyau();
+            passer(t_, [&](ivec2 p) { return k.passeDepot(p); });
+            t_.echanger(false);
+        }
+    }
+
+    // Matériau visible (et nuance, si demandée) de chaque pixel. L'image est
+    // gardée tant que le monde ne change pas : la coquille demande les deux.
+    void image(std::uint8_t* materiaux, std::uint8_t* nuances) {
+        const std::size_t n = t_.lu.size();
+        if (!imageAJour_) {
+            if (gpu_) {
+                sbx::gpu::Session session;
+                glUseProgram(programmes.image);
+                uniformes(programmes.image);
+                sbx::gpu::dessiner(image8_);
+                sbx::gpu::relire(image8_, image_.data());
+            } else {
+                Noyau k = noyau();
+#pragma omp parallel for schedule(static)
+                for (int y = 0; y < h_; ++y)
+                    for (int x = 0; x < w_; ++x) {
+                        const ivec4 v = k.passeImage(ivec2(x, y));
+                        const std::size_t i = std::size_t(y) * w_ + x;
+                        image_[4 * i] = std::uint8_t(v.x);
+                        image_[4 * i + 1] = std::uint8_t(v.y);
+                    }
+            }
+            imageAJour_ = true;
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (materiaux) materiaux[i] = image_[4 * i];
+            if (nuances) nuances[i] = image_[4 * i + 1];
+        }
+    }
+
+    int inspecter(int x, int y, SbxPixel* px) {
+        if (x < 0 || y < 0 || x >= w_ || y >= h_) return 0;
+        relire();
+        const ivec4 v = t_.lu[std::size_t(y) * w_ + x];
+        px->materiau = std::uint8_t(v.z ? SBX_ROCHE : v.y >= SEUIL ? SBX_EAU : v.x > 0 ? SBX_SABLE : SBX_AIR);
+        px->a_etat = 0; px->temperature = 0; px->humidite = 0;
+        return 1;
+    }
+
+    void sommes(std::int64_t& sable, std::int64_t& eau) {
+        relire();
+        sable = eau = 0;
+        for (const ivec4& v : t_.lu) { sable += v.x; eau += v.y; }
+    }
+
+    // Écart entre la plus haute et la plus basse surface d'eau, en niveaux
+    // (arrondi au-dessus), sur les colonnes qui portent au moins un niveau d'eau.
+    int relief() {
+        relire();
+        int bas = 0, haut = -1;
+        for (const ivec4& v : t_.lu) {
+            if (v.z || v.y < NIVEAU) continue;
+            const int s = v.x + v.y;
+            if (haut < 0) bas = haut = s;
+            bas = std::min(bas, s); haut = std::max(haut, s);
+        }
+        return haut < 0 ? -1 : (haut - bas + NIVEAU - 1) / NIVEAU;
+    }
+
+    void statistique(char* t, int n) {
+        if (demande_) std::snprintf(t, std::size_t(n), "%s", gpu_ ? sbx::gpu::description() : sbx::gpu::disponible() ? "GPU REFUSE" : sbx::gpu::description());
+        else if (n > 0) t[0] = 0;
+    }
+
+    int reglage(int i, int v) {
+        switch (i) {
+        case R_GPU:
+            if (v == 1 && !gpu_) { demande_ = true; activerGpu(); }
+            else if (v == 0) { demande_ = false; couperGpu(true); }
+            return gpu_;
+        case R_CADENCE: if (v >= 0 && v <= 2) cadence_ = v; return cadence_;
+        case R_FROTTEMENT: if (v >= 0 && v <= 2) frottement_ = v; return frottement_;
+        }
+        return -1;
+    }
+
+private:
+    Noyau noyau() const {
+        Noyau k;
+        k.T = t_.cpu(); k.F = f_.cpu();
+        k.taille = ivec2(w_, h_);
+        k.centre = centre_; k.rayon = rayon_; k.quantite = quantite_;
+        k.frottement = FROTTEMENTS[frottement_];
+        return k;
+    }
+    void uniformes(GLuint p) {
+        sbx::gpu::lier(p, "T", 0, t_.texture());
+        sbx::gpu::lier(p, "F", 1, f_.texture());
+        glUniform2i(glGetUniformLocation(p, "taille"), w_, h_);
+        glUniform2i(glGetUniformLocation(p, "centre"), centre_.x, centre_.y);
+        glUniform1i(glGetUniformLocation(p, "frottement"), FROTTEMENTS[frottement_]);
+        glUniform1i(glGetUniformLocation(p, "talus"), TALUS);
+        glUniform1i(glGetUniformLocation(p, "seuil"), SEUIL);
+        glUniform1i(glGetUniformLocation(p, "rayon"), rayon_);
+        glUniform1i(glGetUniformLocation(p, "mince"), NIVEAU / 8);
+        glUniform4i(glGetUniformLocation(p, "quantite"), quantite_.x, quantite_.y, quantite_.z, quantite_.w);
+    }
+    void lancer(GLuint p, Champ& sortie) {
+        glUseProgram(p);
+        uniformes(p);
+        sbx::gpu::dessiner(sortie.cibles[1 - sortie.courante]);
+        sortie.echanger(true);
+        cpuAJour_ = false;
+    }
+    void activerGpu() {
+        if (gpu_ || !sbx::gpu::disponible()) return;
+        sbx::gpu::Session session;
+        if (!preparerProgrammes()) return;
+        if (!t_.creerGpu() || !f_.creerGpu() || !sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4)) {
+            t_.detruireGpu(); f_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+            return;
+        }
+        t_.versGpu(); f_.versGpu();
+        gpu_ = true;
+        cpuAJour_ = true;
+    }
+    void couperGpu(bool garder) {
+        if (!gpu_) return;
+        sbx::gpu::Session session;
+        if (garder) { t_.versCpu(); f_.versCpu(); }
+        t_.detruireGpu(); f_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+        gpu_ = false;
+    }
+    // Ramène le terrain en mémoire pour le lire (mesures, inspection).
+    void relire() {
+        if (!gpu_ || cpuAJour_) return;
+        sbx::gpu::Session session;
+        t_.versCpu();
+        cpuAJour_ = true;
+    }
+
+    int w_ = 0, h_ = 0, cadence_ = 0, frottement_ = 0, rayon_ = 0;
+    ivec2 centre_;
+    ivec4 quantite_;
+    Champ t_, f_;
+    bool gpu_ = false, demande_ = false, cpuAJour_ = true, imageAJour_ = false;
+    sbx::gpu::Cible image8_;
+    std::vector<std::uint8_t> image_;
+};
+
+Monde* monde(void* p) { return static_cast<Monde*>(p); }
+void* creer(const SbxScene* s, const int* v) {
+    Monde* m = nullptr;
+    try {
+        m = new Monde;
+        if (!m->initialiser(*s, v)) { delete m; return nullptr; }
+    } catch (const std::bad_alloc&) { delete m; return nullptr; }
+    return m;
+}
+void detruire(void* p) { delete monde(p); }
+void avancer(void* p, int n) { monde(p)->avancer(n); }
+void deposer(void* p, int x, int y, int r, int m) { monde(p)->deposer(x, y, r, m); }
+void materiaux(void* p, std::uint8_t* s) { monde(p)->image(s, nullptr); }
+void nuances(void* p, std::uint8_t* s) { monde(p)->image(nullptr, s); }
+int inspecter(void* p, int x, int y, SbxPixel* px) { return monde(p)->inspecter(x, y, px); }
+void statistique(void* p, char* t, int n) { monde(p)->statistique(t, n); }
+int reglage(void* p, int i, int v) { return monde(p)->reglage(i, v); }
+std::int64_t masseEau(void* p) { std::int64_t s, e; monde(p)->sommes(s, e); return e; }
+std::int64_t masseSable(void* p) { std::int64_t s, e; monde(p)->sommes(s, e); return s; }
+int reliefEau(void* p) { return monde(p)->relief(); }
+
+const char* const NON_OUI[] = {"non", "oui"};
+const char* const L_NON_OUI[] = {"NON", "OUI"};
+const char* const V_CADENCE[] = {"x1", "x2", "x4"};
+const char* const L_CADENCE[] = {"X1", "X2", "X4"};
+const char* const V_FROTTEMENT[] = {"faible", "moyen", "fort"};
+const char* const L_FROTTEMENT[] = {"FAIBLE", "MOYEN", "FORT"};
+const SbxReglage REGLAGES[] = {
+    {"gpu", "GPU", 2, NON_OUI, L_NON_OUI, 1},
+    {"cadence", "CADENCE DE L EAU", 3, V_CADENCE, L_CADENCE, 1},
+    {"frottement", "FROTTEMENT", 3, V_FROTTEMENT, L_FROTTEMENT, 1},
+};
+const int V_DEFAUT[] = {0, 0, 0};
+const SbxPrereglage PREREGLAGES[] = {{"tuyaux", "TUYAUX VUE DE DESSUS", V_DEFAUT}};
+
+} // namespace
+
+extern "C" const SbxMoteur sbx_moteur_tuyaux = {
+    "tuyaux", "TUYAUX", SBX_DETERMINISTE | SBX_VUE_DESSUS, SBX_TOUS_MATERIAUX,
+    SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
+    "vue de dessus ; 256 unites par niveau ; eau 16 niveaux, sable 24 niveaux par pixel de scene ; talus 0.625 ; gain des tuyaux 5/16",
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, masseSable,
+    reliefEau, nuances
+};

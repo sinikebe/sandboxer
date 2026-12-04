@@ -305,7 +305,7 @@ void initialiser() {
 }
 
 GLuint compiler(GLenum type, const char* source, std::string* erreur) {
-    const char* entete = es ? "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+    const char* entete = es ? "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp isampler2D;\n"
                             : "#version 330 core\n";
     const char* morceaux[] = {entete, source};
     const GLuint s = glCreateShader(type);
@@ -349,6 +349,10 @@ GLuint programme(const char* fragment, std::string* erreur) {
         "    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
         "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
         "}\n";
+    return programmePoints(sommet, fragment, erreur);
+}
+
+GLuint programmePoints(const char* sommet, const char* fragment, std::string* erreur) {
     const GLuint v = compiler(GL_VERTEX_SHADER, sommet, erreur);
     const GLuint f = compiler(GL_FRAGMENT_SHADER, fragment, erreur);
     if (!v || !f) {
@@ -386,6 +390,7 @@ bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* p
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     if (format == OCTETS4) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, largeur, hauteur, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    else if (format == ENTIERS4) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32I, largeur, hauteur, 0, GL_RGBA_INTEGER, GL_INT, pixels);
     else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, largeur, hauteur, 0, GL_RGBA, GL_FLOAT, pixels);
     glGenFramebuffers(1, &c.cadre);
     glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
@@ -393,6 +398,7 @@ bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* p
     const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
     c.largeur = largeur;
     c.hauteur = hauteur;
+    c.format = format;
     if (!ok) detruireCible(c);
     return ok;
 }
@@ -414,6 +420,27 @@ void dessiner(const Cible& c) {
     glViewport(0, 0, c.largeur, c.hauteur);
     glBindVertexArray(vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+void dessinerPoints(const Cible& c, int n) {
+    glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
+    glViewport(0, 0, c.largeur, c.hauteur);
+    glBindVertexArray(vao);
+    glDrawArrays(GL_POINTS, 0, n);
+}
+
+void relire(const Cible& c, void* pixels) {
+    glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
+    if (c.format == ENTIERS4) glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_INT, pixels);
+    else if (c.format == FLOTTANTS4) glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA, GL_FLOAT, pixels);
+    else glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+}
+
+void ecrire(const Cible& c, const void* pixels) {
+    glBindTexture(GL_TEXTURE_2D, c.texture);
+    if (c.format == ENTIERS4) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_INT, pixels);
+    else if (c.format == FLOTTANTS4) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA, GL_FLOAT, pixels);
+    else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 }
 
 } // namespace sbx::gpu

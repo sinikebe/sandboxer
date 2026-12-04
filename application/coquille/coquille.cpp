@@ -127,6 +127,25 @@ struct Palette {
     }
 };
 
+// Vue de dessus : la nuance du moteur assombrit la couleur du matériau (eau
+// profonde plus sombre, terrain haut plus clair).
+void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& nuances, int w, int h) {
+    static const int base[4][3] = {{150, 140, 120}, {70, 170, 215}, {226, 184, 120}, {110, 118, 114}};
+    void* pixels = nullptr;
+    int pitch = 0;
+    if (SDL_LockTexture(tex, nullptr, &pixels, &pitch) < 0) throw erreurSdl("Texture");
+    for (int y = 0; y < h; ++y) {
+        auto* out = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(pixels) + y * pitch);
+        for (int x = 0; x < w; ++x) {
+            const std::size_t i = std::size_t(y) * w + x;
+            const int* c = base[m[i] & 3];
+            const int n = nuances[i];
+            out[x] = rgb(c[0] * n / 255, c[1] * n / 255, c[2] * n / 255);
+        }
+    }
+    SDL_UnlockTexture(tex);
+}
+
 void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w, int h, const Palette& pal) {
     void* pixels = nullptr;
     int pitch = 0;
@@ -323,7 +342,7 @@ private:
     bool fumee_;
     std::uint32_t graine_ = 1;
     void* monde_ = nullptr;
-    std::vector<std::uint8_t> materiaux_;
+    std::vector<std::uint8_t> materiaux_, nuances_;
     Camera camera_;
     int pinceau_ = SBX_SABLE, pinceauRayon_ = 2;
     bool enPause_ = false, peinture_ = false, sale_ = true;
@@ -528,7 +547,11 @@ void Coquille::dessiner(int sx, int sy) {
     SDL_RenderClear(r);
     if (sale_ && monde_) {
         moteur().materiaux(monde_, materiaux_.data());
-        dessinerGrille(texture_.get(), materiaux_, largeur(), hauteur(), *palette_);
+        if (moteur().nuances) {
+            nuances_.resize(materiaux_.size());
+            moteur().nuances(monde_, nuances_.data());
+            dessinerCarte(texture_.get(), materiaux_, nuances_, largeur(), hauteur());
+        } else dessinerGrille(texture_.get(), materiaux_, largeur(), hauteur(), *palette_);
         sale_ = false;
     }
     if (aPropos_) dessinerAPropos();

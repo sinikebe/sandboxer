@@ -207,6 +207,7 @@ int etalement(const std::vector<sbx::Configuration>& configs) {
     for (const auto& config : configs) {
         const SbxMoteur& m = *config.moteur;
         const std::string nom = config.id();
+        if (m.capacites & SBX_VUE_DESSUS) { std::printf("%-18s sans objet (vue de dessus)\n", nom.c_str()); continue; }
         void* monde = config.creer(contrat);
         if (!monde) { std::printf("%-18s création impossible\n", nom.c_str()); ++echecs; continue; }
         m.materiaux(monde, g.data());
@@ -252,11 +253,15 @@ int niveau(const std::vector<sbx::Configuration>& configs) {
         const Quantites depart = quantites(m, monde, imageDepart);
         const SbxGrille grille = m.grille_physique ? m.grille_physique(monde) : SbxGrille{w, h};
         int pas = 0, ecart = grille.hauteur;
+        // Vue de dessus : l'eau doit couvrir toutes les colonnes de l'image et sa
+        // surface (relief_eau, en niveaux) être plane à deux niveaux près.
+        const bool dessus = (m.capacites & SBX_VUE_DESSUS) && m.relief_eau;
         while (pas < maximum && ecart > 2) {
             m.avancer(monde, 25);
             pas += 25;
             m.materiaux(monde, g.data());
             ecart = ecartNiveau(profil(g, w, h, grille, SBX_EAU), grille.hauteur);
+            if (dessus && ecart != grille.hauteur) { const int r = m.relief_eau(monde); ecart = r < 0 ? grille.hauteur : r; }
         }
         auto surfacesBrutes = profil(g, w, h, {w, h}, SBX_EAU);
         surfacesBrutes.erase(std::remove(surfacesBrutes.begin(), surfacesBrutes.end(), h), surfacesBrutes.end());
@@ -375,12 +380,15 @@ int main(int argc, char** argv) {
         // nombre de cellules d'eau visibles.
         const bool masseOk = m.masse_eau ? masse1 == masse0 && masse2 == masse0
                                          : jet.eau == depart.eau && fin.eau == depart.eau;
-        const bool plat = reliefBrut <= h / 12;
-        const bool ok = haute == 0 && plat && masseOk;
+        // Vue de dessus : l'image est une carte, « haute » et « relief » n'y ont
+        // pas de sens ; seule la conservation de l'eau est vérifiée.
+        const bool dessus = m.capacites & SBX_VUE_DESSUS;
+        const bool plat = dessus || reliefBrut <= h / 12;
+        const bool ok = (dessus || haute == 0) && plat && masseOk;
         echecs += !ok;
         std::printf("%-18s %6d %6d %6d %6d %6ld %6d %+6ld %6ld %7.3f  %-34s %s\n", nom.c_str(), depart.surface, sans.surface,
                     jet.surface, fin.surface, haute, reliefBrut, fin.eau - depart.eau, fin.sable - depart.sable, msPas, masse.c_str(),
-                    ok ? "ok" : !masseOk ? "ECHEC masse" : haute ? "ECHEC eau dans le jet" : "ECHEC bosse");
+                    ok ? (dessus ? "ok (vue de dessus : masse seule)" : "ok") : !masseOk ? "ECHEC masse" : haute ? "ECHEC eau dans le jet" : "ECHEC bosse");
         if (poreux) std::printf("    surface libre : %d colonnes en eau, relief %d ; relief avec eau interstitielle : %d\n", colonnes, reliefLibre, reliefBrut);
         if (m.masse_eau && !masseOk)
             std::printf("    masse exacte de %s : %lld au début, %lld à la fin du versement (%+lld), %lld à la fin du repos (%+lld)\n",
