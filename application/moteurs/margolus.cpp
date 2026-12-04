@@ -172,7 +172,7 @@ uniform ivec2 taille;
 out vec4 couleur;
 uint hash32(uint x) {
     x ^= x >> 16; x *= 0x7feb352du;
-    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 15; x *= ~0x7b935974u; // 0x846ca68b, y compris sur SwiftShader Android.
     x ^= x >> 16;
     return x;
 }
