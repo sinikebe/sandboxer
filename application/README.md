@@ -61,7 +61,7 @@ Chaque moteur se branche par l’interface C [`moteurs/sbx_moteur.h`](moteurs/sb
 
 ## Calcul sur GPU
 
-Le réglage `gpu` d’un moteur fait calculer la simulation par la carte graphique. Il vaut `non` dans tous les préréglages et se change pendant la simulation ; `non` garde le calcul sur le CPU, tel qu’avant.
+Le réglage `gpu` d’un moteur (suivi : issue [#59](https://github.com/sinikebe/sandboxer/issues/59)) fait calculer la simulation par la carte graphique. Il vaut `non` dans tous les préréglages et se change pendant la simulation ; `non` garde le calcul sur le CPU, tel qu’avant.
 
 - Technique : des passes de « fragment shader » qui lisent une texture et écrivent dans une autre, dans un contexte OpenGL hors écran propre aux moteurs ([`moteurs/gpu.cpp`](moteurs/gpu.cpp)). OpenGL ES 3.0 sur Android et Linux (EGL), OpenGL 3.3 sur Windows, WebGL 2 sur le web. Les bibliothèques sont chargées au lancement du premier monde GPU : l’application démarre aussi sur une machine sans OpenGL.
 - Si la carte ou le pilote ne convient pas, le bouton revient à `NON`, la ligne d’état en donne la raison et le moteur continue sur le CPU. Dans le rapport du banc, les lignes `gpu=oui` portent alors cette raison à la place des temps et ne comptent pas comme des échecs ; l’en-tête du rapport nomme la carte utilisée.
@@ -71,6 +71,8 @@ Le réglage `gpu` d’un moteur fait calculer la simulation par la carte graphiq
 | Moteur | Sur la carte | Sur le CPU | Résultat |
 |---|---|---|---|
 | `margolus` | le pas de blocs (table de permutations, hachage, état local) | les passes de surface et de mise à niveau, qui suivent des nappes entières : la grille est relue de la carte quand une passe en a besoin (à chaque pas où de l’eau est soulevée, à chaque passe de mise à niveau), et renvoyée si la passe l’a modifiée | identique au CPU, pixel pour pixel, état compris (`sandboxer-empreintes --verifier … --gpu`) |
+
+Les autres moteurs n’ont pas ce réglage : leur portage n’est pas faisable en l’état (parcours dont le résultat dépend de l’ordre, passes globales, calculs en double précision, corps rigides Box2D). Les raisons, moteur par moteur, et ce qu’il faudrait pour y arriver sont dans l’issue [#59](https://github.com/sinikebe/sandboxer/issues/59).
 
 Avec `surface=non` et `niveau=aucun`, Margolus ne fait aucun aller-retour pendant le calcul : c’est la configuration qui montre le débit de la carte. Avec les passes, chaque relecture attend la carte ; le gain dépend alors de l’appareil et se mesure avec le banc. L’affichage relit la grille une fois par image. Le réglage `tuiles` n’a pas d’effet sur la carte.
 

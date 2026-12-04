@@ -46,13 +46,17 @@ void raison(const char* r) { std::snprintf(texte, sizeof texte, "%s", r); }
 EMSCRIPTEN_WEBGL_CONTEXT_HANDLE contexte = 0, precedent = 0;
 
 bool creerContexte() {
-    EM_ASM({
+    // Hors d'un navigateur (node, pour les essais), il n'y a pas de document.
+    const int page = EM_ASM_INT({
+        if (typeof document === 'undefined') return 0;
         if (!document.getElementById('sbx-gpu')) {
             var c = document.createElement('canvas');
             c.id = 'sbx-gpu'; c.width = 1; c.height = 1; c.style.display = 'none';
             document.body.appendChild(c);
         }
+        return 1;
     });
+    if (!page) { raison("GPU INDISPONIBLE : PAS DE NAVIGATEUR"); return false; }
     EmscriptenWebGLContextAttributes a;
     emscripten_webgl_init_context_attributes(&a);
     a.majorVersion = 2; a.minorVersion = 0;
