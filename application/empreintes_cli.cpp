@@ -27,6 +27,7 @@
 // créé sans valeurs prend bien son premier préréglage.
 #include "configuration.hpp"
 #include "scenes.hpp"
+#include "personnages.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -70,33 +71,40 @@ bool rejouer(Ligne& l, std::string& erreur) {
     sbx_fixer_fils(l.fils);
     const sbx::Scene s = sbx::construireScene(*def, w, h, 1);
     const SbxScene contrat = s.contrat();
+    sbx::Personnages personnages;
+    personnages.charger(contrat);
+    auto creer = [&](const sbx::Configuration& configuration) -> void* {
+        void* w = configuration.creer(contrat);
+        if (w && !personnages.placer(m,w)) { m.detruire(w); return nullptr; }
+        return w;
+    };
     void* monde = nullptr;
     if (l.scenario == "libre") {
-        if ((monde = c.creer(contrat))) m.avancer(monde, l.pas);
+        if ((monde = creer(c))) personnages.avancer(m, monde, l.pas);
     } else if (l.scenario == "jet") {
-        if ((monde = c.creer(contrat))) {
+        if ((monde = creer(c))) {
             const int r = w / 384 > 1 ? w / 384 : 1, repos = l.pas / 4;
             for (int i = 0; i < l.pas - repos; ++i) {
                 m.deposer(monde, w * 736 / 960, h * 9 / 540, r, SBX_SABLE);
                 m.deposer(monde, w / 4, h * 9 / 540, r, SBX_EAU);
-                m.avancer(monde, 1);
+                personnages.avancer(m, monde, 1);
             }
-            m.avancer(monde, repos);
+            personnages.avancer(m, monde, repos);
         }
     } else if (l.scenario == "bascule") {
         const int niveau = reglageNiveau(m);
         if (niveau < 0) { erreur = "pas de mise à niveau à chaud pour " + l.config; return false; }
         sbx::Configuration coupe = c;
         coupe.valeurs[std::size_t(niveau)] = 0;
-        if ((monde = coupe.creer(contrat))) {
+        if ((monde = creer(coupe))) {
             const int avant = l.pas * 3 / 8;
-            m.avancer(monde, avant);
+            personnages.avancer(m, monde, avant);
             if (m.reglage(monde, niveau, c.valeurs[std::size_t(niveau)]) != c.valeurs[std::size_t(niveau)]) {
                 m.detruire(monde);
                 erreur = "réglage refusé à chaud";
                 return false;
             }
-            m.avancer(monde, l.pas - avant);
+            personnages.avancer(m, monde, l.pas - avant);
         }
     } else { erreur = "scénario inconnu : " + l.scenario; return false; }
     if (!monde) { erreur = "création impossible"; return false; }
@@ -182,7 +190,11 @@ int verifierDefauts() {
 }
 
 std::string cle(const Ligne& l) {
-    return l.config + "\t" + l.scene + "\t" + std::to_string(l.largeur) + "\t" + std::to_string(l.hauteur) + "\t" +
+    // Un ancien relevé peut omettre un réglage ajouté depuis, par exemple gpu=non.
+    // Les deux écritures désignent le même essai, y compris pour les doublons.
+    sbx::Configuration c;
+    const auto id = sbx::lireConfiguration(l.config, c) ? c.id() : l.config;
+    return id + "\t" + l.scene + "\t" + std::to_string(l.largeur) + "\t" + std::to_string(l.hauteur) + "\t" +
            std::to_string(l.fils) + "\t" + l.scenario + "\t" + std::to_string(l.pas);
 }
 

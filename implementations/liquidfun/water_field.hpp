@@ -32,7 +32,7 @@ class WaterField {
         Patch p{box, std::vector<int>(w * h), {}};
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x)
-                if (domain.rock[size_t(box.y0 + y) * domain.width + box.x0 + x])
+                if (domain.solid(box.x0 + x, box.y0 + y))
                     p.labels[y * w + x] = -1;
         std::vector<int> queue;
         int count = 0;
@@ -68,13 +68,19 @@ class WaterField {
 
   public:
     std::vector<multi::Sample> total;
-    explicit WaterField(const multi::Domain &d, bool hasRock)
+    explicit WaterField(const multi::Domain &d)
         : domain(d), split(d.initial.size(), -1), nearRock(d.initial.size()), total(d.initial.size()) {
-        if (!hasRock)
+        updateGeometry();
+    }
+    void updateGeometry() {
+        std::fill(split.begin(), split.end(), -1);
+        std::fill(nearRock.begin(), nearRock.end(), false);
+        patches.clear();
+        if (!domain.boundaries())
             return;
-        for (int k = 0; k < int(d.initial.size()); ++k)
-            if (d.initial[k].count[SBX_ROCHE])
-                d.cellsNear(d.centre(k), 1., [&](int i) { nearRock[i] = true; });
+        for (int k = 0; k < int(domain.initial.size()); ++k)
+            if (domain.initial[k].count[SBX_ROCHE] || domain.occupiedFraction(k) > 0)
+                domain.cellsNear(domain.centre(k), 1., [&](int i) { nearRock[i] = true; });
         for (int k = 0; k < int(nearRock.size()); ++k)
             if (nearRock[k])
                 partition(k);
@@ -117,7 +123,7 @@ class WaterField {
         double tx = cx == x ? inf : std::abs(cx + (sx > 0) - px) * dx,
                ty = cy == y ? inf : std::abs(cy + (sy > 0) - py) * dy;
         while (cx != x || cy != y) {
-            if (domain.rock[size_t(cy) * domain.width + cx])
+            if (domain.solid(cx, cy))
                 return false;
             if (tx < ty) {
                 cx += sx;
@@ -127,7 +133,7 @@ class WaterField {
                 ty = cy == y ? inf : ty + dy;
             }
         }
-        return !domain.rock[size_t(y) * domain.width + x];
+        return !domain.solid(x, y);
     }
     bool near(multi::Vec pos) const { return nearRock[domain.index(pos)]; }
 };

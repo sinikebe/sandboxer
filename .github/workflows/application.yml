@@ -82,8 +82,13 @@ jobs:
       - name: Essais
         run: |
           ctest --test-dir build --output-on-failure
+          if ./build/sandboxer-banc --liste | awk '$1=="reglage" && $3=="gpu"{gpu=1} END{exit !gpu}'; then
+            ./build/essai-personnages --exiger-gpu
+            ./build/essai-volumes --exiger-gpu
+          fi
           for m in $(./build/sandboxer-banc --liste | awk '$1=="moteur"{print $2}'); do
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene u-ferme
+            SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene personnages --taille 320X180 --fils 1
           done
           ./build/sandboxer-banc --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
       - name: Matrice du bouton Mesurer et de la CLI (issue 33)
@@ -175,7 +180,10 @@ jobs:
           name: windows
       - name: Banc court sous Windows
         shell: bash
-        run: ./sandboxer-banc-windows-x86_64.exe --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+        run: |
+          ./sandboxer-banc-windows-x86_64.exe --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+          ./sandboxer-banc-windows-x86_64.exe --scenes personnages-temoin,personnages --largeur 144 --hauteur 81 --echauffement 160 --mesures 10 --fils 1
+          SDL_VIDEODRIVER=dummy ./sandboxer-windows-x86_64.exe --smoke-test --scene personnages --taille 320X180 --fils 1
 
   web:
     needs: preparer

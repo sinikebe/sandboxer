@@ -29,6 +29,8 @@
 #include "sbx_moteur.h"
 #include "../../prototypes/claude-pression/c/pression.h"
 #include "../../prototypes/claude/c/surface.h"
+#include "sillage_pixels.hpp"
+#include "volumes_cellules.h"
 
 #include <algorithm>
 #include <array>
@@ -144,10 +146,13 @@ inline std::uint32_t emballer(std::int16_t temperature, std::uint8_t humidite) {
 
 class Monde {
 public:
-    virtual ~Monde() = default;
+    virtual ~Monde() { sbx_liberer_volumes(volumes_); }
     virtual bool initialiser(const SbxScene& s, const int* valeurs) = 0;
     virtual void avancer(int n) = 0;
     virtual void deposer(int cx, int cy, int r, int m) = 0;
+    SbxVolumesCellules* volumes_ = nullptr;
+    virtual int occuper(const SbxBande*, int) = 0;
+    virtual void sillage(SbxContactEau c) = 0;
     virtual void materiaux(std::uint8_t* sortie) = 0;
     virtual int inspecter(int x, int y, SbxPixel* p) = 0;
     virtual void statistique(char* texte, int taille) = 0;
@@ -234,14 +239,50 @@ public:
         if (pose) { compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE); calme_ = false; }
     }
 
+    int occuper(const SbxBande* b, int n) override {
+#if __has_include("gpu.hpp")
+        relire();
+#endif
+        static const SbxAccesCellules acces{
+            [](void* p, int i) { auto& w = *static_cast<Coeur*>(p); return int(w.g_.c[w.caseMonde(i)]); },
+            [](void* p, int i, int j) {
+                auto& w = *static_cast<Coeur*>(p);
+                const int a = w.caseMonde(i), b = w.caseMonde(j);
+                std::swap(w.g_.c[a], w.g_.c[b]);
+                if (Etat) std::swap(w.etat_[a], w.etat_[b]);
+                w.edition(i); w.edition(j);
+            },
+            [](void* p, int i, int bloque) {
+                auto& w = *static_cast<Coeur*>(p);
+                w.g_.c[w.caseMonde(i)] = bloque ? ROCHE : AIR;
+                w.edition(i);
+            }
+        };
+        return sbx_volumes_cellules(&volumes_, g_.w, g_.h, b, n, &acces, this);
+    }
+    void sillage(SbxContactEau c) override {
+        sbx::sillagePixels(g_.w, g_.h, c,
+            [&](int x, int y) {
+                SbxPixel p{};
+                inspecter(x, y, &p);
+                return p.materiau;
+            },
+            [&](int x, int y, int nx, int ny) {
+                echangerEauAir(indice(x, y), indice(nx, ny));
+                calme_ = false;
+                compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE);
+            });
+    }
     void materiaux(std::uint8_t* sortie) override {
         for (int y = 0; y < g_.h; ++y)
             std::memcpy(sortie + std::size_t(y) * g_.w, g_.c + indice(0, y), std::size_t(g_.w));
+        sbx_marquer_corps(volumes_, sortie);
     }
 
     int inspecter(int x, int y, SbxPixel* p) override {
         if (x < 0 || y < 0 || x >= g_.w || y >= g_.h) return 0;
         const int c = indice(x, y);
+        if (sbx_case_occupee(volumes_, y * g_.w + x)) { *p = {SBX_CORPS, 0, 0, 0}; return 1; }
         p->materiau = g_.c[c];
         p->a_etat = Etat;
         p->temperature = Etat ? std::int16_t(etat_[c] & 0xffffu) : std::int16_t(0);
@@ -282,6 +323,15 @@ public:
     }
 
 private:
+    int caseMonde(int i) const { return indice(i % g_.w, i / g_.w); }
+    void edition(int p) {
+        if (Tuiles) reveiller(p % g_.w + 1, p / g_.w + 1);
+        calme_ = false;
+        compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE);
+#if __has_include("gpu.hpp")
+        gpuAJour_ = false;
+#endif
+    }
     int indice(int x, int y) const { return (y + 1) * g_.ligne + (x + 1); }
 
     // ---- tuiles actives (coordonnées de la grille en mémoire, bord compris) ----
@@ -704,6 +754,10 @@ void detruire(void* p) { delete static_cast<Monde*>(p); }
 void avancer(void* p, int n) { static_cast<Monde*>(p)->avancer(n); }
 void deposer(void* p, int x, int y, int r, int m) { static_cast<Monde*>(p)->deposer(x, y, r, m); }
 void materiaux(void* p, std::uint8_t* o) { static_cast<Monde*>(p)->materiaux(o); }
+int occuper(void* p, const SbxBande* b, int n) { return static_cast<Monde*>(p)->occuper(b,n); }
+void remuer(void* p, const SbxContactEau* contacts, int n) {
+    for (int i = 0; i < n; ++i) static_cast<Monde*>(p)->sillage(contacts[i]);
+}
 int inspecter(void* p, int x, int y, SbxPixel* px) { return static_cast<Monde*>(p)->inspecter(x, y, px); }
 void statistique(void* p, char* t, int n) { static_cast<Monde*>(p)->statistique(t, n); }
 int reglage(void* p, int i, int v) { return static_cast<Monde*>(p)->reglage(i, v); }
@@ -715,5 +769,5 @@ extern "C" const SbxMoteur sbx_moteur_margolus = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
     NB_REGLAGES, REGLAGES, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
     "union : periode 4, debit 1/8 ; flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas)",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, nullptr, nullptr, nullptr, remuer, occuper
 };

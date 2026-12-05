@@ -1,4 +1,5 @@
 #pragma once
+#include "../multiphase/wake.hpp"
 #include "../multiphase/points.hpp"
 #include <array>
 #include "../multiphase/particle_raster.hpp"
@@ -18,6 +19,7 @@ struct Matrix {
 struct Marker {
     Vec pos{}, velocity{};
     int64_t pixels = 0;
+    bool stirredWater = false;
     double mass = 0, thermal = 0;
     Matrix affine{}, stress{};
     double restVolume = 0, logVolume = 0, deviator = 0, shear = 0;
@@ -48,7 +50,7 @@ class World {
     std::vector<Node> nodes;
     std::vector<double> previousPressure;
     std::vector<std::array<int, 4>> neighbors;
-    std::vector<uint8_t> solidNode;
+    std::vector<uint8_t> solidNode, settlingRegions;
     mutable multi::ParticleRaster raster;
     mutable bool dirty = false;
     static double rho(int phase) { return phase ? 2.65 : 1.; }
@@ -202,18 +204,24 @@ class World {
                 }
         }
     }
+    double liquidCapacity(int k) const {
+        // Retain the porous-sand regularisation only in the open fraction of a cell.
+        const double open = std::max(0., 1. - domain.occupiedFraction(k));
+        return std::max(.12 * open, open - nodes[k].phase[1].volume);
+    }
     void projectLiquid() {
         // Mixed velocity-pressure MPM: pressure is a grid unknown and water
         // points retain their reference volume. The surface is at ambient pressure.
-        for (auto &n : nodes) {
-            const double porosity = std::clamp(1. - n.phase[1].volume, .12, 1.);
+        for (int k = 0; k < int(nodes.size()); ++k) {
+            auto &n = nodes[k];
+            const double porosity = std::clamp(liquidCapacity(k), .12, 1.);
             const double saturation = multi::unit(n.phase[0].mass / porosity);
             n.mixture = (n.phase[0].velocity * porosity + n.phase[1].velocity * (1 - porosity)) * saturation;
-            n.porePressure = previousPressure[size_t(&n - nodes.data())];
+            n.porePressure = previousPressure[k];
         }
         for (int k = 0; k < int(nodes.size()); ++k) {
             auto &n = nodes[k];
-            const double voidVolume = std::max(.12, 1. - n.phase[1].volume);
+            const double voidVolume = std::max(.12, liquidCapacity(k));
             double div = 0;
             for (int d = 0; d < 4; ++d) {
                 const int j = neighbors[k][d];
@@ -228,7 +236,7 @@ class World {
                 for (int d = 0; d < 4; ++d) {
                     const int j = neighbors[k][d];
                     if (j != k) {
-                        n.coefficient[d] = std::min(voidVolume, std::max(.12, 1. - nodes[j].phase[1].volume));
+                        n.coefficient[d] = std::min(voidVolume, std::max(.12, liquidCapacity(j)));
                         sum += n.coefficient[d];
                     }
                 }
@@ -346,11 +354,25 @@ class World {
                 n.porePressure = 0;
             for (const auto &p : points[0])
                 basis(p.pos, [&](int k, double w, Vec) { nodes[k].porePressure += w * p.mass; });
-            for (auto &n : nodes)
-                n.porePressure = std::max(0., n.porePressure - std::max(.12, 1 - n.phase[1].volume));
+            for (int k = 0; k < int(nodes.size()); ++k)
+                nodes[k].porePressure -= liquidCapacity(k);
             for (auto &p : points[0]) {
                 Vec shift{};
-                basis(p.pos, [&](int k, double, Vec grad) { shift -= grad * (.32 * nodes[k].porePressure); });
+                basis(p.pos, [&](int k, double, Vec grad) {
+                    shift -= grad * (.32 * std::max(0., nodes[k].porePressure));
+                });
+                // Gravity fills under-sampled liquid below a marker. A one-sided
+                // repulsion alone leaves persistent voids after an immersed grain
+                // pushes markers apart. The receiving cell limits the shift.
+                if (settlingRegions[raster.compartment(domain, p.pos)]) {
+                    const Vec below{p.pos.x, std::min(p.pos.y + 1., domain.ny - .025)};
+                    double vacancy = 0;
+                    basis(below, [&](int k, double w, Vec) {
+                        if (nodes[k].phase[0].mass > .1 * liquidCapacity(k))
+                            vacancy += w * std::clamp(-nodes[k].porePressure, 0., 1.);
+                    });
+                    shift.y += .025 * vacancy;
+                }
                 const double r = multi::norm(shift);
                 if (r > .12)
                     shift = shift * (.12 / r);
@@ -456,19 +478,16 @@ class World {
         dirty = false;
     }
 
-  public:
-    World(const SbxScene &s, const int *)
-        : domain(s, 72, 42), nodes(domain.nx * domain.ny), previousPressure(nodes.size()),
-          neighbors(nodes.size()), solidNode(nodes.size()), raster(domain, s) {
+    void updateWalls() {
         for (int k = 0; k < int(nodes.size()); ++k)
-            solidNode[k] = domain.rockFill(k) >= 1.;
+            solidNode[k] = domain.rockFill(k) + domain.occupiedFraction(k) >= 1. - 1e-8;
         for (int k = 0; k < int(nodes.size()); ++k) {
             const Vec pos = domain.centre(k);
             constexpr Vec offsets[] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
             for (int d = 0; d < 4; ++d) {
                 const int j = domain.index(pos + offsets[d]);
                 bool clear = !solidNode[k] && !solidNode[j];
-                if (clear && domain.hasRock && j != k) {
+                if (clear && domain.boundaries() && j != k) {
                     const Vec other = domain.centre(j);
                     clear = !domain.solid(domain.pixelX(pos.x), domain.pixelY(pos.y)) &&
                             !domain.solid(domain.pixelX(other.x), domain.pixelY(other.y));
@@ -479,13 +498,48 @@ class World {
                 neighbors[k][d] = clear ? j : k;
             }
         }
+    }
+
+  public:
+    World(const SbxScene &s, const int *)
+        : domain(s, 72, 42), nodes(domain.nx * domain.ny), previousPressure(nodes.size()),
+          neighbors(nodes.size()), solidNode(nodes.size()), raster(domain, s) {
+        updateWalls();
         for (int phase = 0; phase < 2; ++phase)
             for (const auto &p :
                  multi::stratified(domain, s, phase ? SBX_SABLE : SBX_EAU, rho(phase), gravity))
                 addPoint(phase, p);
         preloadBed(s);
     }
+    void updateBodies() {
+        for (auto &phase : points)
+            for (auto &p : phase)
+                domain.projectOutside(p.pos);
+        updateWalls();
+        raster.updateGeometry(domain);
+        dirty = true;
+    }
+    void wake(SbxContactEau c) {
+        const multi::Wake wake(domain, c);
+        for (auto &p : points[0])
+            p.velocity += wake.delta(p.pos, p.velocity);
+        // Marker thermal energy is independent of externally supplied kinetic work.
+    }
     void step() {
+        // A settling grain opens gaps in the water quadrature. Leave an
+        // undisturbed hydrostatic bed and other sealed compartments at rest.
+        settlingRegions.assign(raster.compartmentCount(), 0);
+        for (auto &grain : points[1]) {
+            if (!grain.stirredWater && grain.velocity.y <= .05) continue;  // speed in grid units
+            const int chamber = raster.compartment(domain, grain.pos);
+            if (settlingRegions[chamber]) continue;
+            basis(grain.pos, [&](int k, double w, Vec) {
+                if (w > .01 && nodes[k].phase[0].mass > .1) {
+                    grain.stirredWater = true;
+                    settlingRegions[chamber] = 1;
+                }
+            });
+        }
         previous = points;
         for (int sub = 0; sub < 4; ++sub) {
             scatter();

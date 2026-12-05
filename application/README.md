@@ -60,7 +60,9 @@ Chaque moteur se branche par l’interface C [`moteurs/sbx_moteur.h`](moteurs/sb
 
 ## Scènes communes
 
-Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](moteurs/scenes.cpp)) : besoin, chute de sable, nuage dense, barrage, U ouvert, U fermé. Une scène fixe les dimensions, le matériau et l’état initial de chaque pixel et la graine. Si un moteur ne sait pas représenter un matériau de la scène, l’application l’affiche ; les cinq moteurs chargent les quatre matériaux, y compris la roche dans LBM (issue [#48](https://github.com/sinikebe/sandboxer/issues/48)).
+Le catalogue propose Besoin, Chute de sable, Nuage dense, Barrage, U ouvert, U fermé et Personnages. Chaque moteur reçoit les mêmes matériaux, états initiaux, dimensions, graine et parcours. L’application signale les capacités manquantes. [Catalogue des scènes](moteurs/scenes.cpp)
+
+Dans **Personnages**, un humain traverse le gué à pied et revient, une grenouille le franchit par bonds et une libellule suit quatre points dont un à la surface. Le sable porte et bloque les acteurs. L’eau ralentit les déplacements terrestres. La partie immergée de chaque silhouette déplace l’eau et continue d’occuper sa place à l’arrêt. À sa sortie, l’eau reprend la place libérée. Les personnages peuvent se croiser. Une zone qu’ils occupent ensemble déplace l’eau une seule fois. Leurs silhouettes, leur état et leur déplacement suivent la pause, le pas unique, la vitesse et le zoom.
 
 ## Utilisation
 
@@ -69,7 +71,7 @@ Toutes les scènes sont communes à tous les moteurs ([`moteurs/scenes.cpp`](mot
 - Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (36 configurations × 2 scènes, soit 72 lignes), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
+- « Mesurer » lance le banc sur toutes les combinaisons de réglages de tous les moteurs (chaque moteur dans toutes ses combinaisons, sur 2 scènes ; les lignes `gpu=oui` sont mesurées si une carte est disponible), quel que soit le moteur affiché, et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils indiqués dans le rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
 
 Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
@@ -105,11 +107,13 @@ sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1
                [--fils N] [--graine 1] [--liste]
 ```
 
-`--matrice` mesure toutes les combinaisons de réglages de tous les moteurs (24 pour `margolus`, 3 pour `pixels`, 9 pour `lbm`, 1 pour MPM et 1 pour LiquidFun) au lieu des seuls préréglages. Sur les deux scènes par défaut, le rapport comporte 76 lignes. Pour MPM et LiquidFun, il indique aussi la résolution physique réellement utilisée. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.
+`--matrice` mesure toutes les combinaisons de réglages de tous les moteurs. Le nombre de lignes dépend des moteurs et des réglages proposés dans le build. Les moteurs à maillage grossier indiquent leur résolution physique. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.
+
+Depuis la scène **Personnages**, le bouton Mesurer ajoute deux lignes par configuration. La berge témoin possède la même géométrie, les mêmes matériaux et la même graine que la berge avec les acteurs. La différence de temps par pas comprend les contacts et les changements qu’ils provoquent dans le solveur. Pour reproduire cette mesure avec les scènes historiques, utiliser `--matrice --scenes chute,nuage,personnages-temoin,personnages --echauffement 100 --mesures 300`.
 
 ## Empreintes des préréglages
 
-`sandboxer-empreintes --verifier essais/empreintes-reference.tsv` rejoue les 801 simulations du fichier de référence. Il signale chaque cas manquant ou dupliqué et chaque différence d’empreinte. Les références proviennent des sept préréglages, tous déterministes (LBM depuis l’issue #48), et de quatre configurations avec un mode coupé. Elles couvrent six scènes, trois tailles (201 × 113, 320 × 180 et 960 × 540), 1, 2 et 4 fils et 400 pas. Les scénarios comprennent la simulation libre, des dépôts au pinceau et la remise en marche de la mise à niveau de l’eau. Chaque ligne porte l’empreinte des matériaux et celle de l’état (température et humidité de chaque pixel). `--ecrire` produit ces lignes pour les configurations données.
+`sandboxer-empreintes --verifier essais/empreintes-reference.tsv` rejoue les 972 simulations du fichier de référence. Il signale chaque cas manquant ou dupliqué et chaque différence d’empreinte. Les références proviennent des préréglages déterministes et de quatre configurations avec un mode coupé. Elles couvrent sept scènes, trois tailles (201 × 113, 320 × 180 et 960 × 540), 1, 2 et 4 fils et 400 pas. Les scénarios comprennent la simulation libre, des dépôts au pinceau et la remise en marche de la mise à niveau de l’eau. Chaque ligne porte l’empreinte des matériaux et celle de l’état (température et humidité de chaque pixel). `--ecrire` produit ces lignes pour les configurations données.
 
 ## Vérification de régression
 

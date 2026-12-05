@@ -23,4 +23,5 @@ extern "C" const SbxMoteur sbx_moteur_mpm = {
     nullptr,
     nullptr,
     Engine::grid,
-    nullptr};
+    nullptr,
+    Engine::wake, Engine::occupy};
