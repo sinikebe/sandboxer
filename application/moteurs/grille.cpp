@@ -88,6 +88,8 @@ public:
         m_.creer(w_, h_);
         v_.creer(w_, h_);
         p_.creer(w_, h_);
+        brut_.creer(w_, h_, false); zone_.creer(w_, h_, false); calcul_.creer(w_, h_, false);
+        precedente_.creer(w_, h_, true);
         for (std::size_t i = 0; i < m_.lu.size(); ++i) {
             const int m = s.materiaux[i] & 3;
             m_.lu[i] = ivec4(m >= SBX_SABLE ? m : 0, m == SBX_EAU ? UNITE : 0, 0, 0);
@@ -113,6 +115,7 @@ public:
     void avancer(int n) {
         sbx::gpu::Session session;
         for (int i = 0; i < n; ++i, ++pas_) {
+            if (!gpu_) { pasCpu(); continue; }
             passe(P_VITESSES, v_);
             passe(P_SECOND, p_);
             for (int k = 0; k < 2 * ITERATIONS; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
@@ -134,9 +137,19 @@ public:
         centre_ = ivec2(x, y);
         rayon_ = r;
         depot_ = m;
+        imageAJour_ = false;
+        if (!gpu_) {
+            // Sur place : la passe ne lit que la maille qu'elle écrit.
+            Noyau k = noyau();
+            for (int j = std::max(y - r, 0); j <= std::min(y + r, h_ - 1); ++j)
+                for (int i = std::max(x - r, 0); i <= std::min(x + r, w_ - 1); ++i) {
+                    const std::size_t c = std::size_t(j) * w_ + i;
+                    m_.lu[c] = m_.ecrit[c] = k.passeDepot(ivec2(i, j));
+                }
+            return;
+        }
         sbx::gpu::Session session;
         passe(P_DEPOT, m_);
-        imageAJour_ = false;
     }
 
     void materiaux(std::uint8_t* sortie) {
@@ -215,6 +228,113 @@ private:
         glUniform1i(glGetUniformLocation(p, "depot"), depot_);
         glUniform1ui(glGetUniformLocation(p, "sel"), sel_);
     }
+    // ---- Pas sur CPU ----
+    // Même calcul que les passes de la carte, maille pour maille, mais limité
+    // à ce qui peut changer :
+    //   - les passes de l'eau ne parcourent que les tuiles proches de l'eau ou
+    //     d'une vitesse non nulle (ailleurs elles rendent la valeur présente) ;
+    //   - la pression est relaxée sur place : une maille d'un damier ne lit que
+    //     des mailles de l'autre, le résultat est celui des deux textures ;
+    //   - le sable est déplacé sur place, bloc par bloc (les blocs sont disjoints).
+    void pasCpu() {
+        // Tuiles où il y a de l'eau ou du mouvement, élargies d'une tuile.
+        const ivec4* m = m_.lu.data();
+        const ivec4* v = v_.lu.data();
+        brut_.remplir(false);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int ty = 0; ty < brut_.th; ++ty)
+            for (int tx = 0; tx < brut_.tw; ++tx) {
+                const int x1 = std::min((tx + 1) * Tuiles::COTE, w_), y1 = std::min((ty + 1) * Tuiles::COTE, h_);
+                bool trouve = false;
+                for (int y = ty * Tuiles::COTE; y < y1 && !trouve; ++y) {
+                    int acc = 0;
+                    for (int x = tx * Tuiles::COTE; x < x1; ++x) {
+                        const std::size_t c = std::size_t(y) * w_ + x;
+                        acc |= m[c].y | v[c].x | v[c].y;
+                    }
+                    trouve = acc != 0;
+                }
+                brut_.actives[std::size_t(ty) * brut_.tw + tx] = trouve;
+            }
+        zone_.dilater(brut_);
+        // Les deux exemplaires d'un champ ne diffèrent que dans la zone du pas
+        // précédent : la recalculer aussi les remet d'accord.
+        calcul_ = zone_;
+        calcul_.unir(precedente_);
+        precedente_ = zone_;
+
+        { Noyau k = noyau(); passer(v_, calcul_, [&](ivec2 p) { return k.passeVitesses(p); }); v_.echanger(false); }
+        {
+            Noyau k = noyau();
+            ivec4* pr = p_.lu.data();
+            parTuiles(calcul_, [&](int x0, int x1, int y) {
+                for (int x = x0; x < x1; ++x) pr[std::size_t(y) * w_ + x] = k.passeSecondMembre(ivec2(x, y));
+            });
+            // Une tuile saute une demi-itération qui ne peut rien y changer :
+            // rien n'y a changé à la demi-itération de même damier (deux avant),
+            // ni dans elle ou ses voisines à la précédente. Le résultat est le même.
+            const int tw = calcul_.tw, th = calcul_.th;
+            avant1_.assign(calcul_.actives.begin(), calcul_.actives.end());
+            avant2_ = avant1_;
+            change_.assign(avant1_.size(), 0);
+            for (int it = 0; it < 2 * ITERATIONS; ++it) {
+                k.damier = it & 1;
+                bool unChangement = false;
+#pragma omp parallel for schedule(dynamic, 1) reduction(|| : unChangement)
+                for (int ty = 0; ty < th; ++ty) {
+                    const int y1 = std::min((ty + 1) * Tuiles::COTE, h_);
+                    for (int tx = 0; tx < tw; ++tx) {
+                        const std::size_t t = std::size_t(ty) * tw + tx;
+                        change_[t] = 0;
+                        if (!calcul_.actives[t]) continue;
+                        if (!(avant2_[t] || avant1_[t] || (tx > 0 && avant1_[t - 1]) || (tx + 1 < tw && avant1_[t + 1])
+                              || (ty > 0 && avant1_[t - tw]) || (ty + 1 < th && avant1_[t + tw]))) continue;
+                        const int x0 = tx * Tuiles::COTE, x1 = std::min(x0 + Tuiles::COTE, w_);
+                        bool change = false;
+                        for (int y = ty * Tuiles::COTE; y < y1; ++y)
+                            for (int x = x0 + ((x0 + y + k.damier) & 1); x < x1; x += 2) {
+                                ivec4& c = pr[std::size_t(y) * w_ + x];
+                                if (c.z != 1) continue;
+                                const int nouvelle = k.passePression(ivec2(x, y)).x;
+                                change |= nouvelle != c.x;
+                                c.x = nouvelle;
+                            }
+                        change_[t] = change;
+                        unChangement = unChangement || change;
+                    }
+                }
+                avant2_.swap(avant1_);
+                avant1_.swap(change_);
+                if (!unChangement && it > 0 && std::none_of(avant2_.begin(), avant2_.end(), [](unsigned char c) { return c != 0; })) break;
+            }
+        }
+        { Noyau k = noyau(); passer(v_, calcul_, [&](ivec2 p) { return k.passeProjection(p); }); v_.echanger(false); }
+        axe_ = int(pas_ & 1);
+        { Noyau k = noyau(); passer(m_, calcul_, [&](ivec2 p) { return k.passeTransport(p); }); m_.echanger(false); }
+        axe_ = 1 - axe_;
+        { Noyau k = noyau(); passer(m_, calcul_, [&](ivec2 p) { return k.passeTransport(p); }); m_.echanger(false); }
+        phase_ = (pas_ & 1) ? 3 : 0;
+        sel_ = hacher(std::uint32_t(pas_) * 2654435761u ^ graine_);
+        {
+            Noyau k = noyau();
+            ivec4* a = m_.lu.data();
+            ivec4* b = m_.ecrit.data();
+            const int ox = phase_ & 1, oy = phase_ >> 1;
+#pragma omp parallel for schedule(static)
+            for (int y = oy; y < h_ - 1; y += 2)
+                for (int x = ox; x < w_ - 1; x += 2) {
+                    const std::size_t c = std::size_t(y) * w_ + x;
+                    // Rien ne bouge sans un grain en haut du bloc et une place libre.
+                    if (a[c].x != 2 && a[c + 1].x != 2) continue;
+                    if (a[c].x != 0 && a[c + 1].x != 0 && a[c + w_].x != 0 && a[c + w_ + 1].x != 0) continue;
+                    const ivec4 hg = k.passeSable(ivec2(x, y)), hd = k.passeSable(ivec2(x + 1, y));
+                    const ivec4 bg = k.passeSable(ivec2(x, y + 1)), bd = k.passeSable(ivec2(x + 1, y + 1));
+                    a[c] = b[c] = hg; a[c + 1] = b[c + 1] = hd;
+                    a[c + w_] = b[c + w_] = bg; a[c + w_ + 1] = b[c + w_ + 1] = bd;
+                }
+        }
+    }
+
     // Une passe, écrite dans `sortie`, sur la carte ou sur le CPU.
     void passe(int laquelle, Champ& sortie) {
         if (gpu_) {
@@ -255,6 +375,7 @@ private:
         if (!gpu_) return;
         sbx::gpu::Session session;
         if (garder) { m_.versCpu(); v_.versCpu(); p_.versCpu(); }
+        precedente_.remplir(true);  // les exemplaires « écrits » du CPU ne sont plus à jour
         m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
         gpu_ = false;
     }
@@ -270,6 +391,8 @@ private:
     long pas_ = 0;
     ivec2 centre_;
     Champ m_, v_, p_;
+    Tuiles brut_, zone_, calcul_, precedente_;
+    std::vector<unsigned char> avant1_, avant2_, change_;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, imageAJour_ = false;
     sbx::gpu::Cible image8_;
     std::vector<std::uint8_t> image_;

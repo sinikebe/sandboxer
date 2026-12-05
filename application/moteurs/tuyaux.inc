@@ -42,8 +42,11 @@ ivec4 passeDebits(ivec2 p) {
 
 // Fraction (sur 1024) de ses débits sortants qu'une maille peut honorer : elle
 // ne donne pas plus d'eau qu'elle n'en a.
+// Sur CPU, la fraction est calculée une fois par maille et gardée (plus un)
+// dans le z des tuyaux ; sur la carte ce z vaut zéro et elle est recalculée.
 int honore(ivec2 p) {
     ivec4 f = tuyaux(p);
+    if (f.z != 0) return f.z - 1;
     int sort = max(-part(f.x, 4), 0) + max(-part(f.y, 4), 0) + max(part(tuyaux(p + ivec2(1, 0)).x, 4), 0) + max(part(tuyaux(p + ivec2(0, 1)).y, 4), 0);
     int eau = terrain(p).y;
     if (sort <= eau) return 1024;

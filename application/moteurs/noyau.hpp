@@ -134,6 +134,71 @@ void passer(C& c, F f) {
         for (int x = 0; x < w; ++x) sortie[std::size_t(y) * w + x] = f(ivec2(x, y));
 }
 
+// Tuiles de 32 × 32 mailles : sur CPU, une passe peut ne recalculer que les
+// tuiles où quelque chose peut changer. Le résultat reste celui de la passe
+// entière tant que la passe rend, hors de ces tuiles, la valeur déjà présente.
+struct Tuiles {
+    static const int COTE = 32;
+    int w = 0, h = 0, tw = 0, th = 0;
+    std::vector<unsigned char> actives;
+    void creer(int largeur, int hauteur, bool toutes) {
+        w = largeur; h = hauteur;
+        tw = (w + COTE - 1) / COTE; th = (h + COTE - 1) / COTE;
+        actives.assign(std::size_t(tw) * th, toutes ? 1 : 0);
+    }
+    void remplir(bool v) { std::fill(actives.begin(), actives.end(), static_cast<unsigned char>(v ? 1 : 0)); }
+    bool active(int tx, int ty) const { return actives[std::size_t(ty) * tw + tx] != 0; }
+    // Chaque tuile devient active si elle ou une de ses huit voisines l'est dans `brut`.
+    void dilater(const Tuiles& brut) {
+        for (int ty = 0; ty < th; ++ty)
+            for (int tx = 0; tx < tw; ++tx) {
+                unsigned char v = 0;
+                for (int j = std::max(ty - 1, 0); j <= std::min(ty + 1, th - 1); ++j)
+                    for (int i = std::max(tx - 1, 0); i <= std::min(tx + 1, tw - 1); ++i) v |= brut.actives[std::size_t(j) * tw + i];
+                actives[std::size_t(ty) * tw + tx] = v;
+            }
+    }
+    void unir(const Tuiles& autre) { for (std::size_t i = 0; i < actives.size(); ++i) actives[i] |= autre.actives[i]; }
+    int nombre() const { int n = 0; for (unsigned char v : actives) n += v; return n; }
+};
+
+// Applique `f(ivec2)` aux `lignes` premières lignes de `c` (écrit dans c.ecrit).
+template<class C, class F>
+void passerLignes(C& c, int lignes, F f) {
+    const int w = c.w, h = std::min(lignes, c.h);
+    auto* sortie = c.ecrit.data();
+#pragma omp parallel for schedule(static)
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) sortie[std::size_t(y) * w + x] = f(ivec2(x, y));
+}
+
+// Appelle `g(x0, x1, y)` pour chaque ligne de chaque tuile active (x de x0 à x1 exclu).
+template<class G>
+void parTuiles(const Tuiles& t, G g) {
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int ty = 0; ty < t.th; ++ty) {
+        const int y1 = std::min((ty + 1) * Tuiles::COTE, t.h);
+        for (int tx = 0; tx < t.tw; ++tx) {
+            if (!t.active(tx, ty)) continue;
+            int fin = tx + 1;
+            while (fin < t.tw && t.active(fin, ty)) ++fin;
+            const int x0 = tx * Tuiles::COTE, x1 = std::min(fin * Tuiles::COTE, t.w);
+            for (int y = ty * Tuiles::COTE; y < y1; ++y) g(x0, x1, y);
+            tx = fin;
+        }
+    }
+}
+
+// Applique `f(ivec2)` aux mailles des tuiles actives de `c` (écrit dans c.ecrit).
+template<class C, class F>
+void passer(C& c, const Tuiles& t, F f) {
+    const int w = c.w;
+    auto* sortie = c.ecrit.data();
+    parTuiles(t, [&](int x0, int x1, int y) {
+        for (int x = x0; x < x1; ++x) sortie[std::size_t(y) * w + x] = f(ivec2(x, y));
+    });
+}
+
 // Programme d'une passe : déclarations (uniformes), texte commun du noyau et
 // appel de la fonction de la passe, qui rend la valeur de la maille.
 enum Sortie { ENTIERS, FLOTTANTS, OCTETS };  // OCTETS : image, la fonction rend des ivec4 de 0 à 255

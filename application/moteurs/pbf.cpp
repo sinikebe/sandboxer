@@ -154,7 +154,10 @@ public:
         ga_.creer(gw_, gh_);
         gb_.creer(gw_, gh_);
         s_.creer(w_, h_);
-        for (auto& p : x_.lu) p = vec4(-1.0f, -1.0f, 0.0f, 0.0f);
+        // Places libres dans les deux exemplaires : sur CPU, les passes ne
+        // parcourent que les lignes qui portent des particules.
+        for (auto* t : {&x_.lu, &x_.ecrit, &q_.lu, &q_.ecrit})
+            for (auto& p : *t) p = vec4(-1.0f, -1.0f, 0.0f, 0.0f);
         nombre_ = 0;
         for (std::size_t i = 0; i < n; ++i) {
             const int m = sc.materiaux[i] & 3;
@@ -294,11 +297,12 @@ private:
         k.X = x_.cpu(); k.Q = q_.cpu(); k.GA = ga_.cpu(); k.GB = gb_.cpu(); k.S = s_.cpu();
         k.taille = ivec2(w_, h_); k.cases = ivec2(gw_, gh_);
         k.echelle = e_; k.fins = 2 * e_; k.gravite = GRAVITE / float(e_);
+        const int lignes = (nombre_ + RANGEE - 1) / RANGEE;
         switch (laquelle) {
-        case P_PREDICTION: passer(sortie, [&](ivec2 p) { return k.passePrediction(p); }); break;
-        case P_LAMBDA: passer(sortie, [&](ivec2 p) { return k.passeLambda(p); }); break;
-        case P_CORRECTION: passer(sortie, [&](ivec2 p) { return k.passeCorrection(p); }); break;
-        case P_VITESSE: passer(sortie, [&](ivec2 p) { return k.passeVitesse(p); }); break;
+        case P_PREDICTION: passerLignes(sortie, lignes, [&](ivec2 p) { return k.passePrediction(p); }); break;
+        case P_LAMBDA: passerLignes(sortie, lignes, [&](ivec2 p) { return k.passeLambda(p); }); break;
+        case P_CORRECTION: passerLignes(sortie, lignes, [&](ivec2 p) { return k.passeCorrection(p); }); break;
+        case P_VITESSE: passerLignes(sortie, lignes, [&](ivec2 p) { return k.passeVitesse(p); }); break;
         }
         sortie.echanger(false);
     }
@@ -316,11 +320,27 @@ private:
         k.GA = ga_.cpu(); k.GB = gb_.cpu(); k.S = s_.cpu();
         k.taille = ivec2(w_, h_); k.cases = ivec2(gw_, gh_); k.echelle = e_;
         k.centre = centre_; k.rayon = rayon_; k.phase = phase_; k.sel = sel_;
-        switch (laquelle) {
-        case P_SABLE: passer(sortie, [&](ivec2 p) { return k.passeSable(p); }); break;
-        case P_DEPOT: passer(sortie, [&](ivec2 p) { return k.passeDepot(p); }); break;
+        ivec4* a = s_.lu.data();
+        if (laquelle == P_DEPOT) {
+            // Sur place : la passe ne lit que la maille qu'elle écrit (et la grille de recherche).
+            for (int y = std::max(centre_.y - rayon_, 0); y <= std::min(centre_.y + rayon_, h_ - 1); ++y)
+                for (int x = std::max(centre_.x - rayon_, 0); x <= std::min(centre_.x + rayon_, w_ - 1); ++x)
+                    a[std::size_t(y) * w_ + x] = k.passeDepot(ivec2(x, y));
+            return;
         }
-        sortie.echanger(false);
+        // Sable sur place, bloc par bloc : les blocs sont disjoints, et rien ne
+        // bouge sans un grain en haut du bloc et une place libre.
+#pragma omp parallel for schedule(static)
+        for (int y = phase_; y < h_ - 1; y += 2)
+            for (int x = phase_; x < w_ - 1; x += 2) {
+                const std::size_t c = std::size_t(y) * w_ + x;
+                if (a[c].x != 2 && a[c + 1].x != 2) continue;
+                if (a[c].x != 0 && a[c + 1].x != 0 && a[c + w_].x != 0 && a[c + w_ + 1].x != 0) continue;
+                const ivec4 hg = k.passeSable(ivec2(x, y)), hd = k.passeSable(ivec2(x + 1, y));
+                const ivec4 bg = k.passeSable(ivec2(x, y + 1)), bd = k.passeSable(ivec2(x + 1, y + 1));
+                a[c] = hg; a[c + 1] = hd; a[c + w_] = bg; a[c + w_ + 1] = bd;
+            }
+        (void)sortie;
     }
     // Remplit la grille de recherche d'après les positions de `positions`.
     void ranger(ChampF& positions) {

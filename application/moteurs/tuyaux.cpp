@@ -79,6 +79,9 @@ public:
         w_ = s.largeur; h_ = s.hauteur;
         t_.creer(w_, h_);
         f_.creer(w_, h_);
+        zone_.creer(w_, h_, false);
+        change_.creer(w_, h_, true);  // tout est à calculer au premier pas
+        honore_.assign(t_.lu.size(), 0);
         for (std::size_t i = 0; i < t_.lu.size(); ++i) {
             const int m = s.materiaux[i] & 3;
             t_.lu[i] = ivec4(m == SBX_SABLE ? SABLE_SCENE : 0, m == SBX_EAU ? EAU_SCENE : 0, m == SBX_ROCHE ? 1 : 0, 0);
@@ -92,18 +95,12 @@ public:
 
     void avancer(int n) {
         sbx::gpu::Session session;
-        Noyau k = noyau();
         for (int i = 0; i < n; ++i) {
             if (gpu_) {
                 lancer(programmes.debits, f_);
                 lancer(programmes.hauteurs, t_);
             } else {
-                k.T = t_.cpu(); k.F = f_.cpu();
-                passer(f_, [&](ivec2 p) { return k.passeDebits(p); });
-                f_.echanger(false);
-                k.F = f_.cpu();
-                passer(t_, [&](ivec2 p) { return k.passeHauteurs(p); });
-                t_.echanger(false);
+                pasCpu();
             }
         }
         if (gpu_) glFinish();
@@ -120,9 +117,14 @@ public:
             sbx::gpu::Session session;
             lancer(programmes.depot, t_);
         } else {
+            // Sur place : la passe ne lit que la maille qu'elle écrit.
             Noyau k = noyau();
-            passer(t_, [&](ivec2 p) { return k.passeDepot(p); });
-            t_.echanger(false);
+            for (int j = std::max(y - r, 0); j <= std::min(y + r, h_ - 1); ++j)
+                for (int i = std::max(x - r, 0); i <= std::min(x + r, w_ - 1); ++i) {
+                    const std::size_t c = std::size_t(j) * w_ + i;
+                    t_.lu[c] = t_.ecrit[c] = k.passeDepot(ivec2(i, j));
+                    change_.actives[std::size_t(j / Tuiles::COTE) * change_.tw + i / Tuiles::COTE] = 1;
+                }
         }
     }
 
@@ -196,12 +198,67 @@ public:
             if (v == 1 && !gpu_) { demande_ = true; activerGpu(); }
             else if (v == 0) { demande_ = false; couperGpu(true); }
             return gpu_;
-        case R_FROTTEMENT: if (v >= 0 && v <= 2) frottement_ = v; return frottement_;
+        case R_FROTTEMENT:
+            if (v >= 0 && v <= 2 && v != frottement_) { frottement_ = v; change_.remplir(true); }
+            return frottement_;
         }
         return -1;
     }
 
 private:
+    // ---- Pas sur CPU ----
+    // Même calcul que les deux passes de la carte, maille pour maille, mais :
+    //   - seules les tuiles où quelque chose a changé au pas précédent, et
+    //     leurs voisines, sont recalculées : ailleurs, les mêmes entrées
+    //     redonneraient les mêmes valeurs ;
+    //   - la fraction « honore » de chaque maille est calculée une fois et
+    //     gardée dans le z des tuyaux le temps de la passe des hauteurs.
+    void pasCpu() {
+        zone_.dilater(change_);
+        change_.remplir(false);
+        Noyau k = noyau();
+        const int tw = zone_.tw;
+        unsigned char* change = change_.actives.data();
+        {
+            const ivec4* avant = f_.lu.data();
+            ivec4* apres = f_.ecrit.data();
+            parTuiles(zone_, [&](int x0, int x1, int y) {
+                for (int x = x0; x < x1; ++x) {
+                    const std::size_t c = std::size_t(y) * w_ + x;
+                    const ivec4 n = k.passeDebits(ivec2(x, y));
+                    if (n.x != avant[c].x || n.y != avant[c].y) change[std::size_t(y / Tuiles::COTE) * tw + x / Tuiles::COTE] = 1;
+                    apres[c] = n;
+                }
+            });
+            f_.echanger(false);
+        }
+        k.F = f_.cpu();
+        {
+            ivec4* f = f_.lu.data();
+            int* garde = honore_.data();
+            parTuiles(zone_, [&](int x0, int x1, int y) {
+                for (int x = x0; x < x1; ++x) garde[std::size_t(y) * w_ + x] = k.honore(ivec2(x, y)) + 1;
+            });
+            parTuiles(zone_, [&](int x0, int x1, int y) {
+                for (int x = x0; x < x1; ++x) f[std::size_t(y) * w_ + x].z = garde[std::size_t(y) * w_ + x];
+            });
+            const ivec4* avant = t_.lu.data();
+            ivec4* apres = t_.ecrit.data();
+            parTuiles(zone_, [&](int x0, int x1, int y) {
+                for (int x = x0; x < x1; ++x) {
+                    const std::size_t c = std::size_t(y) * w_ + x;
+                    const ivec4 n = k.passeHauteurs(ivec2(x, y));
+                    if (n.x != avant[c].x || n.y != avant[c].y) change[std::size_t(y / Tuiles::COTE) * tw + x / Tuiles::COTE] = 1;
+                    apres[c] = n;
+                }
+            });
+            t_.echanger(false);
+            parTuiles(zone_, [&](int x0, int x1, int y) {
+                for (int x = x0; x < x1; ++x) f[std::size_t(y) * w_ + x].z = 0;
+            });
+        }
+    }
+
     Noyau noyau() const {
         Noyau k;
         k.T = t_.cpu(); k.F = f_.cpu();
@@ -245,6 +302,7 @@ private:
         if (!gpu_) return;
         sbx::gpu::Session session;
         if (garder) { t_.versCpu(); f_.versCpu(); }
+        change_.remplir(true);  // les exemplaires « écrits » du CPU ne sont plus à jour
         t_.detruireGpu(); f_.detruireGpu(); sbx::gpu::detruireCible(image8_);
         gpu_ = false;
     }
@@ -260,6 +318,8 @@ private:
     ivec2 centre_;
     ivec4 quantite_;
     Champ t_, f_;
+    Tuiles zone_, change_;
+    std::vector<int> honore_;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, imageAJour_ = false;
     sbx::gpu::Cible image8_;
     std::vector<std::uint8_t> image_;
