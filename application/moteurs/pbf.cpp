@@ -12,8 +12,10 @@
 // les particules sont rangées dans une texture, et une grille de recherche
 // (une case par pixel, deux particules connues par case) dit quelle particule se trouve où ; elle est remplie
 // en dessinant un point par particule. Le même texte (pbf.inc) sert au CPU.
-// Le calcul est en nombres flottants : le CPU et la carte donnent des images
-// proches mais pas identiques, et le moteur n'est pas déclaré déterministe.
+// Le calcul est en entiers (positions en 65 536es de particule) : le CPU et la
+// carte donnent le même résultat au bit près, quel que soit le nombre de fils.
+// La pression de chaque particule est gardée d'un pas au suivant ; sans cela
+// quatre itérations ne portent pas une colonne d'eau, qui se tasse.
 // Le nombre de particules, lui, ne change jamais sans le pinceau.
 //
 // Réglages :
@@ -37,24 +39,21 @@ enum { R_GPU, R_TAILLE, NB_REGLAGES };
 const int FINESSES[] = {320, 640};  // particules dans la largeur du monde (au plus une par pixel)
 const int ITERATIONS = 4;          // corrections de densité par pas
 const int RANGEE = 512;            // particules par ligne de texture
-const float GRAVITE = 0.02f;       // pixels par pas² (divisée par la taille des particules)
-const float SOUPLESSE = 0.05f;     // relâchement de la contrainte de densité
-const float ECARTEMENT = 0.5f;     // force de la répulsion à très courte distance
-const float AMORTI = 0.995f;       // part de la vitesse gardée à chaque pas
+const int UN = 65536;              // une particule, en unités de position
+const int GRAVITE = 1311;          // 0,02 pixel par pas² (divisée par la taille des particules)
 
 struct NoyauP {
-    sampler2D X, Q;
+    isampler2D X, Q;
     isampler2D1 GA, GB;
     isampler2D S;
     ivec2 taille, cases;
-    int rangee = RANGEE, echelle = 1, fins = 2;
-    float gravite = GRAVITE, souplesse = SOUPLESSE, amorti = AMORTI, ecartement = ECARTEMENT;
+    int rangee = RANGEE, echelle = 1, fins = 2, gravite = GRAVITE;
 #define SBX_NOYAU(...) __VA_ARGS__
 #include "pbf.inc"
 #undef SBX_NOYAU
 };
 struct NoyauG {
-    sampler2D X;
+    isampler2D X;
     isampler2D1 GA, GB;
     isampler2D S;
     ivec2 taille, cases, centre;
@@ -76,23 +75,23 @@ const char* const TEXTE_G =
 #undef SBX_NOYAU
     ;
 const char* const DECLARATIONS =
-    "uniform sampler2D X; uniform sampler2D Q; uniform isampler2D GA; uniform isampler2D GB; uniform isampler2D S; uniform ivec2 taille; uniform ivec2 cases; uniform ivec2 centre; uniform int echelle; uniform int fins;"
-    "uniform int rangee; uniform int phase; uniform int rayon; uniform uint sel; uniform float gravite; uniform float souplesse; uniform float amorti; uniform float ecartement;";
+    "uniform isampler2D X; uniform isampler2D Q; uniform isampler2D GA; uniform isampler2D GB; uniform isampler2D S; uniform ivec2 taille; uniform ivec2 cases; uniform ivec2 centre; uniform int echelle; uniform int fins;"
+    "uniform int rangee; uniform int phase; uniform int rayon; uniform uint sel; uniform int gravite;";
 // Grille de recherche : un point par particule, au pixel où elle se trouve.
 // Quand plusieurs particules partagent un pixel, la dernière dessinée y reste.
 // La grille est dessinée deux fois, dans l'ordre des numéros (GA garde la plus
 // grande) puis dans l'ordre inverse (GB garde la plus petite) : on connaît
 // ainsi jusqu'à deux particules par pixel, comme sur le CPU.
 const char* const SOMMET_GRILLE =
-    "uniform sampler2D Q; uniform ivec2 cases; uniform int rangee; uniform int dernier;\n"
+    "uniform isampler2D Q; uniform ivec2 cases; uniform int rangee; uniform int dernier;\n"
     "flat out int numero;\n"
     "void main() {\n"
     "    int i = dernier < 0 ? gl_VertexID : dernier - gl_VertexID;\n"
-    "    vec4 q = texelFetch(Q, ivec2(i % rangee, i / rangee), 0);\n"
+    "    ivec4 q = texelFetch(Q, ivec2(i % rangee, i / rangee), 0);\n"
     "    numero = i + 1;\n"
     "    gl_PointSize = 1.0;\n"
-    "    if (q.x < 0.0) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); return; }\n"
-    "    vec2 c = floor(q.xy) + 0.5;\n"
+    "    if (q.x < 0) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); return; }\n"
+    "    vec2 c = vec2(q.xy >> 16) + 0.5;\n"
     "    gl_Position = vec4(c / vec2(cases) * 2.0 - 1.0, 0.0, 1.0);\n"
     "}\n";
 const char* const FRAGMENT_GRILLE = "flat in int numero;\nout ivec4 couleur;\nvoid main() { couleur = ivec4(numero, 0, 0, 0); }\n";
@@ -107,10 +106,10 @@ bool preparerProgrammes() {
     auto& g = programmes;
     if (g.essaye) return g.ok;
     g.essaye = true;
-    g.p[P_PREDICTION] = compilerPasse(DECLARATIONS, TEXTE_P, "passePrediction", FLOTTANTS);
-    g.p[P_LAMBDA] = compilerPasse(DECLARATIONS, TEXTE_P, "passeLambda", FLOTTANTS);
-    g.p[P_CORRECTION] = compilerPasse(DECLARATIONS, TEXTE_P, "passeCorrection", FLOTTANTS);
-    g.p[P_VITESSE] = compilerPasse(DECLARATIONS, TEXTE_P, "passeVitesse", FLOTTANTS);
+    g.p[P_PREDICTION] = compilerPasse(DECLARATIONS, TEXTE_P, "passePrediction");
+    g.p[P_LAMBDA] = compilerPasse(DECLARATIONS, TEXTE_P, "passeLambda");
+    g.p[P_CORRECTION] = compilerPasse(DECLARATIONS, TEXTE_P, "passeCorrection");
+    g.p[P_VITESSE] = compilerPasse(DECLARATIONS, TEXTE_P, "passeVitesse");
     g.p[P_SABLE] = compilerPasse(DECLARATIONS, TEXTE_G, "passeSable");
     g.p[P_DEPOT] = compilerPasse(DECLARATIONS, TEXTE_G, "passeDepot");
     g.p[P_VIDE] = compilerPasse(DECLARATIONS, TEXTE_G, "passeVide");
@@ -159,7 +158,7 @@ public:
         // Places libres dans les deux exemplaires : sur CPU, les passes ne
         // parcourent que les lignes qui portent des particules.
         for (auto* t : {&x_.lu, &x_.ecrit, &q_.lu, &q_.ecrit})
-            for (auto& p : *t) p = vec4(-1.0f, -1.0f, 0.0f, 0.0f);
+            for (auto& p : *t) p = ivec4(-1, -1, 0, 0);
         nombre_ = 0;
         for (std::size_t i = 0; i < n; ++i) {
             const int m = sc.materiaux[i] & 3;
@@ -168,7 +167,7 @@ public:
         for (int cy = 0; cy < gh_; ++cy)
             for (int cx = 0; cx < gw_; ++cx)
                 if ((sc.materiaux[centre(cx, cy)] & 3) == SBX_EAU)
-                    x_.lu[std::size_t(nombre_++)] = vec4(float(cx) + 0.5f, float(cy) + 0.5f, 0.0f, 0.0f);
+                    x_.lu[std::size_t(nombre_++)] = ivec4(cx * UN + UN / 2, cy * UN + UN / 2, 0, 0);
         image_.resize(n * 4);
         demande_ = v[R_GPU] != 0;
         if (demande_) activerGpu();
@@ -180,6 +179,7 @@ public:
         for (int i = 0; i < n; ++i, ++pas_) {
             passeP(P_PREDICTION, q_);
             ranger(q_);
+            passeP(P_CORRECTION, q_);  // pression reprise du pas précédent
             for (int k = 0; k < ITERATIONS; ++k) {
                 passeP(P_LAMBDA, q_);
                 passeP(P_CORRECTION, q_);
@@ -212,7 +212,7 @@ public:
                     const int x = std::min(w_ - 1, gx * e_ + e_ / 2), y = std::min(h_ - 1, gy * e_ + e_ / 2);
                     if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r + e_ * e_ || image_[4 * (std::size_t(y) * w_ + x)] != SBX_AIR) continue;
                     if (nombre_ >= capacite_) break;
-                    x_.lu[std::size_t(nombre_++)] = vec4(float(gx) + 0.5f, float(gy) + 0.5f, 0.0f, 0.0f);
+                    x_.lu[std::size_t(nombre_++)] = ivec4(gx * UN + UN / 2, gy * UN + UN / 2, 0, 0);
                 }
             if (gpu_) x_.versGpu();
         }
@@ -241,7 +241,7 @@ public:
             cpuAJour_ = true;
         }
         std::int64_t n = 0;
-        for (const vec4& p : x_.lu) n += p.x >= 0.0f;
+        for (const ivec4& p : x_.lu) n += p.x >= 0;
         n *= e_ * e_;  // en pixels d'eau
         return n;
     }
@@ -277,9 +277,9 @@ public:
         chassees_.clear();
         if (change) {
             for (int i = 0; i < nombre_; ++i) {
-                const vec4& p = x_.lu[std::size_t(i)];
-                if (p.x < 0.0f) continue;
-                const int px = std::min(w_ - 1, int(p.x * float(e_))), py = std::min(h_ - 1, int(p.y * float(e_)));
+                const ivec4& p = x_.lu[std::size_t(i)];
+                if (p.x < 0) continue;
+                const int px = std::min(w_ - 1, (p.x * e_) >> 16), py = std::min(h_ - 1, (p.y * e_) >> 16);
                 const std::size_t c = std::size_t(py) * w_ + px;
                 if (prevu_[c] && !sbx_case_occupee(volumes_, int(c))) chassees_.push_back(i);
             }
@@ -292,7 +292,7 @@ public:
         if (!sbx_volumes_cellules(&volumes_, w_, h_, b, n, &acces, this)) return 0;
         for (std::size_t k = 0; k < chassees_.size(); ++k) {
             const int c = places_[k];
-            x_.lu[std::size_t(chassees_[k])] = vec4(float(c % gw_) + 0.5f, float(c / gw_) + 0.5f, 0.0f, 0.0f);
+            x_.lu[std::size_t(chassees_[k])] = ivec4((c % gw_) * UN + UN / 2, (c / gw_) * UN + UN / 2, 0, 0);
         }
         versGpu();
         return 1;
@@ -307,15 +307,15 @@ public:
         bool touche = false;
         for (int k = 0; k < n; ++k) {
             const SbxContactEau& c = contacts[k];
-            const float cx = (float(c.x) + 0.5f) / float(e_), cy = (float(c.y) + 0.5f) / float(e_);
-            const float r = std::max(1.5f, float(c.rayon) / float(e_));
+            const std::int64_t cx = (std::int64_t(c.x) * UN + UN / 2) / e_, cy = (std::int64_t(c.y) * UN + UN / 2) / e_;
+            const std::int64_t r = std::max<std::int64_t>(UN + UN / 2, std::int64_t(c.rayon) * UN / e_);
             for (int i = 0; i < nombre_; ++i) {
-                vec4& p = x_.lu[std::size_t(i)];
-                if (p.x < 0.0f) continue;
-                const float dx = p.x - cx, dy = p.y - cy;
+                ivec4& p = x_.lu[std::size_t(i)];
+                if (p.x < 0) continue;
+                const std::int64_t dx = p.x - cx, dy = p.y - cy;
                 if (dx * dx + dy * dy > r * r) continue;
-                p.z += 0.25f * float(c.sens);
-                p.w -= 0.15f;
+                p.z += UN / 4 * c.sens;
+                p.w -= 9830;
                 touche = true;
             }
         }
@@ -357,9 +357,9 @@ private:
         const std::size_t cases = std::size_t(gw_) * gh_;
         occupees_.assign(cases, 0);
         for (int i = 0; i < nombre_; ++i) {
-            const vec4& p = x_.lu[std::size_t(i)];
-            if (p.x < 0.0f) continue;
-            occupees_[std::size_t(std::min(gh_ - 1, int(p.y))) * gw_ + std::min(gw_ - 1, int(p.x))] = 1;
+            const ivec4& p = x_.lu[std::size_t(i)];
+            if (p.x < 0) continue;
+            occupees_[std::size_t(std::min(gh_ - 1, p.y >> 16)) * gw_ + std::min(gw_ - 1, p.x >> 16)] = 1;
         }
         auto bouchee = [&](int c) {
             const std::size_t i = std::size_t(std::min(h_ - 1, (c / gw_) * e_ + e_ / 2)) * w_ + std::min(w_ - 1, (c % gw_) * e_ + e_ / 2);
@@ -372,8 +372,8 @@ private:
         file_.clear();
         places_.clear();
         for (int i : chassees_) {
-            const vec4& p = x_.lu[std::size_t(i)];
-            const int c = std::min(gh_ - 1, int(p.y)) * gw_ + std::min(gw_ - 1, int(p.x));
+            const ivec4& p = x_.lu[std::size_t(i)];
+            const int c = std::min(gh_ - 1, p.y >> 16) * gw_ + std::min(gw_ - 1, p.x >> 16);
             if (!vues_[std::size_t(c)]) { vues_[std::size_t(c)] = 1; file_.push_back(c); }
         }
         for (std::size_t j = 0; j < file_.size() && places_.size() < chassees_.size(); ++j) {
@@ -387,8 +387,12 @@ private:
                 if (etat == 2) continue;
                 vues_[std::size_t(v)] = 1;
                 // À travers l'eau et à travers les pixels qui entrent dans le corps.
-                if (etat == 1 || occupees_[std::size_t(v)]) file_.push_back(v);
-                else if (places_.size() < chassees_.size()) places_.push_back(v);
+                // Le corps qui entre ne se traverse que sous l'eau : sinon l'eau chassée
+                // remonterait par l'intérieur du corps et finirait posée sur lui.
+                if (etat == 1 && !occupees_[std::size_t(v)]) continue;
+                // L'air se traverse aussi : les places se prennent de proche en proche au-dessus de la surface.
+                file_.push_back(v);
+                if (etat == 0 && !occupees_[std::size_t(v)] && places_.size() < chassees_.size()) places_.push_back(v);
             }
         }
         return places_.size() >= chassees_.size();
@@ -409,13 +413,10 @@ private:
         glUniform1i(glGetUniformLocation(p, "phase"), phase_);
         glUniform1i(glGetUniformLocation(p, "rayon"), rayon_);
         glUniform1ui(glGetUniformLocation(p, "sel"), sel_);
-        glUniform1f(glGetUniformLocation(p, "gravite"), GRAVITE / float(e_));
-        glUniform1f(glGetUniformLocation(p, "souplesse"), SOUPLESSE);
-        glUniform1f(glGetUniformLocation(p, "amorti"), AMORTI);
-        glUniform1f(glGetUniformLocation(p, "ecartement"), ECARTEMENT);
+        glUniform1i(glGetUniformLocation(p, "gravite"), GRAVITE / e_);
     }
-    // Passe sur les particules (flottants).
-    void passeP(int laquelle, ChampF& sortie) {
+    // Passe sur les particules.
+    void passeP(int laquelle, Champ& sortie) {
         if (gpu_) {
             const GLuint p = programmes.p[laquelle];
             glUseProgram(p);
@@ -427,7 +428,7 @@ private:
         NoyauP k;
         k.X = x_.cpu(); k.Q = q_.cpu(); k.GA = ga_.cpu(); k.GB = gb_.cpu(); k.S = s_.cpu();
         k.taille = ivec2(w_, h_); k.cases = ivec2(gw_, gh_);
-        k.echelle = e_; k.fins = 2 * e_; k.gravite = GRAVITE / float(e_);
+        k.echelle = e_; k.fins = 2 * e_; k.gravite = GRAVITE / e_;
         const int lignes = (nombre_ + RANGEE - 1) / RANGEE;
         switch (laquelle) {
         case P_PREDICTION: passerLignes(sortie, lignes, [&](ivec2 p) { return k.passePrediction(p); }); break;
@@ -474,11 +475,12 @@ private:
         (void)sortie;
     }
     // Remplit la grille de recherche d'après les positions de `positions`.
-    void ranger(ChampF& positions) {
+    void ranger(Champ& positions) {
         if (gpu_) {
             for (int sens = 0; sens < 2; ++sens) {
                 Champ1& g = sens ? gb_ : ga_;
                 glUseProgram(programmes.p[P_VIDE]);
+                uniformes(programmes.p[P_VIDE], q_.texture());
                 sbx::gpu::dessiner(g.cibles[g.courante]);
                 const GLuint p = programmes.p[P_POINTS];
                 glUseProgram(p);
@@ -490,16 +492,20 @@ private:
             }
             return;
         }
-        std::fill(ga_.lu.begin(), ga_.lu.end(), 0);
-        std::fill(gb_.lu.begin(), gb_.lu.end(), 0);
+        NoyauG k;
+        k.S = s_.cpu(); k.taille = ivec2(w_, h_); k.echelle = e_;
+#pragma omp parallel for schedule(static)
+        for (int y = 0; y < gh_; ++y)
+            for (int x = 0; x < gw_; ++x)
+                ga_.lu[std::size_t(y) * gw_ + x] = gb_.lu[std::size_t(y) * gw_ + x] = k.passeVide(ivec2(x, y)).x;
         for (int i = 0; i < nombre_; ++i) {
-            const vec4& q = positions.lu[std::size_t(i)];
-            if (q.x < 0.0f) continue;
-            const int cx = int(q.x), cy = int(q.y);
+            const ivec4& q = positions.lu[std::size_t(i)];
+            if (q.x < 0) continue;
+            const int cx = q.x >> 16, cy = q.y >> 16;
             if (cx < 0 || cy < 0 || cx >= gw_ || cy >= gh_) continue;
             const std::size_t c = std::size_t(cy) * gw_ + cx;
             ga_.lu[c] = i + 1;
-            if (!gb_.lu[c]) gb_.lu[c] = i + 1;
+            if (gb_.lu[c] <= 0) gb_.lu[c] = i + 1;
         }
     }
     void grilleFinale() {
@@ -528,7 +534,7 @@ private:
         imageAJour_ = true;
     }
     void activerGpu() {
-        if (gpu_ || !sbx::gpu::disponible() || !sbx::gpu::flottants()) return;
+        if (gpu_ || !sbx::gpu::disponible()) return;
         sbx::gpu::Session session;
         if (!preparerProgrammes()) return;
         if (!x_.creerGpu() || !q_.creerGpu() || !ga_.creerGpu() || !gb_.creerGpu() || !s_.creerGpu() || !sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4)) {
@@ -553,7 +559,7 @@ private:
     std::uint32_t graine_ = 1, sel_ = 0;
     long pas_ = 0;
     ivec2 centre_;
-    ChampF x_, q_;
+    Champ x_, q_;
     Champ1 ga_, gb_;
     Champ s_;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, grilleAJour_ = false, imageAJour_ = false;
@@ -601,7 +607,7 @@ const SbxPrereglage PREREGLAGES[] = {{"pbf-particules", "PARTICULES PBF", V_DEFA
 extern "C" const SbxMoteur sbx_moteur_pbf = {
     "pbf", "PBF", 0, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
-    "noyau de rayon 2 particules ; gravite 0.02 px ; vitesse max 0.8 particule par pas ; 4 iterations de densite ; 320 ou 640 particules dans la largeur",
+    "calcul entier ; noyau de rayon 2 particules ; gravite 0.02 px ; vitesse max 0.8 particule par pas ; 4 iterations de densite, pression gardee d'un pas au suivant ; 320 ou 640 particules dans la largeur",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, grillePhysique, nullptr,
     remuer, occuper
 };
