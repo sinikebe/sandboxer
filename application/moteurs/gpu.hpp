@@ -83,6 +83,7 @@ typedef unsigned int GLbitfield;
 #define GL_SCISSOR_TEST 0x0C11
 #define GL_DITHER 0x0BD0
 #define GL_MAX_TEXTURE_SIZE 0x0D33
+#define GL_CURRENT_PROGRAM 0x8B8D
 
 // X(retour, nom, paramètres)
 #define SBX_GL_FONCTIONS(X) \
@@ -247,5 +248,15 @@ void dessinerPoints(const Cible& c, int n);
 void relire(const Cible& c, void* pixels);
 // Remplace le contenu de `c`.
 void ecrire(const Cible& c, const void* pixels);
+
+// Mesure du temps de chaque passe (banc) : tant que le profil est actif,
+// dessiner() et dessinerPoints() attendent la carte avant et après la passe
+// et rangent la durée sous le nom du programme et la largeur de la cible. Les
+// pas sont alors bien plus lents : à n'activer que pour quelques pas.
+// nommer() donne un nom lisible à un programme (sinon « p<numéro> »).
+void nommer(GLuint prog, const char* nom);
+void profiler(bool actif);
+// « nom largeur : ms par pas (passes par pas) ; ... », du plus long au plus court.
+std::string profil(int pas);
 
 } // namespace sbx::gpu

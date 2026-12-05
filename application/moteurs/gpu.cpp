@@ -4,7 +4,12 @@
 //   Web            : WebGL 2 sur un canevas caché.
 #include "gpu.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
 #include <cstdlib>
 #include <cstring>
 
@@ -417,7 +422,51 @@ void lier(GLuint prog, const char* nom, int unite, GLuint texture) {
     glUniform1i(glGetUniformLocation(prog, nom), unite);
 }
 
+namespace {
+struct Poste { GLuint programme; int largeur; double secondes; int passes; };
+bool profilActif = false;
+std::vector<Poste> postes;
+std::map<GLuint, std::string> noms;
+double horloge() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+// Entoure une passe : file de la carte vidée avant, attendue après.
+struct Mesure {
+    double debut = 0;
+    Mesure() { if (profilActif) { glFinish(); debut = horloge(); } }
+    void finir(const Cible& c) {
+        if (!profilActif) return;
+        glFinish();
+        const double duree = horloge() - debut;
+        GLint p = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &p);
+        for (auto& poste : postes)
+            if (poste.programme == GLuint(p) && poste.largeur == c.largeur) { poste.secondes += duree; ++poste.passes; return; }
+        postes.push_back({GLuint(p), c.largeur, duree, 1});
+    }
+};
+} // namespace
+
+void nommer(GLuint prog, const char* nom) { if (prog) noms[prog] = nom; }
+void profiler(bool actif) { profilActif = actif; if (actif) postes.clear(); }
+std::string profil(int pas) {
+    std::vector<Poste> tri = postes;
+    std::sort(tri.begin(), tri.end(), [](const Poste& a, const Poste& b) { return a.secondes > b.secondes; });
+    std::string t;
+    char ligne[96];
+    double total = 0;
+    for (const auto& p : tri) total += p.secondes;
+    std::snprintf(ligne, sizeof ligne, "passes GPU attendues une a une, ms par pas : total %.2f", total * 1000 / std::max(pas, 1));
+    t = ligne;
+    for (const auto& p : tri) {
+        const auto nom = noms.find(p.programme);
+        std::snprintf(ligne, sizeof ligne, " ; %s %d : %.2f (%.4g)", nom != noms.end() ? nom->second.c_str() : ("p" + std::to_string(p.programme)).c_str(),
+                      p.largeur, p.secondes * 1000 / std::max(pas, 1), double(p.passes) / std::max(pas, 1));
+        t += ligne;
+    }
+    return t;
+}
+
 void dessiner(const Cible& c) {
+    Mesure mesure;
     glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
     glViewport(0, 0, c.largeur, c.hauteur);
     // Le triangle couvre toute la cible : dire au pilote que l'ancien contenu
@@ -431,13 +480,16 @@ void dessiner(const Cible& c) {
 #endif
     glBindVertexArray(vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    mesure.finir(c);
 }
 
 void dessinerPoints(const Cible& c, int n) {
+    Mesure mesure;
     glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
     glViewport(0, 0, c.largeur, c.hauteur);
     glBindVertexArray(vao);
     glDrawArrays(GL_POINTS, 0, n);
+    mesure.finir(c);
 }
 
 void relire(const Cible& c, void* pixels) {

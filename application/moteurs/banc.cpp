@@ -110,6 +110,19 @@ void Banc::terminer() {
     moteur.materiaux(monde_, m.data());
     r.empreinte = empreinte(m.data(), m.size());
     const SbxGrille grille = moteur.grille_physique ? moteur.grille_physique(monde_) : SbxGrille{};
+    // Avec le réglage « gpu » : quelques pas de plus, hors mesure et après
+    // l'empreinte, où chaque passe est attendue une à une pour dire où part le
+    // temps. L'attente ajoute un coût fixe à chaque passe : comparer les passes
+    // entre elles, pas leur somme à la médiane.
+    std::string passes;
+    for (int i = 0; moteur.reglage && i < moteur.nb_reglages; ++i) {
+        if (std::string(moteur.reglages[i].id) != "gpu" || moteur.reglage(monde_, i, -1) != 1) continue;
+        const int pas = 10;
+        gpu::profiler(true);
+        for (int k = 0; k < pas; ++k) moteur.avancer(monde_, 1);
+        gpu::profiler(false);
+        passes = gpu::profil(pas);
+    }
     moteur.detruire(monde_);
     monde_ = nullptr;
     if (!temps_.empty()) {
@@ -129,6 +142,10 @@ void Banc::terminer() {
                       double(p_.hauteur) / grille.hauteur);
         if (!r.remarque.empty()) r.remarque += " / ";
         r.remarque += resolution;
+    }
+    if (!passes.empty()) {
+        if (!r.remarque.empty()) r.remarque += " / ";
+        r.remarque += passes;
     }
     resultats_.push_back(r);
     ++courante_;
@@ -155,7 +172,7 @@ bool Banc::travailler(double budget) {
 
 std::string Banc::rapport() const {
     const auto v = infoVersion();
-    char ligne[512];
+    char ligne[4096];
     std::string t;
     std::snprintf(ligne, sizeof ligne,
                   "Banc Sandboxer\nVersion : %s · %s (%s)\nPlateforme : %s\nFils : %d\n"
