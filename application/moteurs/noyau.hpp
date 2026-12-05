@@ -228,7 +228,9 @@ inline GLuint compilerPasse(const char* declarations, const char* texte, const c
     s += sortie == ENTIERS ? "\nout ivec4 couleur;\nvoid main() { couleur = (" : sortie == FLOTTANTS ? "\nout vec4 couleur;\nvoid main() { couleur = (" : "\nout vec4 couleur;\nvoid main() { couleur = vec4(";
     s += fonction;
     s += sortie == OCTETS ? "(ivec2(gl_FragCoord.xy))) / 255.0; }\n" : "(ivec2(gl_FragCoord.xy))); }\n";
-    return gpu::programme(s.c_str());
+    const GLuint p = gpu::programme(s.c_str());
+    gpu::nommer(p, fonction);  // pour le temps par passe du banc
+    return p;
 }
 
 } // namespace sbx::noyau
