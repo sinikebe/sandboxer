@@ -86,6 +86,13 @@ void Banc::demarrer() {
         t.config.moteur->detruire(monde_);
         monde_ = nullptr;
         resultats_.push_back({t.config.id(), t.config.reglages(), t.scene->id, "VOLUME INDISPONIBLE POUR LES CORPS"});
+        // Un moteur sans la fonction `occuper` (vue de dessus) ne peut pas
+        // recevoir de corps : la ligne est notée indisponible, pas en échec.
+        // Le refus d'un moteur qui a cette fonction reste un échec.
+        if (!t.config.moteur->occuper) {
+            resultats_.back().remarque = "CORPS NON PRIS EN CHARGE PAR CE MOTEUR";
+            resultats_.back().indisponible = true;
+        }
         ++courante_;
         return;
     }
