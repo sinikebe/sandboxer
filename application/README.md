@@ -8,7 +8,7 @@ Un moteur par modèle physique ; ses variantes sont des réglages (issue [#33](h
 
 | Moteur | Modèle | Réglages | Source |
 |---|---|---|---|
-| `margolus` | blocs de Margolus 2 × 2, table de transitions | `gpu` non / oui · `etat` non / oui · `tuiles` non / oui · `surface` non / oui · `niveau` aucun / union / flux | [`moteurs/margolus.cpp`](moteurs/margolus.cpp), règle dans `prototypes/claude/c/sim.h` |
+| `margolus` | blocs de Margolus 2 × 2, table de transitions | `etat` non / oui · `tuiles` non / oui · `surface` non / oui · `niveau` aucun / union / flux | [`moteurs/margolus.cpp`](moteurs/margolus.cpp), règle dans `prototypes/claude/c/sim.h` |
 | `pixels` | solveur par pixels avec état local | `niveau` aucun / nappes / vases | [`moteurs/pixels.cpp`](moteurs/pixels.cpp), `implementations/cpp-sdl2`, `implementations/vases-communicants` |
 | `lbm` | Lattice Boltzmann à surface libre, sable en pixels | `cadence` x1 / x2 / x4 · `viscosite` faible / moyenne / forte | [`moteurs/lbm.c`](moteurs/lbm.c), `prototypes/claude-lbm` |
 | `mpm-biphasique` | eau et sable sur points matériels, contraintes élastoplastiques et traînée | grille physique de 72 × 42 mailles au maximum | [moteur MPM](moteurs/mpm.cpp) |
@@ -21,7 +21,6 @@ Réglages du moteur `margolus` :
 
 | Réglage | Valeurs | Changement | Effet |
 |---|---|---|---|
-| `gpu` (calcul sur la carte graphique) | `non`, `oui` | à chaud | avec : les blocs sont calculés par la carte graphique ; la grille reste la même, pixel pour pixel (voir « Calcul sur GPU ») |
 | `etat` (état local) | `non`, `oui` | à la création du monde | avec : température et humidité suivent chaque pixel ; ne change pas la grille de matériaux |
 | `tuiles` (tuiles actives de 32 × 32) | `non`, `oui` | à la création du monde | ne change pas la grille, seulement le coût |
 | `surface` (passe de surface, issue #14) | `non`, `oui` | à chaud | l’eau qu’un jet de sable soulève va à la surface du bassin |
@@ -73,7 +72,6 @@ Le réglage `gpu` d’un moteur (suivi : issue [#59](https://github.com/sinikebe
 
 | Moteur | Sur la carte | Sur le CPU | Résultat |
 |---|---|---|---|
-| `margolus` | le pas de blocs (table de permutations, hachage, état local) | les passes de surface et de mise à niveau, qui suivent des nappes entières : la grille est relue de la carte quand une passe en a besoin (à chaque pas où de l’eau est soulevée, à chaque passe de mise à niveau), et renvoyée si la passe l’a modifiée | identique au CPU, pixel pour pixel, état compris (`sandboxer-empreintes --verifier … --gpu`) |
 | `tuyaux` | tout le pas (débits des tuyaux, hauteurs d’eau et de sable), le pinceau et l’image | rien pendant le calcul | identique au CPU, à l’unité près (calcul entier ; `sandboxer-empreintes --verifier … --gpu`) |
 | `grille` | tout le pas (vitesses, pression, transport de l’eau, sable), le pinceau et l’image | rien pendant le calcul | identique au CPU, à l’unité près (calcul entier ; `sandboxer-empreintes --verifier … --gpu`) |
 | `pbf` | tout le pas (particules, grille de recherche dessinée par points, sable) et l’image | l’ajout d’eau au pinceau (les particules sont relues puis renvoyées) | proche du CPU, pas identique : le calcul est en flottants ; demande les textures de flottants (`EXT_color_buffer_float`) |
@@ -81,7 +79,7 @@ Le réglage `gpu` d’un moteur (suivi : issue [#59](https://github.com/sinikebe
 
 Les trois moteurs `tuyaux`, `grille` et `pbf` ont été écrits pour cette technique : chaque passe calcule une maille à partir de ses voisines, et le texte des passes (fichiers `.inc`, GLSL restreint) est le même pour la carte et pour le CPU, où il est compilé en C++ ([`moteurs/noyau.hpp`](moteurs/noyau.hpp)). Sur CPU ils sont lents, surtout `grille` et `pbf` : c’est le repli, pas l’usage visé.
 
-Les autres moteurs n’ont pas ce réglage : leur portage n’est pas faisable en l’état (parcours dont le résultat dépend de l’ordre, passes globales, calculs en double précision, corps rigides Box2D). Les raisons, moteur par moteur, et ce qu’il faudrait pour y arriver sont dans l’issue [#59](https://github.com/sinikebe/sandboxer/issues/59).
+Les autres moteurs n’ont pas ce réglage : leur portage n’est pas faisable en l’état (parcours dont le résultat dépend de l’ordre, passes globales, calculs en double précision, corps rigides Box2D). Les raisons, moteur par moteur, et ce qu’il faudrait pour y arriver sont dans l’issue [#59](https://github.com/sinikebe/sandboxer/issues/59). Margolus a eu ce réglage le temps d’un essai : son pas de blocs se calcule bien sur la carte, mais ses passes de surface et de mise à niveau suivent des nappes entières et obligent à relire la grille, ce qui le rendait plus lent que le CPU sur téléphone dans tous les cas, et sur PC dès qu’une passe tournait. Il a été retiré (mesures dans #59 et #42, essai d’une mise à niveau locale dans #65).
 
 Pour limiter le coût de ces allers-retours, la relecture ne transporte que les matériaux quand il n’y a pas d’état local (un octet par pixel au lieu de quatre), et seules les lignes que le CPU a modifiées repartent vers la carte.
 

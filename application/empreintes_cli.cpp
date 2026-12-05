@@ -224,9 +224,9 @@ int main(int argc, char** argv) {
     for (const auto& c : sbx::prereglages()) if (c.moteur->capacites & SBX_DETERMINISTE) deterministes.push_back(c.id());
     // Les anciens moteurs dans leur mode coupé (tuiles, passe de mise à niveau
     // ou passe de surface coupées), désignés par la configuration équivalente.
-    for (const char* id : {"margolus:gpu=non+etat=non+tuiles=non+surface=non+niveau=aucun",
-                           "margolus:gpu=non+etat=oui+tuiles=non+surface=oui+niveau=aucun",
-                           "margolus:gpu=non+etat=oui+tuiles=oui+surface=oui+niveau=aucun", "pixels:niveau=aucun"})
+    for (const char* id : {"margolus:etat=non+tuiles=non+surface=non+niveau=aucun",
+                           "margolus:etat=oui+tuiles=non+surface=oui+niveau=aucun",
+                           "margolus:etat=oui+tuiles=oui+surface=oui+niveau=aucun", "pixels:niveau=aucun"})
         deterministes.push_back(id);
 
     if (ecrit) {
