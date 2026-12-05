@@ -83,6 +83,8 @@ Les trois moteurs `tuyaux`, `grille` et `pbf` ont été écrits pour cette techn
 
 Les autres moteurs n’ont pas ce réglage : leur portage n’est pas faisable en l’état (parcours dont le résultat dépend de l’ordre, passes globales, calculs en double précision, corps rigides Box2D). Les raisons, moteur par moteur, et ce qu’il faudrait pour y arriver sont dans l’issue [#59](https://github.com/sinikebe/sandboxer/issues/59).
 
+Pour limiter le coût de ces allers-retours, la relecture ne transporte que les matériaux quand il n’y a pas d’état local (un octet par pixel au lieu de quatre), et seules les lignes que le CPU a modifiées repartent vers la carte.
+
 Avec `surface=non` et `niveau=aucun`, Margolus ne fait aucun aller-retour pendant le calcul : c’est la configuration qui montre le débit de la carte. Avec les passes, chaque relecture attend la carte ; le gain dépend alors de l’appareil et se mesure avec le banc. L’affichage relit la grille une fois par image. Le réglage `tuiles` n’a pas d’effet sur la carte.
 
 ## Scènes communes
