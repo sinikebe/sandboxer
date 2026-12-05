@@ -219,9 +219,21 @@ void main() {
     couleur = vec4(float((bits >> uint(decalage)) & 3u) / 255.0, 0.0, 0.0, 1.0);
 }
 )";
+// Range les octets rouges de quatre pixels voisins dans un seul : sans état
+// local, une relecture ne transporte que les matériaux (un octet par pixel au
+// lieu de quatre).
+const char* const SHADER_PAQUET = R"(
+uniform sampler2D source;
+out vec4 couleur;
+void main() {
+    ivec2 q = ivec2(int(gl_FragCoord.x) * 4, int(gl_FragCoord.y));
+    couleur = vec4(texelFetch(source, q, 0).r, texelFetch(source, q + ivec2(1, 0), 0).r,
+                   texelFetch(source, q + ivec2(2, 0), 0).r, texelFetch(source, q + ivec2(3, 0), 0).r);
+}
+)";
 struct ProgrammesGpu {
     bool essaye = false, ok = false;
-    GLuint blocs = 0, reduire = 0;
+    GLuint blocs = 0, reduire = 0, paquet = 0;
     GLint uPhase = -1, uSel = -1, uTaille = -1, uTailleReduire = -1, uDecalage = -1;
     sbx::gpu::Cible table;
 } gpuCommun;
@@ -234,7 +246,8 @@ bool preparerGpuCommun() {
     if (!tablesGpuValides) return false;
     g.blocs = sbx::gpu::programme(SHADER_BLOCS);
     g.reduire = sbx::gpu::programme(SHADER_REDUIRE);
-    if (!g.blocs || !g.reduire) return false;
+    g.paquet = sbx::gpu::programme(SHADER_PAQUET);
+    if (!g.blocs || !g.reduire || !g.paquet) return false;
     g.uPhase = glGetUniformLocation(g.blocs, "phase");
     g.uSel = glGetUniformLocation(g.blocs, "sel");
     g.uTaille = glGetUniformLocation(g.blocs, "taille");
@@ -272,6 +285,7 @@ public:
             sbx::gpu::Session session;
             for (auto& c : cibles_) sbx::gpu::detruireCible(c);
             for (auto& c : reduites_) sbx::gpu::detruireCible(c);
+            sbx::gpu::detruireCible(paquet_);
         }
     }
 
@@ -436,7 +450,10 @@ private:
     // ---- GPU ----
     // Deux copies de la grille : celle du CPU (g_, etat_) et celle de la carte.
     // cpuAJour_ / gpuAJour_ disent laquelle porte le dernier état ; versCpu() et
-    // versGpu() recopient à la demande.
+    // versGpu() recopient à la demande. Un aller-retour coûte cher sur un
+    // téléphone (plusieurs millisecondes pour la grille entière) : la relecture
+    // ne transporte que les matériaux quand il n'y a pas d'état local, et
+    // l'envoi ne porte que les lignes que le CPU a modifiées (miroir_).
     bool activerGpu() {
         if (!sbx::gpu::disponible()) return false;
         sbx::gpu::Session session;
@@ -447,46 +464,94 @@ private:
             const bool ok = sbx::gpu::creerCible(cibles_[0], L, hp, sbx::gpu::OCTETS4) &&
                             sbx::gpu::creerCible(cibles_[1], L, hp, sbx::gpu::OCTETS4) &&
                             sbx::gpu::creerCible(reduites_[0], l1, h1, sbx::gpu::OCTETS4) &&
-                            sbx::gpu::creerCible(reduites_[1], (l1 + 7) / 8, (h1 + 7) / 8, sbx::gpu::OCTETS4);
+                            sbx::gpu::creerCible(reduites_[1], (l1 + 7) / 8, (h1 + 7) / 8, sbx::gpu::OCTETS4) &&
+                            sbx::gpu::creerCible(paquet_, L / 4, hp, sbx::gpu::OCTETS4);
             if (!ok) {
                 for (auto& c : cibles_) sbx::gpu::detruireCible(c);
                 for (auto& c : reduites_) sbx::gpu::detruireCible(c);
+                sbx::gpu::detruireCible(paquet_);
                 return false;
             }
-            tampon_.resize(std::size_t(L) * hp * 4);
+            const std::size_t n = std::size_t(L) * hp;
+            tampon_.resize(n * 4);
+            octets_.resize(n);
+            miroir_.resize(n);
+            if (Etat) miroirEtat_.resize(n);
         }
         cpuAJour_ = true;
         gpuAJour_ = false;
+        miroirValide_ = false;
         return true;
+    }
+
+    // Envoie les lignes [y0, y1) de la grille du CPU à la carte.
+    void envoyerLignes(int y0, int y1) {
+        const int L = g_.ligne;
+        const std::size_t debut = std::size_t(y0) * L, n = std::size_t(y1 - y0) * L;
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::uint32_t e = Etat ? etat_[debut + k] : 0u;
+            tampon_[4 * k] = g_.c[debut + k];
+            tampon_[4 * k + 1] = std::uint8_t(e);
+            tampon_[4 * k + 2] = std::uint8_t(e >> 8);
+            tampon_[4 * k + 3] = std::uint8_t(e >> 16);
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, L, y1 - y0, GL_RGBA, GL_UNSIGNED_BYTE, tampon_.data());
+        std::memcpy(miroir_.data() + debut, g_.c + debut, n);
+        if (Etat) std::memcpy(miroirEtat_.data() + debut, etat_.data() + debut, n * sizeof(std::uint32_t));
     }
 
     void versGpu() {
         if (!gpu_ || gpuAJour_) return;
-        const std::size_t n = std::size_t(g_.ligne) * g_.hp;
-        for (std::size_t i = 0; i < n; ++i) {
-            const std::uint32_t e = Etat ? etat_[i] : 0u;
-            tampon_[4 * i] = g_.c[i];
-            tampon_[4 * i + 1] = std::uint8_t(e);
-            tampon_[4 * i + 2] = std::uint8_t(e >> 8);
-            tampon_[4 * i + 3] = std::uint8_t(e >> 16);
-        }
+        const int L = g_.ligne, hp = g_.hp;
         glBindTexture(GL_TEXTURE_2D, cibles_[courante_].texture);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_.ligne, g_.hp, GL_RGBA, GL_UNSIGNED_BYTE, tampon_.data());
+        if (!miroirValide_) {
+            envoyerLignes(0, hp);
+            miroirValide_ = true;
+        } else {
+            // La carte porte encore la grille du miroir : seules les lignes
+            // que le CPU a changées depuis partent.
+            auto change = [&](int y) {
+                const std::size_t d = std::size_t(y) * L;
+                return std::memcmp(g_.c + d, miroir_.data() + d, std::size_t(L)) != 0 ||
+                       (Etat && std::memcmp(etat_.data() + d, miroirEtat_.data() + d, std::size_t(L) * sizeof(std::uint32_t)) != 0);
+            };
+            for (int y = 0; y < hp; ++y) {
+                if (!change(y)) continue;
+                int fin = y + 1;
+                while (fin < hp && change(fin)) ++fin;
+                envoyerLignes(y, fin);
+                y = fin;
+            }
+        }
         gpuAJour_ = true;
     }
 
     // Demande une Session ouverte. Rend vrai si la grille vient d'être relue
-    // (tampon_ porte alors les drapeaux du dernier pas).
+    // (octets_ porte alors les drapeaux du dernier pas).
     bool versCpu() {
         if (!gpu_ || cpuAJour_) return false;
-        glBindFramebuffer(GL_FRAMEBUFFER, cibles_[courante_].cadre);
-        glReadPixels(0, 0, g_.ligne, g_.hp, GL_RGBA, GL_UNSIGNED_BYTE, tampon_.data());
-        const std::size_t n = std::size_t(g_.ligne) * g_.hp;
-        for (std::size_t i = 0; i < n; ++i) {
-            g_.c[i] = tampon_[4 * i] & 3u;
-            if (Etat) etat_[i] = std::uint32_t(tampon_[4 * i + 1]) | std::uint32_t(tampon_[4 * i + 2]) << 8 |
-                                 std::uint32_t(tampon_[4 * i + 3]) << 16;
+        const int L = g_.ligne, hp = g_.hp;
+        const std::size_t n = std::size_t(L) * hp;
+        if (Etat) {
+            glBindFramebuffer(GL_FRAMEBUFFER, cibles_[courante_].cadre);
+            glReadPixels(0, 0, L, hp, GL_RGBA, GL_UNSIGNED_BYTE, tampon_.data());
+            for (std::size_t i = 0; i < n; ++i) {
+                octets_[i] = tampon_[4 * i];
+                etat_[i] = std::uint32_t(tampon_[4 * i + 1]) | std::uint32_t(tampon_[4 * i + 2]) << 8 |
+                           std::uint32_t(tampon_[4 * i + 3]) << 16;
+            }
+            std::memcpy(miroirEtat_.data(), etat_.data(), n * sizeof(std::uint32_t));
+        } else {
+            // Quatre pixels par pixel relu : L est un multiple de 4.
+            const auto& g = gpuCommun;
+            glUseProgram(g.paquet);
+            sbx::gpu::lier(g.paquet, "source", 0, cibles_[courante_].texture);
+            sbx::gpu::dessiner(paquet_);
+            glReadPixels(0, 0, L / 4, hp, GL_RGBA, GL_UNSIGNED_BYTE, octets_.data());
         }
+        for (std::size_t i = 0; i < n; ++i) g_.c[i] = octets_[i] & 3u;
+        std::memcpy(miroir_.data(), g_.c, n);
+        miroirValide_ = true;
         cpuAJour_ = true;
         return true;
     }
@@ -536,10 +601,10 @@ private:
         versCpu();
         long cas = 0;
         for (int y = 1; y < hp - 1; ++y) {
-            const std::uint8_t* ligne = tampon_.data() + std::size_t(y) * L * 4;
+            const std::uint8_t* ligne = octets_.data() + std::size_t(y) * L;
             bool marque = false;
             for (int x = 1; x + 1 < L; ++x)
-                if (ligne[4 * x] & 4u) { leve_[std::size_t(y) * L + x] = 1; ++cas; marque = true; }
+                if (ligne[x] & 4u) { leve_[std::size_t(y) * L + x] = 1; ++cas; marque = true; }
             if (marque) lignes_[y] = 1;
         }
         return cas;
@@ -896,8 +961,10 @@ private:
 
     bool gpu_ = false, gpuDemande_ = false, cpuAJour_ = true, gpuAJour_ = false;
     int courante_ = 0;
-    sbx::gpu::Cible cibles_[2], reduites_[2];
-    std::vector<std::uint8_t> tampon_, petit_;
+    bool miroirValide_ = false;
+    sbx::gpu::Cible cibles_[2], reduites_[2], paquet_;
+    std::vector<std::uint8_t> tampon_, petit_, octets_, miroir_;
+    std::vector<std::uint32_t> miroirEtat_;
 
     grille g_{};
     std::vector<std::uint8_t> mem_, leve_, lignes_;
