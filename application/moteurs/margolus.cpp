@@ -4,7 +4,7 @@
 //   état local   non / oui      à la création   température et humidité suivent chaque pixel
 //   tuiles       non / oui      à la création   tuiles actives de 32 × 32 : ne change que le coût
 //   surface      non / oui      à chaud         l'eau qu'un jet de sable soulève va à la surface (issue #14)
-//   niveau       aucun / union / flux   à chaud  mise à niveau de l'eau (issue #24)
+//   niveau       aucun / union / flux / local   à chaud  mise à niveau de l'eau (issues #24, #65)
 //
 // Il remplace quatre anciens moteurs, qui restent disponibles comme préréglages :
 //   claude-margolus, cpp-margolus-etat, cpp-flux-tuile, claude-pression.
@@ -37,8 +37,15 @@
 // pas où de l'eau est soulevée, et à chaque passe de mise à niveau), puis
 // renvoyée si la passe l'a modifiée. Avec surface=non et niveau=aucun, aucun
 // aller-retour n'a lieu pendant le calcul.
+//
+// Niveau « local » (issue #65) : la mise à niveau est une passe de voisinage
+// (margolus_local.inc), écrite une fois pour le CPU et pour la carte. Elle ne
+// suit aucune nappe : sur GPU la grille n'est jamais relue pour elle. L'eau en
+// route vers un creux voyage sous forme de jetons invisibles ; masse_eau les
+// compte avec l'eau visible.
 #include "sbx_moteur.h"
 #include "gpu.hpp"
+#include "noyau.hpp"
 #include "../../prototypes/claude-pression/c/pression.h"
 #include "../../prototypes/claude/c/surface.h"
 
@@ -56,7 +63,9 @@
 namespace {
 
 enum { R_GPU, R_ETAT, R_TUILES, R_SURFACE, R_NIVEAU, NB_REGLAGES };
-enum { N_AUCUN, N_UNION, N_FLUX, NB_NIVEAUX };
+enum { N_AUCUN, N_UNION, N_FLUX, N_LOCAL, NB_NIVEAUX };
+// Niveau « local » : probabilité de retrait d'un pixel de surface, en seizièmes par ligne d'écart.
+enum { LOCAL_DEBIT = 4, LOCAL_SORTIE = 8 };
 
 // Paramètres numériques des passes de mise à niveau (valeurs des prototypes).
 enum { UNION_PERIODE = 4, UNION_DEBIT_DIV = 8 };
@@ -264,6 +273,63 @@ bool preparerGpuCommun() {
     return g.ok;
 }
 
+// ---- Niveau « local » : noyau commun au CPU et au GPU ----
+namespace local {
+using namespace sbx::noyau;
+
+struct Noyau {
+    const std::uint8_t* c = nullptr;  // grille de matériaux, bord compris
+    int ligne = 0;
+    isampler2D A;
+    ivec2 taille;
+    uint sel = 0;
+    int mode = 0, decalage = 0, debit = LOCAL_DEBIT, portee = 0, sortie = LOCAL_SORTIE;
+    int materiau(ivec2 p) const { return c[std::size_t(p.y) * std::size_t(ligne) + std::size_t(p.x)]; }
+#define SBX_NOYAU(...) __VA_ARGS__
+#include "margolus_local.inc"
+#undef SBX_NOYAU
+};
+
+const char* const TEXTE =
+#define SBX_NOYAU(...) #__VA_ARGS__
+#include "margolus_local.inc"
+#undef SBX_NOYAU
+    ;
+const char* const DECLARATIONS =
+    "uniform sampler2D grille; uniform isampler2D A; uniform ivec2 taille; uniform uint sel;"
+    "uniform int mode; uniform int decalage; uniform int debit; uniform int portee; uniform int sortie;\n"
+    "int materiau(ivec2 p) { return int(texelFetch(grille, p, 0).r * 255.0 + 0.5) & 3; }";
+// Passe de la grille : applique les retraits et les dépôts du pas. Un pixel
+// d'eau déposé prend l'état d'une eau neuve (température `chaleur`, sèche).
+const char* const PRINCIPAL_GRILLE = R"(
+uniform float chaleur;
+out vec4 couleur;
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 moi = texelFetch(grille, p, 0);
+    int e = evenementGrille(p);
+    if (e < 0) couleur = vec4(float(int(moi.r * 255.0 + 0.5) & 3) / 255.0, moi.gba);
+    else if (e == 1) couleur = vec4(1.0 / 255.0, chaleur, 0.0, 0.0);
+    else couleur = vec4(0.0, moi.gba);
+}
+)";
+
+struct Programmes {
+    bool essaye = false, ok = false;
+    GLuint aux = 0, grille = 0;
+} programmes;
+
+// À appeler dans une Session.
+bool preparerProgrammes() {
+    auto& p = programmes;
+    if (p.essaye) return p.ok;
+    p.essaye = true;
+    p.aux = compilerPasse(DECLARATIONS, TEXTE, "passeAux");
+    p.grille = sbx::gpu::programme((std::string(DECLARATIONS) + "\n" + TEXTE + PRINCIPAL_GRILLE).c_str());
+    return p.ok = p.aux && p.grille;
+}
+} // namespace local
+
 class Monde {
 public:
     virtual ~Monde() = default;
@@ -274,6 +340,7 @@ public:
     virtual int inspecter(int x, int y, SbxPixel* p) = 0;
     virtual void statistique(char* texte, int taille) = 0;
     virtual int reglage(int indice, int nouveau) = 0;
+    virtual std::int64_t masseEau() = 0;
 };
 
 template <bool Etat, bool Tuiles>
@@ -286,6 +353,10 @@ public:
             for (auto& c : cibles_) sbx::gpu::detruireCible(c);
             for (auto& c : reduites_) sbx::gpu::detruireCible(c);
             sbx::gpu::detruireCible(paquet_);
+        }
+        if (aux_.cibles[0].texture) {
+            sbx::gpu::Session session;
+            aux_.detruireGpu();
         }
     }
 
@@ -316,6 +387,7 @@ public:
         niveau_ = valeurs[R_NIVEAU];
         if (niveau_ == N_UNION && !preparerUnion()) return false;
         if (niveau_ == N_FLUX) preparerFlux();
+        if (niveau_ == N_LOCAL) preparerLocal();
         gpuDemande_ = valeurs[R_GPU] != 0;
         gpu_ = gpuDemande_ && activerGpu();
         return true;
@@ -352,6 +424,8 @@ public:
                     dernierePasse_ = pas;
                 }
                 compteFlux_ = derniersTransferts_ ? FLUX_PERIODE_ACTIVE : FLUX_PERIODE_REPOS;
+            } else if (niveau_ == N_LOCAL) {
+                pasLocal(pas);
             }
         }
         // Le temps d'un pas comprend le calcul de la carte, pas seulement son envoi.
@@ -398,6 +472,7 @@ public:
         char morceau[64];
         if (niveau_ == N_UNION) { std::snprintf(morceau, sizeof morceau, "PIXELS DEPLACES %ld", deplaces_); t = morceau; }
         if (niveau_ == N_FLUX) { std::snprintf(morceau, sizeof morceau, "FLUX %llu", transferts_); t = morceau; }
+        if (niveau_ == N_LOCAL && !auxSurCarte_) { std::snprintf(morceau, sizeof morceau, "EAU EN TRANSIT %ld", transit_); t = morceau; }
         if (Tuiles) {
             std::snprintf(morceau, sizeof morceau, "%sTUILES %.0f%%", t.empty() ? "" : "  ",
                           100.0 * visitees_ / double(colonnes_ * rangees_));
@@ -421,6 +496,7 @@ public:
                 gpuDemande_ = false;
                 if (gpu_) {
                     relire();
+                    rapatrierAux();
                     gpu_ = false;
                     // La carte n'a pas tenu les tuiles à jour : tout réveiller.
                     for (auto& a : actives_) std::fill(a.begin(), a.end(), std::uint8_t(1));
@@ -434,8 +510,10 @@ public:
             return surface_;
         case R_NIVEAU:
             if (v >= 0 && v < NB_NIVEAUX && v != niveau_ && (v != N_UNION || preparerUnion())) {
+                if (niveau_ == N_LOCAL) viderJetons();
                 if (v == N_FLUX) { preparerFlux(); compteFlux_ = 1; }
                 else fileFlux_.clear();
+                if (v == N_LOCAL) preparerLocal();
                 niveau_ = v;
                 calme_ = false;
             }
@@ -444,8 +522,141 @@ public:
         return -1;
     }
 
+    // Eau visible et eau en transit (jetons du niveau « local »).
+    std::int64_t masseEau() override {
+        relire();
+        rapatrierAux();
+        std::int64_t n = 0;
+        const std::size_t taille = std::size_t(g_.ligne) * g_.hp;
+        for (std::size_t i = 0; i < taille; ++i) n += g_.c[i] == EAU;
+        for (const auto& a : aux_.lu) n += a.w != 0;
+        return n;
+    }
+
 private:
     int indice(int x, int y) const { return (y + 1) * g_.ligne + (x + 1); }
+
+    // ---- niveau « local » (margolus_local.inc) ----
+    void preparerLocal() {
+        if (aux_.w == 0) aux_.creer(g_.ligne, g_.hp);
+    }
+
+    // Nombre de pas pendant lesquels une nappe se souvient d'un creux, et donc
+    // plus long chemin d'eau le long duquel deux surfaces se mettent à niveau.
+    int porteeLocale() const { return std::clamp((g_.w + g_.h) / 2, 256, 4096); }
+
+    // Ramène le champ et les jetons en mémoire s'ils sont sur la carte.
+    void rapatrierAux() {
+        if (!auxSurCarte_) return;
+        sbx::gpu::Session session;
+        aux_.versCpu();
+        auxSurCarte_ = false;
+        transit_ = 0;
+        for (const auto& a : aux_.lu) transit_ += a.w != 0;
+    }
+
+    // Un pas de la passe locale, après les blocs.
+    void pasLocal(std::uint32_t pas) {
+        const int L = g_.ligne, hp = g_.hp;
+        const bool evenement = (pas & 1u) == 0;
+        const std::uint32_t sel = hash32(sel_du_pas(graine_, pas) ^ 0x6c6f6361u);
+        const int decalage = int((pas >> 1) & 1u);
+        if (gpu_ && local::preparerProgrammes() && (aux_.cibles[0].texture || aux_.creerGpu())) {
+            versGpu();
+            if (!auxSurCarte_) { aux_.versGpu(); auxSurCarte_ = true; }
+            const GLuint progs[2] = {local::programmes.aux, evenement ? local::programmes.grille : 0u};
+            for (int k = 0; k < 2; ++k) {
+                const GLuint p = progs[k];
+                if (!p) continue;
+                glUseProgram(p);
+                sbx::gpu::lier(p, "grille", 0, cibles_[courante_].texture);
+                sbx::gpu::lier(p, "A", 1, aux_.texture());
+                glUniform2i(glGetUniformLocation(p, "taille"), L, hp);
+                glUniform1ui(glGetUniformLocation(p, "sel"), sel);
+                glUniform1i(glGetUniformLocation(p, "mode"), evenement ? 0 : 1);
+                glUniform1i(glGetUniformLocation(p, "decalage"), decalage);
+                glUniform1i(glGetUniformLocation(p, "debit"), LOCAL_DEBIT);
+                glUniform1i(glGetUniformLocation(p, "portee"), porteeLocale());
+                glUniform1i(glGetUniformLocation(p, "sortie"), LOCAL_SORTIE);
+                if (k == 1) glUniform1f(glGetUniformLocation(p, "chaleur"), Etat ? 180.0f / 255.0f : 0.0f);
+                sbx::gpu::dessiner(k == 0 ? aux_.cibles[1 - aux_.courante] : cibles_[1 - courante_]);
+            }
+            aux_.echanger(true);
+            if (evenement) { courante_ = 1 - courante_; cpuAJour_ = false; }
+            return;
+        }
+        versCpu();
+        rapatrierAux();
+        local::Noyau k;
+        k.c = g_.c; k.ligne = L;
+        k.A = aux_.cpu();
+        k.taille = local::ivec2(L, hp);
+        k.sel = sel; k.mode = evenement ? 0 : 1; k.decalage = decalage;
+        k.portee = porteeLocale();
+        sbx::noyau::passer(aux_, [&k](local::ivec2 p) { return k.passeAux(p); });
+        if (evenement) {
+            changementsLocal_.clear();
+            const int w = g_.w, h = g_.h;
+#ifdef _OPENMP
+            #pragma omp parallel
+#endif
+            {
+                std::vector<int> miens;
+#ifdef _OPENMP
+                #pragma omp for schedule(static) nowait
+#endif
+                for (int y = 1; y <= h; ++y)
+                    for (int x = 1; x <= w; ++x) {
+                        const int e = k.evenementGrille(local::ivec2(x, y));
+                        if (e >= 0) miens.push_back((y * L + x) * 2 + e);
+                    }
+#ifdef _OPENMP
+                #pragma omp critical
+#endif
+                changementsLocal_.insert(changementsLocal_.end(), miens.begin(), miens.end());
+            }
+            for (const int ch : changementsLocal_) {
+                const int cell = ch >> 1;
+                const bool eau = (ch & 1) != 0;
+                g_.c[cell] = eau ? EAU : AIR;
+                transit_ += eau ? -1 : 1;
+                if (Etat && eau) etat_[cell] = emballer(180, 0);
+                if (Tuiles) reveiller(cell % L, cell / L);
+            }
+            if (!changementsLocal_.empty()) gpuAJour_ = false;
+        }
+        aux_.echanger(false);
+    }
+
+    // En quittant le niveau « local », l'eau en transit redevient visible : chaque
+    // jeton est posé dans l'air le plus proche au-dessus de lui, sinon dans le
+    // premier air trouvé en remontant la grille.
+    void viderJetons() {
+        if (aux_.w == 0) return;
+        relire();
+        rapatrierAux();
+        const int L = g_.ligne, w = g_.w, h = g_.h;
+        auto poser = [&](int cell) {
+            g_.c[cell] = EAU;
+            if (Etat) etat_[cell] = emballer(180, 0);
+            if (Tuiles) reveiller(cell % L, cell / L);
+            gpuAJour_ = false;
+            calme_ = false;
+        };
+        for (int y = 1; y <= h; ++y)
+            for (int x = 1; x <= w; ++x) {
+                if (aux_.lu[std::size_t(y) * L + x].w == 0) continue;
+                int cible = -1;
+                for (int r = y; r >= 1 && cible < 0; --r)
+                    if (g_.c[r * L + x] == AIR) cible = r * L + x;
+                for (int r = h; r >= 1 && cible < 0; --r)
+                    for (int i = 1; i <= w && cible < 0; ++i)
+                        if (g_.c[r * L + i] == AIR) cible = r * L + i;
+                if (cible >= 0) poser(cible);
+            }
+        std::fill(aux_.lu.begin(), aux_.lu.end(), local::ivec4(0));
+        transit_ = 0;
+    }
 
     // ---- GPU ----
     // Deux copies de la grille : celle du CPU (g_, etat_) et celle de la carte.
@@ -578,7 +789,8 @@ private:
         sbx::gpu::dessiner(cibles_[1 - courante_]);
         courante_ = 1 - courante_;
         cpuAJour_ = false;
-        if (!surface_ && niveau_ == N_AUCUN) return 0;
+        // Sans passe du CPU à servir (surface, union, flux), rien n'est relu.
+        if (!surface_ && niveau_ != N_UNION && niveau_ != N_FLUX) return 0;
 
         // Drapeaux du pas : deux réductions, puis quelques centaines de pixels relus.
         glUseProgram(g.reduire);
@@ -966,6 +1178,12 @@ private:
     std::vector<std::uint8_t> tampon_, petit_, octets_, miroir_;
     std::vector<std::uint32_t> miroirEtat_;
 
+    // Niveau « local » : champ et jetons, en mémoire ou sur la carte.
+    sbx::noyau::Champ aux_;
+    bool auxSurCarte_ = false;
+    long transit_ = 0;
+    std::vector<int> changementsLocal_;
+
     grille g_{};
     std::vector<std::uint8_t> mem_, leve_, lignes_;
     std::vector<std::uint32_t> etat_;
@@ -1000,8 +1218,8 @@ private:
 const char* const NON_OUI[] = {"non", "oui"};
 const char* const L_ETAT[] = {"SANS", "AVEC"};
 const char* const L_NON_OUI[] = {"NON", "OUI"};
-const char* const NIVEAUX[] = {"aucun", "union", "flux"};
-const char* const L_NIVEAUX[] = {"AUCUN", "UNION-FIND", "FLUX"};
+const char* const NIVEAUX[] = {"aucun", "union", "flux", "local"};
+const char* const L_NIVEAUX[] = {"AUCUN", "UNION-FIND", "FLUX", "LOCAL"};
 const char* const L_GPU[] = {"NON", "OUI"};
 const SbxReglage REGLAGES[NB_REGLAGES] = {
     {"gpu", "GPU", 2, NON_OUI, L_GPU, 1},
@@ -1045,6 +1263,7 @@ void materiaux(void* p, std::uint8_t* o) { static_cast<Monde*>(p)->materiaux(o);
 int inspecter(void* p, int x, int y, SbxPixel* px) { return static_cast<Monde*>(p)->inspecter(x, y, px); }
 void statistique(void* p, char* t, int n) { static_cast<Monde*>(p)->statistique(t, n); }
 int reglage(void* p, int i, int v) { return static_cast<Monde*>(p)->reglage(i, v); }
+std::int64_t masseEau(void* p) { return static_cast<Monde*>(p)->masseEau(); }
 
 } // namespace
 
@@ -1052,6 +1271,6 @@ extern "C" const SbxMoteur sbx_moteur_margolus = {
     "margolus", "MARGOLUS", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
     NB_REGLAGES, REGLAGES, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
-    "union : periode 4, debit 1/8 ; flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas)",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage
+    "union : periode 4, debit 1/8 ; flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; local : retrait 2/16 par ligne d'ecart, un pas sur deux",
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau
 };

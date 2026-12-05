@@ -226,7 +226,9 @@ int main(int argc, char** argv) {
     // ou passe de surface coupées), désignés par la configuration équivalente.
     for (const char* id : {"margolus:gpu=non+etat=non+tuiles=non+surface=non+niveau=aucun",
                            "margolus:gpu=non+etat=oui+tuiles=non+surface=oui+niveau=aucun",
-                           "margolus:gpu=non+etat=oui+tuiles=oui+surface=oui+niveau=aucun", "pixels:niveau=aucun"})
+                           "margolus:gpu=non+etat=oui+tuiles=oui+surface=oui+niveau=aucun",
+                           // Niveau « local » (issue #65) : mêmes empreintes quel que soit le nombre de fils, et sur GPU.
+                           "margolus:gpu=non+etat=oui+tuiles=oui+surface=non+niveau=local", "pixels:niveau=aucun"})
         deterministes.push_back(id);
 
     if (ecrit) {

@@ -8,7 +8,7 @@ Un moteur par modèle physique ; ses variantes sont des réglages (issue [#33](h
 
 | Moteur | Modèle | Réglages | Source |
 |---|---|---|---|
-| `margolus` | blocs de Margolus 2 × 2, table de transitions | `gpu` non / oui · `etat` non / oui · `tuiles` non / oui · `surface` non / oui · `niveau` aucun / union / flux | [`moteurs/margolus.cpp`](moteurs/margolus.cpp), règle dans `prototypes/claude/c/sim.h` |
+| `margolus` | blocs de Margolus 2 × 2, table de transitions | `gpu` non / oui · `etat` non / oui · `tuiles` non / oui · `surface` non / oui · `niveau` aucun / union / flux / local | [`moteurs/margolus.cpp`](moteurs/margolus.cpp), règle dans `prototypes/claude/c/sim.h` |
 | `pixels` | solveur par pixels avec état local | `niveau` aucun / nappes / vases | [`moteurs/pixels.cpp`](moteurs/pixels.cpp), `implementations/cpp-sdl2`, `implementations/vases-communicants` |
 | `lbm` | Lattice Boltzmann à surface libre, sable en pixels | `cadence` x1 / x2 / x4 · `viscosite` faible / moyenne / forte | [`moteurs/lbm.c`](moteurs/lbm.c), `prototypes/claude-lbm` |
 | `mpm-biphasique` | eau et sable sur points matériels, contraintes élastoplastiques et traînée | grille physique de 72 × 42 mailles au maximum | [moteur MPM](moteurs/mpm.cpp) |
@@ -25,7 +25,7 @@ Réglages du moteur `margolus` :
 | `etat` (état local) | `non`, `oui` | à la création du monde | avec : température et humidité suivent chaque pixel ; ne change pas la grille de matériaux |
 | `tuiles` (tuiles actives de 32 × 32) | `non`, `oui` | à la création du monde | ne change pas la grille, seulement le coût |
 | `surface` (passe de surface, issue #14) | `non`, `oui` | à chaud | l’eau qu’un jet de sable soulève va à la surface du bassin |
-| `niveau` (mise à niveau de l’eau, issue #24) | `aucun`, `union` (nappes par union-find, période 4, débit 1/8), `flux` (flux par segments avec inertie, période 8 ou 32 au repos, débit 1/8) | à chaud | l’eau d’une même nappe se met à niveau ; la passe est suspendue quand elle n’a rien déplacé et qu’aucun pixel n’a changé de ligne depuis (une passe de sûreté tous les 64 pas) |
+| `niveau` (mise à niveau de l’eau, issue #24) | `aucun`, `union` (nappes par union-find, période 4, débit 1/8), `flux` (flux par segments avec inertie, période 8 ou 32 au repos, débit 1/8), `local` (expérience de l’issue #65 : passe de voisinage identique sur CPU et sur GPU, sans relecture de la grille ; l’eau en route voyage sous forme de jetons invisibles ; mise à niveau beaucoup plus lente que `union`, voir #65) | à chaud | l’eau d’une même nappe se met à niveau ; la passe est suspendue quand elle n’a rien déplacé et qu’aucun pixel n’a changé de ligne depuis (une passe de sûreté tous les 64 pas) |
 
 Réglage du moteur `pixels` (issue #44) :
 
