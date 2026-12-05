@@ -16,6 +16,8 @@
 // Réglage :
 //   gpu          non / oui       à chaud   passes calculées par la carte graphique
 #include "noyau.hpp"
+#include "sillage_pixels.hpp"
+#include "volumes_cellules.h"
 
 #include <cstdio>
 #include <cstring>
@@ -26,11 +28,15 @@ namespace {
 using namespace sbx::noyau;
 
 enum { R_GPU, NB_REGLAGES };
-// Pression : une itération fine, une correction sur NIVEAUX grilles de plus en
-// plus grossières (cycle en V), une itération fine. Itérations de chaque
+// Pression : CYCLES fois par pas, une itération fine, une correction sur NIVEAUX
+// grilles de plus en plus grossières (cycle en V), une itération fine. Avec un
+// seul cycle la pression suit l'eau avec un pas de retard : une eau remuée
+// rebondit sans fin et reste détendue (niveau trop haut d'un pixel et plus
+// autour d'un corps immergé). Itérations de chaque
 // niveau : LISSAGE_DESCENTE avant de passer au suivant, LISSAGE_FOND sur le
 // plus grossier, LISSAGE_MONTEE après avoir reçu sa correction.
 const int NIVEAUX = 4;
+const int CYCLES = 2;
 const int LISSAGE_FIN = 1, LISSAGE_DESCENTE = 1, LISSAGE_FOND = 8, LISSAGE_MONTEE = 2;
 const int GRAVITE = 24;  // 1/1024 de maille par pas², appliquée aux faces sous de l'eau
 const int AMORTI = 6;   // les vitesses perdent 1/64 par pas
@@ -99,7 +105,7 @@ std::uint32_t hacher(std::uint32_t x) {
 
 class Monde {
 public:
-    ~Monde() { couperGpu(false); }
+    ~Monde() { couperGpu(false); sbx_liberer_volumes(volumes_); }
 
     bool initialiser(const SbxScene& s, const int* v) {
         static const int defaut[NB_REGLAGES] = {0};
@@ -144,6 +150,7 @@ public:
             if (!gpu_) { pasCpu(); continue; }
             passe(P_VITESSES, v_);
             passe(P_SECOND, p_);
+            for (int cycle = 0; cycle < CYCLES; ++cycle) {
             for (int k = 0; k < 2 * LISSAGE_FIN; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
             passeNiveau(P_RESTREINDRE_FIN, niv_[0], nullptr, nullptr);
             for (int l = 0; l < NIVEAUX; ++l) {
@@ -161,13 +168,14 @@ public:
             // La correction du premier niveau arrive avec la première demi-itération fine.
             passeNiveau(P_PROLONGER_FIN_DAMIER0, p_, nullptr, &niv_[0]);
             for (int k = 1; k < 2 * LISSAGE_FIN; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
+            }
             passe(P_PROJECTION, v_);
+            sel_ = hacher(std::uint32_t(pas_) * 2654435761u ^ graine_);
             axe_ = int(pas_ & 1);
             passe(P_TRANSPORT, m_);
             axe_ = 1 - axe_;
             passe(P_TRANSPORT, m_);
             phase_ = (pas_ & 1) ? 3 : 0;
-            sel_ = hacher(std::uint32_t(pas_) * 2654435761u ^ graine_);
             passe(P_SABLE, m_);
         }
         if (gpu_) glFinish();
@@ -206,19 +214,87 @@ public:
                 imageAJour_ = true;
             }
             for (std::size_t i = 0; i < n; ++i) sortie[i] = image_[4 * i];
+            sbx_marquer_corps(volumes_, sortie);
             return;
         }
         for (std::size_t i = 0; i < n; ++i) {
             const ivec4& c = m_.lu[i];
             sortie[i] = std::uint8_t(c.x ? c.x : c.y >= UNITE / 2 ? SBX_EAU : SBX_AIR);
         }
+        sbx_marquer_corps(volumes_, sortie);
+    }
+
+    // ---- Personnages ----
+    // Les corps occupent des mailles entières, fermées comme de la roche. Le
+    // déplacement de ce qu'ils chassent est fait sur le CPU, maille par maille
+    // (une maille part avec toute son eau) ; sur la carte, les matières sont
+    // relues avant et renvoyées après. Pour ce calcul, une maille libre qui
+    // porte de l'eau, même un film, est de l'eau : rien ne se perd sous un corps.
+    // Ce que les volumes voient d'une maille : l'eau à partir d'une demi-maille,
+    // comme à l'écran. Un film plus mince compte pour de l'air ; il reste dans
+    // sa maille, même recouverte par un corps, et s'échange avec ce qui arrive.
+    int matiereEntiere(int i) const { const ivec4& c = m_.lu[std::size_t(i)]; return c.x ? c.x : c.y >= UNITE / 2 ? SBX_EAU : SBX_AIR; }
+    void poser(int i, ivec4 v) { m_.lu[std::size_t(i)] = v; if (!gpu_) m_.ecrit[std::size_t(i)] = v; }
+    void deplacer(int de, int vers) {
+        const ivec4 arrive = m_.lu[std::size_t(de)];
+        poser(de, m_.lu[std::size_t(vers)]);
+        poser(vers, arrive);
+        poses_.push_back(vers);
+    }
+    // Les volumes se déplacent par mailles entières, alors qu'une maille de
+    // surface n'est souvent qu'en partie pleine. Posée au fond pour boucher un
+    // trou, elle y laisserait une poche que l'eau voisine, presque pleine, ne
+    // sait pas combler : chaque maille posée se complète sur celle du dessus,
+    // de proche en proche, et le manque remonte jusqu'à la surface.
+    void tasser() {
+        std::sort(poses_.begin(), poses_.end(), std::greater<int>());
+        for (int i : poses_) {
+            for (int k = i; k >= w_; k -= w_) {
+                const ivec4 moi = m_.lu[std::size_t(k)];
+                const ivec4 haut = m_.lu[std::size_t(k - w_)];
+                if (moi.x != 0 || moi.y <= 0 || moi.y >= UNITE || haut.x != 0 || haut.y <= 0) break;
+                const int appoint = std::min(UNITE - moi.y, haut.y);
+                poser(k, ivec4(0, moi.y + appoint, 0, 0));
+                poser(k - w_, ivec4(0, haut.y - appoint, 0, 0));
+            }
+        }
+        poses_.clear();
+    }
+    void renvoyer() {
+        imageAJour_ = false;
+        if (!gpu_) return;
+        sbx::gpu::Session session;
+        m_.versGpu();
+        cpuAJour_ = true;
+    }
+    int occuper(const SbxBande* b, int n) {
+        relire();
+        static const SbxAccesCellules acces{
+            [](void* p, int i) { return static_cast<Monde*>(p)->matiereEntiere(i); },
+            [](void* p, int de, int vers) { static_cast<Monde*>(p)->deplacer(de, vers); },
+            [](void* p, int i, int bloque) { auto* m = static_cast<Monde*>(p); m->poser(i, ivec4(bloque ? SBX_ROCHE : 0, m->m_.lu[std::size_t(i)].y, 0, 0)); }};
+        poses_.clear();
+        const int accepte = sbx_volumes_cellules(&volumes_, w_, h_, b, n, &acces, this);
+        tasser();
+        if (accepte) renvoyer();
+        return accepte;
+    }
+    void remuer(const SbxContactEau* contacts, int n) {
+        if (n <= 0) return;
+        relire();
+        for (int k = 0; k < n; ++k)
+            sbx::sillagePixels(w_, h_, contacts[k],
+                [&](int x, int y) { return matiereEntiere(y * w_ + x); },
+                [&](int x, int y, int nx, int ny) { deplacer(y * w_ + x, ny * w_ + nx); });
+        poses_.clear();
+        renvoyer();
     }
 
     int inspecter(int x, int y, SbxPixel* px) {
         if (x < 0 || y < 0 || x >= w_ || y >= h_) return 0;
         relire();
         const ivec4 c = m_.lu[std::size_t(y) * w_ + x];
-        px->materiau = std::uint8_t(c.x ? c.x : c.y >= UNITE / 2 ? SBX_EAU : SBX_AIR);
+        px->materiau = std::uint8_t(sbx_case_occupee(volumes_, y * w_ + x) ? SBX_CORPS : c.x ? c.x : c.y >= UNITE / 2 ? SBX_EAU : SBX_AIR);
         px->a_etat = 0; px->temperature = 0; px->humidite = 0;
         return 1;
     }
@@ -354,6 +430,7 @@ private:
                     });
                 }
             };
+            for (int cycle = 0; cycle < CYCLES; ++cycle) {
             lisserFin();
             for (int l = 0; l < NIVEAUX; ++l) {
                 ivec4* n = niv_[l].lu.data();
@@ -379,14 +456,15 @@ private:
                 for (int x = x0; x < x1; ++x) pr[std::size_t(y) * w_ + x] = k.passeProlongerFin(ivec2(x, y));
             });
             lisserFin();
+            }
         }
         { Noyau k = noyau(); passer(v_, calcul_, [&](ivec2 p) { return k.passeProjection(p); }); v_.echanger(false); }
+        sel_ = hacher(std::uint32_t(pas_) * 2654435761u ^ graine_);
         axe_ = int(pas_ & 1);
         { Noyau k = noyau(); passer(m_, calcul_, [&](ivec2 p) { return k.passeTransport(p); }); m_.echanger(false); }
         axe_ = 1 - axe_;
         { Noyau k = noyau(); passer(m_, calcul_, [&](ivec2 p) { return k.passeTransport(p); }); m_.echanger(false); }
         phase_ = (pas_ & 1) ? 3 : 0;
-        sel_ = hacher(std::uint32_t(pas_) * 2654435761u ^ graine_);
         {
             Noyau k = noyau();
             ivec4* a = m_.lu.data();
@@ -474,6 +552,8 @@ private:
     Tuiles brut_, zone_, calcul_, precedente_;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, imageAJour_ = false;
     sbx::gpu::Cible image8_;
+    SbxVolumesCellules* volumes_ = nullptr;
+    std::vector<int> poses_;  // mailles où un volume vient de poser de l'eau
     std::vector<std::uint8_t> image_;
 };
 
@@ -494,6 +574,8 @@ int inspecter(void* p, int x, int y, SbxPixel* px) { return monde(p)->inspecter(
 void statistique(void* p, char* t, int n) { monde(p)->statistique(t, n); }
 int reglage(void* p, int i, int v) { return monde(p)->reglage(i, v); }
 std::int64_t masseEau(void* p) { return monde(p)->eau(); }
+void remuer(void* p, const SbxContactEau* c, int n) { monde(p)->remuer(c, n); }
+int occuper(void* p, const SbxBande* b, int n) { return monde(p)->occuper(b, n); }
 
 const char* const NON_OUI[] = {"non", "oui"};
 const char* const L_NON_OUI[] = {"NON", "OUI"};
@@ -508,6 +590,7 @@ const SbxPrereglage PREREGLAGES[] = {{"grille-fluide", "FLUIDE SUR GRILLE", V_DE
 extern "C" const SbxMoteur sbx_moteur_grille = {
     "grille", "GRILLE", SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
-    "grille MAC ; 1024 unites d eau par maille ; gravite 24/1024 ; vitesse max 960/1024 ; pression : multigrille, 4 niveaux grossiers, 2 iterations fines par pas ; amorti 1/64",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau
+    "grille MAC ; 1024 unites d eau par maille ; gravite 24/1024 ; vitesse max 960/1024 ; pression : multigrille, 2 cycles de 4 niveaux grossiers et 2 iterations fines par pas ; amorti 1/64",
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr,
+    remuer, occuper
 };

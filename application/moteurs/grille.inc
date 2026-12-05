@@ -6,7 +6,9 @@
 SBX_NOYAU(
 
 const int PLEIN = 1024;
+const int PMAX = 4194304;   // plafond de la pression : une poche sans issue ne la fait pas monter sans fin
 const int DEMI = 512;
+const int CHASSE = 256;      // eau qu'un grain posé rend par pas, au plus
 const int VIDE = 64;        // en dessous, une maille compte comme sèche pour le transport
 const int VMAX = 960;       // moins d'une maille par pas
 const int SABLE = 2;
@@ -25,12 +27,18 @@ ivec4 pression(ivec2 p) {
     if (!dedans(p)) return ivec4(0, 0, 2, 0);
     return texelFetch(P, p, 0);
 }
-// Paroi pour l'eau : la roche, et le sable posé (sur du sable ou de la roche).
-// Un grain qui tombe laisse passer l'eau : il descend dans l'eau sans la soulever.
+// Sable posé : sur du sable ou de la roche. Un grain qui tombe laisse passer
+// l'eau, il descend dans l'eau sans la soulever. Une fois posé il prend toute
+// la place de sa maille : elle ne peut plus contenir d'eau, et celle qui s'y
+// trouve est chassée vers les voisines (passeSecondMembre). Le niveau monte
+// alors du volume du sable.
+bool pose(ivec2 p, ivec4 m) { return m.x == SABLE && matiere(p + ivec2(0, 1)).x != 0; }
+int contenance(ivec2 p, ivec4 m) { return pose(p, m) ? 0 : PLEIN; }
+// Paroi pour l'eau : la roche, et le sable posé qui n'a plus d'eau à rendre.
 bool ferme(ivec2 p) {
-    int m = matiere(p).x;
-    if (m == ROCHE) return true;
-    return m == SABLE && matiere(p + ivec2(0, 1)).x != 0;
+    ivec4 m = matiere(p);
+    if (m.x == ROCHE) return true;
+    return m.y <= 0 && pose(p, m);
 }
 int part(int v, int k) { return v >= 0 ? v >> k : -((-v) >> k); }
 uint hacher(uint x) {
@@ -104,6 +112,14 @@ ivec4 passeSecondMembre(ivec2 p) {
     ivec4 v = vitesse(p);
     int divergence = vitesse(p + ivec2(1, 0)).x - v.x + vitesse(p + ivec2(0, 1)).y - v.y;
     int cible = part(moi.y - PLEIN, 2);
+    // Un grain posé rend son eau. Elle passe de grain mouillé en grain mouillé
+    // jusqu'au bord du tas ; le sable sec reste une paroi.
+    if (pose(p, moi)) {
+        // Poche de sable mouillé sans issue : la pression a atteint son plafond,
+        // on repart de zéro au lieu de la laisser pousser sur une paroi.
+        if (pression(p).x >= PMAX) return ivec4(0, 0, 2, 0);
+        cible = min(moi.y, CHASSE);
+    }
     return ivec4(pression(p).x, divergence - cible, 1, 0);
 }
 
@@ -124,7 +140,7 @@ ivec4 passePression(ivec2 p) {
     int somme = (a.z == 1 ? a.x : 0) + (b.z == 1 ? b.x : 0) + (c.z == 1 ? c.x : 0) + (d.z == 1 ? d.x : 0) - moi.y * 16;
     int cible = (n == 0 || somme <= 0) ? 0 : somme / n;
     int ecart = cible - moi.x;
-    return ivec4(max(moi.x + ecart + part(ecart * (omega - 256), 8), 0), moi.y, 1, 0);
+    return ivec4(clamp(moi.x + ecart + part(ecart * (omega - 256), 8), 0, PMAX), moi.y, 1, 0);
 }
 
 // ---- Correction de la pression par des grilles plus grossières (multigrille) ----
@@ -155,6 +171,7 @@ ivec4 apportFin(ivec2 p) {
     int r = somme - n * moi.x;
     // Une pression retenue à zéro (l'eau se détache) n'a rien à corriger.
     if (moi.x == 0 && r < 0) r = 0;
+    if (moi.x >= PMAX && r > 0) r = 0;
     return ivec4(r, n, a.z == 1 ? 1 : 0, c.z == 1 ? 1 : 0);
 }
 // La même chose pour une maille d'un niveau grossier.
@@ -229,11 +246,20 @@ ivec4 passeProlonger(ivec2 p) {
     if (moi.z <= 0) return moi;
     return ivec4(moi.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, moi.y, moi.z, moi.w);
 }
-// ... et celle du premier niveau à la pression, qui reste positive.
+// ... et celle du premier niveau à la pression, qui reste positive. Une maille
+// sans pression qui a encore de la place (second membre positif : l'eau y est
+// détendue ou s'y détache) ne reçoit pas de correction : les grilles grossières
+// ne savent pas qu'elle ne résiste pas, et la mettre sous pression arrêterait
+// l'eau qui retombe au lieu de la laisser se retasser. L'itération fine qui
+// suit lui rend sa pression si ses voisines en ont assez.
+int recevoir(ivec4 moi, int correction) {
+    if (moi.x == 0 && moi.y > 0 && correction > 0) return 0;
+    return clamp(moi.x + correction, 0, PMAX);
+}
 ivec4 passeProlongerFin(ivec2 p) {
     ivec4 moi = pression(p);
     if (moi.z != 1) return moi;
-    return ivec4(max(moi.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, 0), moi.y, moi.z, moi.w);
+    return ivec4(recevoir(moi, texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x), moi.y, moi.z, moi.w);
 }
 
 // Sur la carte, la même prolongation et la demi-itération du damier 0 qui la
@@ -241,7 +267,7 @@ ivec4 passeProlongerFin(ivec2 p) {
 ivec4 pressionRecue(ivec2 p) {
     ivec4 c = pression(p);
     if (c.z != 1) return c;
-    return ivec4(max(c.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, 0), c.y, c.z, c.w);
+    return ivec4(recevoir(c, texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x), c.y, c.z, c.w);
 }
 ivec4 passeProlongerFinDamier0(ivec2 p) {
     ivec4 moi = pressionRecue(p);
@@ -254,7 +280,7 @@ ivec4 passeProlongerFinDamier0(ivec2 p) {
     int somme = (a.z == 1 ? a.x : 0) + (b.z == 1 ? b.x : 0) + (c.z == 1 ? c.x : 0) + (d.z == 1 ? d.x : 0) - moi.y * 16;
     int cible = (n == 0 || somme <= 0) ? 0 : somme / n;
     int ecart = cible - moi.x;
-    return ivec4(max(moi.x + ecart + part(ecart * (omega - 256), 8), 0), moi.y, 1, 0);
+    return ivec4(clamp(moi.x + ecart + part(ecart * (omega - 256), 8), 0, PMAX), moi.y, 1, 0);
 }
 
 // ---- Passe 4 : la pression corrige les vitesses ----
@@ -280,20 +306,32 @@ int traverse(int c, int autre, int suite, ivec2 derriere, ivec2 amont, ivec2 ava
     ivec4 a = matiere(aval);
     if (d.y <= 0 || ferme(amont) || ferme(aval)) return 0;
     ivec4 r = matiere(derriere);
-    int fd = min(d.y, PLEIN);
-    int fa = min(a.y, PLEIN);
+    int cd = contenance(amont, d);
+    int ca = contenance(aval, a);
+    // Entre deux grains posés et mouillés l'eau circule : celle du cœur d'un
+    // tas rejoint ainsi son bord.
+    if (cd == 0 && ca == 0 && a.y > 0) ca = PLEIN;
+    int fd = min(d.y, cd);
+    int fa = min(a.y, ca);
     bool bord = a.y < VIDE || r.y < VIDE || ferme(derriere);
+    // Arrondi tiré au sort, le même pour les deux mailles de la face : sans
+    // lui, une vitesse faible ne transporte rien (moins d'une unité par pas) et
+    // une eau un peu détendue ne se retasse jamais.
+    int alea = int(hacher(uint((amont.y + aval.y) * taille.x * 2 + amont.x + aval.x) ^ sel) & 1023u);
     int flux;
-    if (bord) {
-        flux = ((fa * c) >> 10) + max((((PLEIN - fa) * c) >> 10) - (PLEIN - fd), 0);
-        if (d.y > PLEIN) flux += ((d.y - PLEIN) * c) >> 10;
+    // L'eau chassée par un grain posé sort au volume que la vitesse demande,
+    // si peu qu'il en reste : la pression a compté ce volume.
+    if (cd == 0) flux = c;
+    else if (bord) {
+        flux = ((fa * c + alea) >> 10) + max((((ca - fa) * c) >> 10) - (cd - fd), 0);
+        if (d.y > cd) flux += ((d.y - cd) * c) >> 10;
     } else {
-        flux = (d.y * c) >> 10;
+        flux = (d.y * c + alea) >> 10;
     }
     // La maille aval ne reçoit que ce qu'elle peut contenir, compte tenu de ce
     // qu'elle laisse elle-même partir (`suite` : vitesse à sa face opposée,
     // positive quand l'eau en sort).
-    int place = PLEIN - a.y + (suite > 0 ? (fa * suite) >> 10 : 0);
+    int place = ca - a.y + (suite > 0 ? (fa * suite) >> 10 : 0);
     if (suite < 0) place = place >> 1;
     flux = min(flux, max(place, 0));
     return min(flux, autre > 0 ? d.y >> 1 : d.y);
@@ -322,8 +360,8 @@ ivec4 passeTransport(ivec2 p) {
 // Un grain seul dans son bloc part parfois en diagonale (une fois sur quatre
 // dans l'air, trois fois sur quatre dans l'eau : il s'éloigne de la pile au
 // lieu de tomber le long de sa paroi) ; sinon il tombe dans la maille libre du
-// dessous, sinon il glisse en diagonale (talus à 45°). L'eau ne bouge pas avec lui : elle
-// reste dans sa maille (le sable posé sous l'eau garde de l'eau entre ses grains).
+// dessous, sinon il glisse en diagonale (talus à 45°). L'eau ne bouge pas avec lui : le grain
+// arrivé dans une maille d'eau la chasse ensuite par la pression (contenance).
 ivec4 passeSable(ivec2 p) {
     ivec4 moi = matiere(p);
     ivec2 b = p - ivec2((p.x - phase) & 1, (p.y - (phase >> 1)) & 1);
