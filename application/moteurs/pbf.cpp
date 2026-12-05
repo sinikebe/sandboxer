@@ -21,11 +21,13 @@
 //   particule    grosse / fine   à la création   environ 320 ou 640 particules dans la largeur du
 //                                              monde (jamais plus d'une par pixel)
 #include "noyau.hpp"
+#include "volumes_cellules.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <vector>
 
 namespace {
 
@@ -128,7 +130,7 @@ std::uint32_t hacher(std::uint32_t x) {
 
 class Monde {
 public:
-    ~Monde() { couperGpu(false); }
+    ~Monde() { couperGpu(false); sbx_liberer_volumes(volumes_); }
 
     bool initialiser(const SbxScene& sc, const int* v) {
         static const int defaut[NB_REGLAGES] = {0, 0};
@@ -246,6 +248,80 @@ public:
 
     SbxGrille grille() const { return {gw_, gh_}; }
 
+    // Corps des personnages et des objets : leurs pixels deviennent des parois
+    // (valeur SBX_CORPS dans la texture des solides). Le sable recouvert est
+    // reposé à côté par le code commun aux moteurs à mailles ; les particules
+    // recouvertes sont reposées dans les cases libres les plus proches, en
+    // passant par l'eau : derrière un corps qui avance, sinon à la surface. Le
+    // niveau monte donc du volume du corps. S'il n'y a pas assez de cases
+    // libres dans le bassin, le placement est refusé et rien ne change.
+    int occuper(const SbxBande* b, int n) {
+        if (n < 0 || (n > 0 && !b)) return 0;
+        if (!volumes_ && n == 0) return 1;
+        sbx::gpu::Session session;
+        versCpu();
+        const std::size_t pixels = std::size_t(w_) * h_;
+        prevu_.assign(pixels, 0);
+        bool change = false;
+        for (int k = 0; k < n; ++k) {
+            if (b[k].y < 0 || b[k].y >= h_) continue;
+            for (int x = std::max(0, b[k].x0); x < std::min(w_, b[k].x1); ++x) {
+                const std::size_t i = std::size_t(b[k].y) * w_ + x;
+                const bool deja = sbx_case_occupee(volumes_, int(i)) != 0;
+                if (!deja && s_.lu[i].x == SBX_ROCHE) continue;
+                prevu_[i] = 1;
+                change |= !deja;
+            }
+        }
+        // Particules recouvertes par les pixels qui entrent dans un corps.
+        chassees_.clear();
+        if (change) {
+            for (int i = 0; i < nombre_; ++i) {
+                const vec4& p = x_.lu[std::size_t(i)];
+                if (p.x < 0.0f) continue;
+                const int px = std::min(w_ - 1, int(p.x * float(e_))), py = std::min(h_ - 1, int(p.y * float(e_)));
+                const std::size_t c = std::size_t(py) * w_ + px;
+                if (prevu_[c] && !sbx_case_occupee(volumes_, int(c))) chassees_.push_back(i);
+            }
+        }
+        if (!chassees_.empty() && !trouverPlaces()) return 0;
+        static const SbxAccesCellules acces{
+            [](void* p, int i) { const int m = static_cast<Monde*>(p)->s_.lu[std::size_t(i)].x; return m == SBX_SABLE || m == SBX_ROCHE ? m : int(SBX_AIR); },
+            [](void* p, int de, int vers) { auto& t = static_cast<Monde*>(p)->s_.lu; std::swap(t[std::size_t(de)], t[std::size_t(vers)]); },
+            [](void* p, int i, int bloque) { static_cast<Monde*>(p)->s_.lu[std::size_t(i)] = ivec4(bloque ? int(SBX_CORPS) : 0, 0, 0, 0); }};
+        if (!sbx_volumes_cellules(&volumes_, w_, h_, b, n, &acces, this)) return 0;
+        for (std::size_t k = 0; k < chassees_.size(); ++k) {
+            const int c = places_[k];
+            x_.lu[std::size_t(chassees_[k])] = vec4(float(c % gw_) + 0.5f, float(c / gw_) + 0.5f, 0.0f, 0.0f);
+        }
+        versGpu();
+        return 1;
+    }
+
+    // Sillage : les particules proches du point de contact reçoivent un peu
+    // de la vitesse du personnage, vers l'avant et vers le haut.
+    void remuer(const SbxContactEau* contacts, int n) {
+        if (n <= 0) return;
+        sbx::gpu::Session session;
+        versCpu();
+        bool touche = false;
+        for (int k = 0; k < n; ++k) {
+            const SbxContactEau& c = contacts[k];
+            const float cx = (float(c.x) + 0.5f) / float(e_), cy = (float(c.y) + 0.5f) / float(e_);
+            const float r = std::max(1.5f, float(c.rayon) / float(e_));
+            for (int i = 0; i < nombre_; ++i) {
+                vec4& p = x_.lu[std::size_t(i)];
+                if (p.x < 0.0f) continue;
+                const float dx = p.x - cx, dy = p.y - cy;
+                if (dx * dx + dy * dy > r * r) continue;
+                p.z += 0.25f * float(c.sens);
+                p.w -= 0.15f;
+                touche = true;
+            }
+        }
+        if (touche) versGpu();
+    }
+
     void statistique(char* t, int n) {
         if (demande_) std::snprintf(t, std::size_t(n), "PARTICULES %d  %s", nombre_, gpu_ ? sbx::gpu::description() : sbx::gpu::disponible() ? "GPU REFUSE" : sbx::gpu::description());
         else std::snprintf(t, std::size_t(n), "PARTICULES %d", nombre_);
@@ -263,6 +339,61 @@ public:
     }
 
 private:
+    // Copies du CPU à jour avant de toucher aux particules ou aux solides.
+    void versCpu() {
+        if (!gpu_) return;
+        x_.versCpu();
+        s_.versCpu();
+        cpuAJour_ = true;
+    }
+    void versGpu() {
+        if (gpu_) { x_.versGpu(); s_.versGpu(); }
+        grilleAJour_ = imageAJour_ = false;
+    }
+    // Une case libre par particule chassée : parcours en largeur depuis les
+    // cases des particules chassées, à travers l'eau, sans traverser une paroi
+    // ni le corps prévu. Faux s'il n'y en a pas assez.
+    bool trouverPlaces() {
+        const std::size_t cases = std::size_t(gw_) * gh_;
+        occupees_.assign(cases, 0);
+        for (int i = 0; i < nombre_; ++i) {
+            const vec4& p = x_.lu[std::size_t(i)];
+            if (p.x < 0.0f) continue;
+            occupees_[std::size_t(std::min(gh_ - 1, int(p.y))) * gw_ + std::min(gw_ - 1, int(p.x))] = 1;
+        }
+        auto bouchee = [&](int c) {
+            const std::size_t i = std::size_t(std::min(h_ - 1, (c / gw_) * e_ + e_ / 2)) * w_ + std::min(w_ - 1, (c % gw_) * e_ + e_ / 2);
+            // 2 : paroi, sable ou corps déjà en place ; 1 : pixel qui entre dans le corps ; 0 : libre.
+            if (s_.lu[i].x == SBX_ROCHE || s_.lu[i].x == SBX_SABLE) return 2;
+            if (!prevu_[i]) return 0;
+            return sbx_case_occupee(volumes_, int(i)) ? 2 : 1;
+        };
+        vues_.assign(cases, 0);
+        file_.clear();
+        places_.clear();
+        for (int i : chassees_) {
+            const vec4& p = x_.lu[std::size_t(i)];
+            const int c = std::min(gh_ - 1, int(p.y)) * gw_ + std::min(gw_ - 1, int(p.x));
+            if (!vues_[std::size_t(c)]) { vues_[std::size_t(c)] = 1; file_.push_back(c); }
+        }
+        for (std::size_t j = 0; j < file_.size() && places_.size() < chassees_.size(); ++j) {
+            const int c = file_[j], cx = c % gw_, cy = c / gw_;
+            const int voisines[4] = {cy > 0 ? c - gw_ : -1, cx > 0 ? c - 1 : -1, cx + 1 < gw_ ? c + 1 : -1, cy + 1 < gh_ ? c + gw_ : -1};
+            // Vers le bas d'abord : une place sous la surface plutôt qu'au-dessus.
+            for (int k = 3; k >= 0; --k) {
+                const int v = voisines[k];
+                if (v < 0 || vues_[std::size_t(v)]) continue;
+                const int etat = bouchee(v);
+                if (etat == 2) continue;
+                vues_[std::size_t(v)] = 1;
+                // À travers l'eau et à travers les pixels qui entrent dans le corps.
+                if (etat == 1 || occupees_[std::size_t(v)]) file_.push_back(v);
+                else if (places_.size() < chassees_.size()) places_.push_back(v);
+            }
+        }
+        return places_.size() >= chassees_.size();
+    }
+
     void uniformes(GLuint p, GLuint q) {
         sbx::gpu::lier(p, "X", 0, x_.texture());
         sbx::gpu::lier(p, "Q", 1, q);
@@ -428,6 +559,9 @@ private:
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, grilleAJour_ = false, imageAJour_ = false;
     sbx::gpu::Cible image8_;
     std::vector<std::uint8_t> image_;
+    SbxVolumesCellules* volumes_ = nullptr;
+    std::vector<std::uint8_t> prevu_, occupees_, vues_;
+    std::vector<int> chassees_, places_, file_;
 };
 
 Monde* monde(void* p) { return static_cast<Monde*>(p); }
@@ -448,6 +582,8 @@ void statistique(void* p, char* t, int n) { monde(p)->statistique(t, n); }
 int reglage(void* p, int i, int v) { return monde(p)->reglage(i, v); }
 std::int64_t masseEau(void* p) { return monde(p)->eau(); }
 SbxGrille grillePhysique(void* p) { return monde(p)->grille(); }
+void remuer(void* p, const SbxContactEau* c, int n) { monde(p)->remuer(c, n); }
+int occuper(void* p, const SbxBande* b, int n) { return monde(p)->occuper(b, n); }
 
 const char* const NON_OUI[] = {"non", "oui"};
 const char* const L_NON_OUI[] = {"NON", "OUI"};
@@ -466,5 +602,6 @@ extern "C" const SbxMoteur sbx_moteur_pbf = {
     "pbf", "PBF", 0, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "noyau de rayon 2 particules ; gravite 0.02 px ; vitesse max 0.8 particule par pas ; 4 iterations de densite ; 320 ou 640 particules dans la largeur",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, grillePhysique
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, grillePhysique, nullptr,
+    remuer, occuper
 };

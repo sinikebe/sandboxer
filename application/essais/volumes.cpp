@@ -354,6 +354,8 @@ int main(int argc, char** argv) {
     int nombre = 0, indisponibles = 0;
     const bool gpu = argc == 2 && !std::strcmp(argv[1], "--exiger-gpu");
     for (const auto& c : sbx::matrice()) {
+        // Vue de dessus : pas de coupe verticale où plonger un corps.
+        if (c.moteur->capacites & SBX_VUE_DESSUS) continue;
         if (gpu) {
             bool demande = false;
             for (int i = 0; i < c.moteur->nb_reglages; ++i)
