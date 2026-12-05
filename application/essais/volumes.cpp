@@ -349,21 +349,28 @@ bool essai(const sbx::Configuration& c, bool exigerGpu, int& indisponibles) {
 }
 } // namespace
 int main(int argc, char** argv) {
-    sbx_fixer_fils(1);
+    const int fils = sbx_fils();
     bool ok = true;
     int nombre = 0, indisponibles = 0;
+    // --exiger-gpu : seulement les configurations avec le réglage gpu en marche,
+    // et l'échec si la carte manque. --sans-gpu : toutes les autres. Les deux
+    // ensemble couvrent la matrice ; sans argument, tout est essayé d'un coup.
     const bool gpu = argc == 2 && !std::strcmp(argv[1], "--exiger-gpu");
+    const bool sansGpu = argc == 2 && !std::strcmp(argv[1], "--sans-gpu");
     for (const auto& c : sbx::matrice()) {
         // Vue de dessus : pas de coupe verticale où plonger un corps.
         if (c.moteur->capacites & SBX_VUE_DESSUS) continue;
-        if (gpu) {
+        if (gpu || sansGpu) {
             bool demande = false;
             for (int i = 0; i < c.moteur->nb_reglages; ++i)
                 if (!std::strcmp(c.moteur->reglages[i].id, "gpu")) demande = c.valeurs[i] != 0;
-            if (!demande) continue;
+            if (demande != gpu) continue;
         } else if (argc == 2 && c.id() != argv[1])
             continue;
         ++nombre;
+        // Un moteur déterministe donne la même grille quel que soit le nombre
+        // de fils : il les prend tous, le résultat de l'essai n'en dépend pas.
+        sbx_fixer_fils(c.moteur->capacites & SBX_DETERMINISTE ? fils : 1);
         ok &= essai(c, gpu, indisponibles);
     }
     std::printf("%d configurations de déplacement de volume vérifiées, %d GPU indisponibles\n",

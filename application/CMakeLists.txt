@@ -158,7 +158,9 @@ include(CTest)
 if(BUILD_TESTING AND NOT EMSCRIPTEN)
   add_executable(essai-volumes essais/volumes.cpp)
   target_link_libraries(essai-volumes PRIVATE sbx_moteurs)
-  add_test(NAME volumes COMMAND essai-volumes)
+  # Les configurations avec le réglage gpu en marche sont longues en rendu
+  # logiciel : l'intégration continue les lance à part (essai-volumes --exiger-gpu).
+  add_test(NAME volumes COMMAND essai-volumes --sans-gpu)
   add_executable(essai-personnages essais/personnages.cpp)
   target_link_libraries(essai-personnages PRIVATE sbx_moteurs)
   add_test(NAME personnages COMMAND essai-personnages)
