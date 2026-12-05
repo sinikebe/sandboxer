@@ -34,13 +34,14 @@ const int NIVEAUX = 4;
 const int LISSAGE_FIN = 1, LISSAGE_DESCENTE = 1, LISSAGE_FOND = 8, LISSAGE_MONTEE = 2;
 const int GRAVITE = 24;  // 1/1024 de maille par pas², appliquée aux faces sous de l'eau
 const int AMORTI = 6;   // les vitesses perdent 1/64 par pas
+static_assert(LISSAGE_MONTEE >= 1, "la passe de la carte qui prolonge fait aussi une iteration");
 const int OMEGA = 256;  // relaxation de la pression sur la grille fine : 256/256, Gauss-Seidel simple
 const int UNITE = 1024;  // eau d'une maille pleine
 
 struct Noyau {
     isampler2D M, V, P, C, G;
     ivec2 taille, centre, tailleC;
-    int gravite = GRAVITE, amorti = AMORTI, omega = OMEGA, damier = 0, axe = 0, phase = 0, rayon = 0, depot = 0;
+    int gravite = GRAVITE, amorti = AMORTI, omega = OMEGA, damier = 0, axe = 0, phase = 0, rayon = 0, depot = 0, prolonge = 0;
     uint sel = 0;
 #define SBX_NOYAU(...) __VA_ARGS__
 #include "grille.inc"
@@ -55,16 +56,22 @@ const char* const TEXTE =
 const char* const DECLARATIONS =
     "uniform isampler2D M; uniform isampler2D V; uniform isampler2D P; uniform isampler2D C; uniform isampler2D G;"
     "uniform ivec2 taille; uniform ivec2 centre; uniform ivec2 tailleC;"
-    "uniform int gravite; uniform int amorti; uniform int omega; uniform int damier; uniform int axe; uniform int phase; uniform int rayon; uniform int depot; uniform uint sel;";
+    "uniform int gravite; uniform int amorti; uniform int omega; uniform int damier; uniform int axe; uniform int phase; uniform int rayon; uniform int depot; uniform int prolonge; uniform uint sel;";
 
 enum { P_VITESSES, P_SECOND, P_JACOBI, P_PROJECTION, P_TRANSPORT, P_SABLE, P_DEPOT, P_IMAGE,
-       P_RESTREINDRE_FIN, P_RESTREINDRE, P_LISSER, P_PROLONGER, P_PROLONGER_FIN, NB_PASSES };
+       P_RESTREINDRE_FIN, P_RESTREINDRE, P_LISSER_DEUX, P_PROLONGER_FIN_DAMIER0, NB_PASSES };
 const char* const FONCTIONS[NB_PASSES] = {"passeVitesses", "passeSecondMembre", "passePression", "passeProjection",
                                           "passeTransport", "passeSable", "passeDepot", "passeImage",
-                                          "passeRestreindreFin", "passeRestreindre", "passeLisser", "passeProlonger", "passeProlongerFin"};
+                                          "passeRestreindreFin", "passeRestreindre", "passeLisserDeux", "passeProlongerFinDamier0"};
+// Emplacements des uniformes, demandés une fois par programme (les redemander
+// à chaque passe coûte sur les pilotes de téléphone).
+enum { U_TAILLE_C, U_TAILLE, U_CENTRE, U_GRAVITE, U_AMORTI, U_OMEGA, U_DAMIER, U_AXE, U_PHASE, U_RAYON, U_DEPOT, U_PROLONGE, U_SEL, NB_UNIFORMES };
+const char* const UNIFORMES[NB_UNIFORMES] = {"tailleC", "taille", "centre", "gravite", "amorti", "omega", "damier", "axe", "phase", "rayon", "depot", "prolonge", "sel"};
+const char* const TEXTURES[5] = {"M", "V", "P", "C", "G"};
 struct Programmes {
     bool essaye = false, ok = false;
     GLuint p[NB_PASSES] = {};
+    GLint u[NB_PASSES][NB_UNIFORMES] = {};
 } programmes;
 
 bool preparerProgrammes() {
@@ -72,7 +79,14 @@ bool preparerProgrammes() {
     if (g.essaye) return g.ok;
     g.essaye = true;
     g.ok = true;
-    for (int i = 0; i < NB_PASSES; ++i) g.ok &= (g.p[i] = compilerPasse(DECLARATIONS, TEXTE, FONCTIONS[i], i == P_IMAGE ? OCTETS : ENTIERS)) != 0;
+    for (int i = 0; i < NB_PASSES; ++i) {
+        g.ok &= (g.p[i] = compilerPasse(DECLARATIONS, TEXTE, FONCTIONS[i], i == P_IMAGE ? OCTETS : ENTIERS)) != 0;
+        if (!g.p[i]) continue;
+        glUseProgram(g.p[i]);
+        for (int k = 0; k < NB_UNIFORMES; ++k) g.u[i][k] = glGetUniformLocation(g.p[i], UNIFORMES[k]);
+        // Chaque texture garde la même unité dans toutes les passes.
+        for (int k = 0; k < 5; ++k) glUniform1i(glGetUniformLocation(g.p[i], TEXTURES[k]), k);
+    }
     return g.ok;
 }
 
@@ -134,14 +148,19 @@ public:
             passeNiveau(P_RESTREINDRE_FIN, niv_[0], nullptr, nullptr);
             for (int l = 0; l < NIVEAUX; ++l) {
                 if (l > 0) passeNiveau(P_RESTREINDRE, niv_[l], &niv_[l - 1], nullptr);
-                for (int k = 0; k < 2 * (l + 1 < NIVEAUX ? LISSAGE_DESCENTE : LISSAGE_FOND); ++k) { couleur_ = k & 1; passeNiveau(P_LISSER, niv_[l], &niv_[l], nullptr); }
+                for (int k = 0; k < (l + 1 < NIVEAUX ? LISSAGE_DESCENTE : LISSAGE_FOND); ++k) passeNiveau(P_LISSER_DEUX, niv_[l], &niv_[l], nullptr);
             }
             for (int l = NIVEAUX - 2; l >= 0; --l) {
-                passeNiveau(P_PROLONGER, niv_[l], &niv_[l], &niv_[l + 1]);
-                for (int k = 0; k < 2 * LISSAGE_MONTEE; ++k) { couleur_ = k & 1; passeNiveau(P_LISSER, niv_[l], &niv_[l], nullptr); }
+                // La première itération de la remontée reçoit en même temps la
+                // correction du niveau plus grossier.
+                prolonge_ = 1;
+                passeNiveau(P_LISSER_DEUX, niv_[l], &niv_[l], &niv_[l + 1]);
+                prolonge_ = 0;
+                for (int k = 1; k < LISSAGE_MONTEE; ++k) passeNiveau(P_LISSER_DEUX, niv_[l], &niv_[l], nullptr);
             }
-            passeNiveau(P_PROLONGER_FIN, p_, nullptr, &niv_[0]);
-            for (int k = 0; k < 2 * LISSAGE_FIN; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
+            // La correction du premier niveau arrive avec la première demi-itération fine.
+            passeNiveau(P_PROLONGER_FIN_DAMIER0, p_, nullptr, &niv_[0]);
+            for (int k = 1; k < 2 * LISSAGE_FIN; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
             passe(P_PROJECTION, v_);
             axe_ = int(pas_ & 1);
             passe(P_TRANSPORT, m_);
@@ -181,7 +200,7 @@ public:
             if (!imageAJour_) {
                 sbx::gpu::Session session;
                 glUseProgram(programmes.p[P_IMAGE]);
-                uniformes(programmes.p[P_IMAGE]);
+                uniformes(P_IMAGE, niv_[0], niv_[0]);
                 sbx::gpu::dessiner(image8_);
                 sbx::gpu::relire(image8_, image_.data());
                 imageAJour_ = true;
@@ -235,36 +254,33 @@ private:
         k.axe = axe_; k.phase = phase_; k.sel = sel_; k.omega = omega_; k.damier = couleur_; k.amorti = AMORTI;
         return k;
     }
-    void uniformes(GLuint p) {
-        sbx::gpu::lier(p, "M", 0, m_.texture());
-        sbx::gpu::lier(p, "V", 1, v_.texture());
-        sbx::gpu::lier(p, "P", 2, p_.texture());
-        sbx::gpu::lier(p, "C", 3, niv_[0].texture());
-        sbx::gpu::lier(p, "G", 4, niv_[0].texture());
-        glUniform2i(glGetUniformLocation(p, "tailleC"), niv_[0].w, niv_[0].h);
-        glUniform2i(glGetUniformLocation(p, "taille"), w_, h_);
-        glUniform2i(glGetUniformLocation(p, "centre"), centre_.x, centre_.y);
-        glUniform1i(glGetUniformLocation(p, "gravite"), GRAVITE);
-        glUniform1i(glGetUniformLocation(p, "amorti"), AMORTI);
-        glUniform1i(glGetUniformLocation(p, "omega"), omega_);
-        glUniform1i(glGetUniformLocation(p, "damier"), couleur_);
-        glUniform1i(glGetUniformLocation(p, "axe"), axe_);
-        glUniform1i(glGetUniformLocation(p, "phase"), phase_);
-        glUniform1i(glGetUniformLocation(p, "rayon"), rayon_);
-        glUniform1i(glGetUniformLocation(p, "depot"), depot_);
-        glUniform1ui(glGetUniformLocation(p, "sel"), sel_);
-    }
-    // Une passe de la correction multigrille sur la carte : `c` est le niveau lu
-    // (texture C), `g` le niveau plus grossier (texture G).
-    void passeNiveau(int laquelle, Champ& sortie, const Champ* c, const Champ* g) {
-        const GLuint p = programmes.p[laquelle];
-        glUseProgram(p);
-        uniformes(p);
-        if (c) {
-            sbx::gpu::lier(p, "C", 3, c->texture());
-            glUniform2i(glGetUniformLocation(p, "tailleC"), c->w, c->h);
+    // Textures et uniformes d'une passe : `c` est le niveau lu (texture C), `g`
+    // le niveau plus grossier (texture G).
+    void uniformes(int laquelle, const Champ& c, const Champ& g) {
+        const GLuint textures[5] = {m_.texture(), v_.texture(), p_.texture(), c.texture(), g.texture()};
+        for (int k = 0; k < 5; ++k) {
+            glActiveTexture(GLenum(GL_TEXTURE0 + k));
+            glBindTexture(GL_TEXTURE_2D, textures[k]);
         }
-        if (g) sbx::gpu::lier(p, "G", 4, g->texture());
+        const GLint* u = programmes.u[laquelle];
+        glUniform2i(u[U_TAILLE_C], c.w, c.h);
+        glUniform2i(u[U_TAILLE], w_, h_);
+        glUniform2i(u[U_CENTRE], centre_.x, centre_.y);
+        glUniform1i(u[U_GRAVITE], GRAVITE);
+        glUniform1i(u[U_AMORTI], AMORTI);
+        glUniform1i(u[U_OMEGA], omega_);
+        glUniform1i(u[U_DAMIER], couleur_);
+        glUniform1i(u[U_AXE], axe_);
+        glUniform1i(u[U_PHASE], phase_);
+        glUniform1i(u[U_RAYON], rayon_);
+        glUniform1i(u[U_DEPOT], depot_);
+        glUniform1i(u[U_PROLONGE], prolonge_);
+        glUniform1ui(u[U_SEL], sel_);
+    }
+    // Une passe de la correction multigrille sur la carte.
+    void passeNiveau(int laquelle, Champ& sortie, const Champ* c, const Champ* g) {
+        glUseProgram(programmes.p[laquelle]);
+        uniformes(laquelle, c ? *c : niv_[0], g ? *g : niv_[0]);
         sbx::gpu::dessiner(sortie.cibles[1 - sortie.courante]);
         sortie.echanger(true);
         cpuAJour_ = false;
@@ -394,9 +410,8 @@ private:
     // Une passe, écrite dans `sortie`, sur la carte ou sur le CPU.
     void passe(int laquelle, Champ& sortie) {
         if (gpu_) {
-            const GLuint p = programmes.p[laquelle];
-            glUseProgram(p);
-            uniformes(p);
+            glUseProgram(programmes.p[laquelle]);
+            uniformes(laquelle, niv_[0], niv_[0]);
             sbx::gpu::dessiner(sortie.cibles[1 - sortie.courante]);
             sortie.echanger(true);
             cpuAJour_ = false;
@@ -446,7 +461,7 @@ private:
         cpuAJour_ = true;
     }
 
-    int w_ = 0, h_ = 0, omega_ = 256, couleur_ = 0, rayon_ = 0, depot_ = 0, axe_ = 0, phase_ = 0;
+    int w_ = 0, h_ = 0, omega_ = 256, couleur_ = 0, prolonge_ = 0, rayon_ = 0, depot_ = 0, axe_ = 0, phase_ = 0;
     std::uint32_t graine_ = 1, sel_ = 0;
     long pas_ = 0;
     ivec2 centre_;

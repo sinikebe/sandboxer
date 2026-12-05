@@ -194,6 +194,35 @@ ivec4 passeLisser(ivec2 p) {
               + (moi.w >> 8) * niveau(p + ivec2(0, -1)).x + (ba.w >> 8) * ba.x;
     return ivec4(divs(somme, moi.z), moi.y, moi.z, moi.w);
 }
+// Sur la carte, une itération entière en une seule passe (chaque passe coûte
+// cher sur un téléphone, quelle que soit sa taille) : même résultat que les deux
+// demi-itérations, damier 0 puis damier 1. Avec prolonge = 1 la passe ajoute
+// d'abord la correction du niveau plus grossier, comme passeProlonger.
+ivec4 niveauRecu(ivec2 p) {
+    ivec4 c = niveau(p);
+    if (prolonge == 0 || c.z <= 0) return c;
+    return ivec4(c.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, c.y, c.z, c.w);
+}
+// Correction d'une maille après la demi-itération du damier 0.
+int apresDamier0(ivec2 p) {
+    ivec4 moi = niveauRecu(p);
+    if (moi.z <= 0 || ((p.x + p.y) & 1) != 0) return moi.x;
+    ivec4 dr = niveauRecu(p + ivec2(1, 0));
+    ivec4 ba = niveauRecu(p + ivec2(0, 1));
+    int somme = moi.y + (moi.w & 255) * niveauRecu(p + ivec2(-1, 0)).x + (dr.w & 255) * dr.x
+              + (moi.w >> 8) * niveauRecu(p + ivec2(0, -1)).x + (ba.w >> 8) * ba.x;
+    return divs(somme, moi.z);
+}
+ivec4 passeLisserDeux(ivec2 p) {
+    ivec4 moi = niveau(p);
+    if (moi.z <= 0) return moi;
+    if (((p.x + p.y) & 1) == 0) return ivec4(apresDamier0(p), moi.y, moi.z, moi.w);
+    int lienDroite = niveau(p + ivec2(1, 0)).w & 255;
+    int lienBas = niveau(p + ivec2(0, 1)).w >> 8;
+    int somme = moi.y + (moi.w & 255) * apresDamier0(p + ivec2(-1, 0)) + lienDroite * apresDamier0(p + ivec2(1, 0))
+              + (moi.w >> 8) * apresDamier0(p + ivec2(0, -1)) + lienBas * apresDamier0(p + ivec2(0, 1));
+    return ivec4(divs(somme, moi.z), moi.y, moi.z, moi.w);
+}
 // La correction du niveau plus grossier s'ajoute à celle de ce niveau...
 ivec4 passeProlonger(ivec2 p) {
     ivec4 moi = niveau(p);
@@ -205,6 +234,27 @@ ivec4 passeProlongerFin(ivec2 p) {
     ivec4 moi = pression(p);
     if (moi.z != 1) return moi;
     return ivec4(max(moi.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, 0), moi.y, moi.z, moi.w);
+}
+
+// Sur la carte, la même prolongation et la demi-itération du damier 0 qui la
+// suit, en une seule passe.
+ivec4 pressionRecue(ivec2 p) {
+    ivec4 c = pression(p);
+    if (c.z != 1) return c;
+    return ivec4(max(c.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, 0), c.y, c.z, c.w);
+}
+ivec4 passeProlongerFinDamier0(ivec2 p) {
+    ivec4 moi = pressionRecue(p);
+    if (moi.z != 1 || ((p.x + p.y) & 1) != 0) return moi;
+    ivec4 a = pressionRecue(p + ivec2(-1, 0));
+    ivec4 b = pressionRecue(p + ivec2(1, 0));
+    ivec4 c = pressionRecue(p + ivec2(0, -1));
+    ivec4 d = pressionRecue(p + ivec2(0, 1));
+    int n = (a.z != 2 ? 1 : 0) + (b.z != 2 ? 1 : 0) + (c.z != 2 ? 1 : 0) + (d.z != 2 ? 1 : 0);
+    int somme = (a.z == 1 ? a.x : 0) + (b.z == 1 ? b.x : 0) + (c.z == 1 ? c.x : 0) + (d.z == 1 ? d.x : 0) - moi.y * 16;
+    int cible = (n == 0 || somme <= 0) ? 0 : somme / n;
+    int ecart = cible - moi.x;
+    return ivec4(max(moi.x + ecart + part(ecart * (omega - 256), 8), 0), moi.y, 1, 0);
 }
 
 // ---- Passe 4 : la pression corrige les vitesses ----

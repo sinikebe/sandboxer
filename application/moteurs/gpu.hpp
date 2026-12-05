@@ -139,6 +139,8 @@ struct SbxGl {
 #define X(r, n, p) r (SBX_GL_APPEL *n) p;
     SBX_GL_FONCTIONS(X)
 #undef X
+    // Facultative (OpenGL ES 3.0 ; OpenGL 4.3 sur Windows) : nulle si absente.
+    void (SBX_GL_APPEL *InvalidateFramebuffer)(GLenum, GLsizei, const GLenum*);
 };
 extern SbxGl sbx_gl;
 #define glGetError sbx_gl.GetError

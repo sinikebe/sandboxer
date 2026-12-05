@@ -255,6 +255,7 @@ bool chargerFonctions() {
 #define X(r, n, p) complet &= (sbx_gl.n = reinterpret_cast<decltype(sbx_gl.n)>(fonction("gl" #n))) != nullptr;
     SBX_GL_FONCTIONS(X)
 #undef X
+    sbx_gl.InvalidateFramebuffer = reinterpret_cast<decltype(sbx_gl.InvalidateFramebuffer)>(fonction("glInvalidateFramebuffer"));
     return complet;
 #endif
 }
@@ -419,6 +420,15 @@ void lier(GLuint prog, const char* nom, int unite, GLuint texture) {
 void dessiner(const Cible& c) {
     glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
     glViewport(0, 0, c.largeur, c.hauteur);
+    // Le triangle couvre toute la cible : dire au pilote que l'ancien contenu
+    // ne sert plus. Les cartes de téléphone (rendu par tuiles) évitent ainsi
+    // de le recharger avant chaque passe.
+    static const GLenum attache = GL_COLOR_ATTACHMENT0;
+#if defined(__EMSCRIPTEN__)
+    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &attache);
+#else
+    if (sbx_gl.InvalidateFramebuffer) sbx_gl.InvalidateFramebuffer(GL_FRAMEBUFFER, 1, &attache);
+#endif
     glBindVertexArray(vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
