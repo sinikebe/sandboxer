@@ -1,4 +1,5 @@
 #pragma once
+#include "../multiphase/wake.hpp"
 #include "../multiphase/fluid_grid.hpp"
 #include "../multiphase/grain_brush.hpp"
 #include "../multiphase/particle_raster.hpp"
@@ -33,7 +34,7 @@ class World {
     // Restrict each CIC basis function to the open pieces of its cell visible
     // from the marker. Renormalise both the weights and their derivatives.
     template <class F> void stencil(Vec p, F visit) const {
-        if (!domain.hasRock) {
+        if (!domain.boundaries()) {
             multi::cic(domain, p, visit);
             return;
         }
@@ -217,6 +218,32 @@ class World {
         // The bulk bed uses coarse grains. Thin unsupported layers need smaller
         // grains to collapse and slide past each other under the water load.
         grains.load(s, rock, gravity, 2, 5);
+    }
+    void updateBodies() {
+        grains.updateBodies(domain, gravity);
+        for (auto &p : liquid) {
+            const double y = p.pos.y;
+            domain.projectOutside(p.pos);
+            p.energy += p.mass * gravity * (y - p.pos.y);
+        }
+        mesh.replace(multi::FluidGrid(domain, 0.));
+        nodes.resize(mesh.size());
+        scratch.resize(mesh.size());
+        coefficient.resize(mesh.faces.size());
+        nearRock.assign(domain.initial.size(), 0);
+        for (int k = 0; k < int(nearRock.size()); ++k)
+            if (domain.initial[k].count[SBX_ROCHE] || domain.occupiedFraction(k) > 1e-8)
+                domain.cellsNear(domain.centre(k), 1., [&](int j) { nearRock[j] = 1; });
+        raster.updateGeometry(domain);
+        dirty = needsIndex = true;
+    }
+    void wake(SbxContactEau c) {
+        const multi::Wake wake(domain, c);
+        for (auto &p : liquid) {
+            const Vec du = wake.delta(p.pos, p.velocity);
+            p.energy += wake.work(p.velocity, du, p.mass);
+            p.velocity += du;
+        }
     }
     void step() {
         if (!liquid.empty()) {

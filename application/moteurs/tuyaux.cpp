@@ -364,5 +364,5 @@ extern "C" const SbxMoteur sbx_moteur_tuyaux = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "vue de dessus ; 256 unites par niveau ; eau 16 niveaux, sable 24 niveaux par pixel de scene ; talus 0.625 ; gain des tuyaux 5/16",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, masseSable,
-    reliefEau, nuances
+    nullptr, nullptr, reliefEau, nuances
 };

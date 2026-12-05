@@ -10,7 +10,8 @@
 //            l'eau avance d'une case et garde son état.
 // Sans la passe (aucun), l'eau ne s'aplanit que par sa surface, très lentement.
 // Préréglages : cpp-pixels (nappes) et cpp-vases (vases).
-#include "sbx_moteur.h"
+#include "sillage_pixels.hpp"
+#include "volumes_cellules.h"
 #include "../../implementations/vases-communicants/world.hpp"
 
 #include <cstdio>
@@ -19,7 +20,11 @@
 
 namespace {
 
-using W = vases::World;
+struct W : vases::World {
+    using vases::World::World;
+    SbxVolumesCellules* volumes = nullptr;
+    ~W() { sbx_liberer_volumes(volumes); }
+};
 using sandboxer::Material;
 
 void* creer(const SbxScene* s, const int* valeurs) {
@@ -56,13 +61,47 @@ void deposer(void* p, int cx, int cy, int r, int m) {
             if (w->at(x, y) == Material::Air) w->set(x, y, mat, {temperature, 0});
         }
 }
+int occuper(void* p, const SbxBande* b, int n) {
+    auto& w = *static_cast<W*>(p);
+    static const SbxAccesCellules acces{
+        [](void* p, int i) {
+            auto& w = *static_cast<W*>(p);
+            return int(w.cells()[i]);
+        },
+        [](void* p, int i, int j) {
+            auto& w = *static_cast<W*>(p);
+            const int x = i % w.width(), y = i / w.width(), nx = j % w.width(), ny = j / w.width();
+            const auto vide = w.state(nx, ny);
+            w.set(nx, ny, w.at(x, y), w.state(x, y));
+            w.set(x, y, Material::Air, vide);
+        },
+        [](void* p, int i, int bloque) {
+            auto& w = *static_cast<W*>(p);
+            const int x = i % w.width(), y = i / w.width();
+            w.set(x, y, bloque ? Material::Rock : Material::Air, w.state(x, y));
+        }};
+    return sbx_volumes_cellules(&w.volumes, w.width(), w.height(), b, n, &acces, p);
+}
+void remuer(void* p, const SbxContactEau* contacts, int n) {
+    auto& w = *static_cast<W*>(p);
+    for (int i = 0; i < n; ++i)
+        sbx::sillagePixels(w.width(), w.height(), contacts[i],
+            [&](int x, int y) { return int(w.at(x, y)); },
+            [&](int x, int y, int nx, int ny) {
+                const auto eau = w.state(x, y), air = w.state(nx, ny);
+                w.set(nx, ny, Material::Water, eau);
+                w.set(x, y, Material::Air, air);
+            });
+}
 void materiaux(void* p, std::uint8_t* out) {
     const auto& c = static_cast<W*>(p)->cells();
     std::memcpy(out, c.data(), c.size());
+    sbx_marquer_corps(static_cast<W*>(p)->volumes, out);
 }
 int inspecter(void* p, int x, int y, SbxPixel* px) {
     auto* w = static_cast<W*>(p);
     if (x < 0 || y < 0 || x >= w->width() || y >= w->height()) return 0;
+    if (sbx_case_occupee(w->volumes, y*w->width()+x)) { *px = {SBX_CORPS,0,0,0}; return 1; }
     const auto st = w->state(x, y);
     px->materiau = static_cast<std::uint8_t>(w->at(x, y));
     px->a_etat = 1;
@@ -98,5 +137,5 @@ extern "C" const SbxMoteur sbx_moteur_pixels = {
     "pixels", "PIXELS", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), 1, REGLAGES, 2, PREREGLAGES,
     "nappes et vases : periode 4, debit 1/8 ; passe suspendue au repos",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, nullptr, nullptr, nullptr, remuer, occuper
 };

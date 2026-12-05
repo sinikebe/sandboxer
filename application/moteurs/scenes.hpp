@@ -15,8 +15,9 @@ struct Scene {
     std::vector<std::uint8_t> materiaux;
     std::vector<std::int16_t> temperature;
     std::vector<std::uint8_t> humidite;
+    std::vector<SbxParcours> parcours;
     SbxScene contrat() const {
-        return {largeur, hauteur, materiaux.data(), temperature.data(), humidite.data(), graine};
+        return {largeur, hauteur, materiaux.data(), temperature.data(), humidite.data(), graine, parcours.data(), int(parcours.size())};
     }
     unsigned materiauxPresents() const;
 };
@@ -29,6 +30,7 @@ struct DefinitionScene {
 
 const std::vector<DefinitionScene>& scenes();
 const DefinitionScene* trouverScene(const std::string& id);
+const DefinitionScene* trouverSceneBanc(const std::string& id);
 Scene construireScene(const DefinitionScene& def, int largeur, int hauteur, std::uint32_t graine = 1);
 
 // Matériaux d'une scène qu'un moteur ne sait pas représenter (bits SBX_BIT).

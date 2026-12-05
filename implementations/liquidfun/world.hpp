@@ -1,4 +1,5 @@
 #pragma once
+#include "../multiphase/wake.hpp"
 #include "../multiphase/rigid_grains.hpp"
 #include "water_field.hpp"
 #include <map>
@@ -226,7 +227,7 @@ class World {
   public:
     World(const SbxScene &s, const int *)
         : domain(s, 72, 42), rock(domain), simulation({0, float(gravity)}),
-          sand(domain, simulation, s.graine, particleDiameter(domain)), field(domain, !rock.solid.empty()),
+          sand(domain, simulation, s.graine, particleDiameter(domain)), field(domain),
           dilute(domain.initial.size()) {
         sand.addWalls(rock);
         std::vector<multi::Point> water;
@@ -257,6 +258,29 @@ class World {
         for (const auto &p : water)
             addWater(p);
         sand.load(s, rock, gravity);
+    }
+    void updateBodies() {
+        sand.updateBodies(domain, gravity);
+        field.updateGeometry();
+        auto *positions = system->GetPositionBuffer();
+        for (int i = 0; i < system->GetParticleCount(); ++i) {
+            const Vec old = vec(positions[i]);
+            Vec pos = old;
+            domain.projectOutside(pos);
+            positions[i].Set(float(pos.x), float(pos.y));
+            parcels[i].energy += parcels[i].mass * gravity * (old.y - pos.y);
+        }
+        dirty = true;
+    }
+    void wake(SbxContactEau c) {
+        const multi::Wake wake(domain, c);
+        const auto *positions = system->GetPositionBuffer();
+        auto *velocities = system->GetVelocityBuffer();
+        for (int i = 0; i < system->GetParticleCount(); ++i) {
+            const Vec u = vec(velocities[i]), du = wake.delta(vec(positions[i]), u);
+            velocities[i] += b2Vec2(float(du.x), float(du.y));
+            parcels[i].energy += wake.work(u, vec(velocities[i]) - u, parcels[i].mass);
+        }
     }
     void step() {
         // Three fluid iterations keep hydrostatic compression bounded in a deep bed.

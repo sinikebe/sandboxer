@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include "../../prototypes/claude-lbm/lbm.h"
 #include "sbx_moteur.h"
+#include "volumes_cellules.h"
 
 /* Gravité : choisie pour que la compression de l'eau au fond d'une colonne
  * haute comme le monde reste à 16 % (3 × g × hauteur = 0,16), limite au-delà
@@ -22,7 +23,7 @@ enum { R_CADENCE, R_VISCOSITE, NB_REGLAGES };
 static const int CADENCES[] = {1, 2, 4};
 static const float TAUS[] = {0.6f, 1.0f, 2.0f};
 enum { NB_CADENCES = 3, NB_TAUS = 3, CADENCE_DEFAUT = 2, TAU_DEFAUT = 2 };
-typedef struct { lbm s; int pret; int32_t fuite; int v[NB_REGLAGES]; } monde;
+typedef struct { lbm s; SbxVolumesCellules *volumes; int pret; int32_t fuite; int v[NB_REGLAGES]; } monde;
 
 /* Essai du contrôle de masse (issue #18) : avec la variable d'environnement
  * SBX_LBM_FUITE=n, chaque pas retire n unités de masse (UN = une cellule) à
@@ -60,7 +61,7 @@ static void *creer(const SbxScene *sc, const int *valeurs) {
     m->fuite = fuite ? (int32_t)atoi(fuite) : 0;
     return m;
 }
-static void detruire(void *p) { monde *m = (monde *)p; if (m && m->pret) lbm_libere(&m->s); free(m); }
+static void detruire(void *p) { monde *m = (monde *)p; if (m) { if (m->pret) lbm_libere(&m->s); sbx_liberer_volumes(m->volumes); } free(m); }
 static void avancer(void *p, int n) {
     monde *m = (monde *)p;
     const int eau = CADENCES[m->v[R_CADENCE]];
@@ -90,20 +91,92 @@ static void deposer(void *p, int cx, int cy, int r, int mat) {
             lbm_depose_sable(S, x, y);
         }
 }
-static void materiaux(void *p, uint8_t *o) { lbm_matiere(&((monde *)p)->s, o); }
+static void materiaux(void *p, uint8_t *o) { lbm_matiere(&((monde *)p)->s, o); sbx_marquer_corps(((monde *)p)->volumes,o); }
 static int inspecter(void *p, int x, int y, SbxPixel *px) {
     lbm *S = &((monde *)p)->s;
     if (x < 0 || y < 0 || x >= S->w || y >= S->h) return 0;
     int i = idx(S, x, y);
     uint8_t t = S->t[i];
     px->materiau = t == ROCHE_L ? SBX_ROCHE : t == SABLE_L ? SBX_SABLE : (t == FLUIDE || (t == INTERF && S->eps[i] >= 0.5f)) ? SBX_EAU : SBX_AIR;
+    if (sbx_case_occupee(((monde*)p)->volumes, y*S->w+x)) px->materiau = SBX_CORPS;
     px->a_etat = 0; px->temperature = 0; px->humidite = 0;
     return 1;
+}
+static int case_monde(const lbm *s, int i) { return idx(s, i % s->w, i / s->w); }
+static int lire_volume(void *p, int k) {
+    lbm *s = &((monde *)p)->s;
+    const int i = case_monde(s, k);
+    if (s->t[i] == ROCHE_L) return SBX_ROCHE;
+    if (s->t[i] == SABLE_L) return SBX_SABLE;
+    return s->m[i] ? SBX_EAU : SBX_AIR;
+}
+static void reveiller_case(lbm *s, int i) {
+    int y = i / s->L;
+    s->ligne_ca[y] = 1;
+    s->ligne_eau[y - 1] = s->ligne_eau[y] = s->ligne_eau[y + 1] = 1;
+    lbm_reveille(s);
+}
+static void echanger_volume(void *p, int de, int vers) {
+    lbm *s = &((monde *)p)->s;
+    const int a = case_monde(s, de), b = case_monde(s, vers);
+    s->t[b] = s->t[a] == FLUIDE ? INTERF : s->t[a];
+    s->m[b] = s->m[a];
+    s->rho[b] = s->rho[a];
+    s->eps[b] = s->eps[a];
+    s->t[a] = GAZ;
+    s->m[a] = 0;
+    s->rho[a] = s->eps[a] = 0;
+    for (int t = 0; t < 2; ++t)
+        for (int q = 0; q < 9; ++q) {
+            s->f[t][fidx(s, q, b)] = s->f[t][fidx(s, q, a)];
+            s->f[t][fidx(s, q, a)] = 0;
+        }
+    reveiller_case(s, a);
+    reveiller_case(s, b);
+}
+static void paroi_volume(void *p, int k, int occupe) {
+    lbm *s = &((monde *)p)->s;
+    const int i = case_monde(s, k);
+    s->t[i] = occupe ? ROCHE_L : GAZ;
+    s->rho[i] = s->eps[i] = 0;
+    if (!occupe)
+        for (int q = 1; q < 9; ++q) {
+            const int j = i + s->off[q];
+            if (s->t[j] == FLUIDE) s->t[j] = INTERF;
+        }
+    reveiller_case(s, i);
+}
+static int occuper(void *p, const SbxBande *b, int n) {
+    monde *m = (monde *)p;
+    const SbxAccesCellules acces = {lire_volume, echanger_volume, paroi_volume};
+    return sbx_volumes_cellules(&m->volumes, m->s.w, m->s.h, b, n, &acces, p);
 }
 static void statistique(void *p, char *t, int n) {
     snprintf(t, (size_t)n, "MASSE EAU %lld", (long long)(lbm_masse(&((monde *)p)->s) / UN));
 }
 
+/* Transfert entre les populations est et ouest de D2Q9. La masse de chaque
+ * cellule reste intacte, y compris les fractions des cellules d'interface. */
+static void remuer(void *p, const SbxContactEau *contacts, int n) {
+    lbm *s = &((monde *)p)->s;
+    for (int k = 0; k < n; ++k) {
+        const SbxContactEau c = contacts[k];
+        const int vers = c.sens > 0 ? 1 : 3;
+        for (int y = c.y - c.rayon; y <= c.y + c.rayon; ++y)
+            for (int x = c.x - c.rayon; x <= c.x + c.rayon; ++x) {
+                if (x < 0 || x >= s->w || y < 0 || y >= s->h ||
+                    (x-c.x)*(x-c.x) + (y-c.y)*(y-c.y) > c.rayon*c.rayon) continue;
+                const int i = idx(s, x, y);
+                if (!est_eau(s->t[i]) || s->m[i] <= 0) continue;
+                float *f = s->f[s->cur];
+                const size_t a = fidx(s, vers, i), b = fidx(s, OPP[vers], i);
+                const float transfert = fminf(.018f, fmaxf(0.f, .2f * f[b]));
+                f[a] += transfert;
+                f[b] -= transfert;
+                lbm_reveille(s);
+            }
+    }
+}
 static int64_t masse_eau(void *p) { return lbm_masse(&((monde *)p)->s); }
 
 static const char *const V_CADENCE[] = {"x1", "x2", "x4"};
@@ -121,5 +194,5 @@ const SbxMoteur sbx_moteur_lbm = {
     "lbm", "LBM", SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "gravite 0.054 / hauteur ; cadence : 1, 2 ou 4 pas d eau par pas ; viscosite : tau 0.6, 1.0, 2.0 ; eau au repos non calculee",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau, NULL, NULL, remuer, occuper
 };

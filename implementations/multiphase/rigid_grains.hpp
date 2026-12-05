@@ -31,6 +31,7 @@ class Grains : public b2ContactListener {
     std::deque<Grain> grains; // Bodies retain stable pointers as the brush adds grains.
     const double particleDiameter;
     uint32_t orientation;
+    b2Body* externalBody = nullptr;
     b2PolygonShape prototype;
     float prototypeArea;
     mutable std::vector<std::vector<const Grain *>> bins;
@@ -70,16 +71,15 @@ class Grains : public b2ContactListener {
         fixture.friction = friction;
         body->CreateFixture(&fixture);
         auto &grain = grains.back();
-        // LiquidFun samples a linear contact kernel out to one particle diameter.
-        // Around a finite convex grain the integral of that kernel covers the
-        // area A plus P*D/2 + pi*D²/3 outside it (P is the perimeter). Scale
-        // the contact by the solid fraction so a tiny grain displaces its own area.
+        // A fluid centre samples the exterior of the convex solid. The
+        // integral of the linear contact kernel in that exterior shell is
+        // P*D/2 + pi*D²/3. Its interior already excludes the fluid.
         double perimeter = 0;
         for (int i = 0; i < shape.m_count; ++i)
             perimeter += (shape.m_vertices[i] - shape.m_vertices[(i + 1) % shape.m_count]).Length();
         const double halo =
             .5 * perimeter * particleDiameter + multi::pi * particleDiameter * particleDiameter / 3.;
-        grain.fluidContactWeight = float(data.mass / (data.mass + halo));
+        grain.fluidContactWeight = halo > 0 ? float(std::min(1., data.mass / halo)) : 1.f;
         grain.body = body;
         grain.inertia = body->GetInertia() - body->GetMass() * body->GetLocalCenter().LengthSquared();
         body->SetUserData(&grain);
@@ -334,6 +334,63 @@ class Grains : public b2ContactListener {
     template <class F> void forEach(F apply) {
         for (auto &grain : grains)
             apply(grain);
+    }
+    // Replace only the externally driven boundary fixtures. The existing
+    // grains keep their masses, impulses, contact geometry and thermal state.
+    void updateBodies(multi::Domain &d, double gravity) {
+        if (externalBody) {
+            simulation.DestroyBody(externalBody);
+            externalBody = nullptr;
+        }
+        const auto &pixels = d.displacement.volume.pixels();
+        if (pixels.empty()) return;
+        b2BodyDef def;
+        externalBody = simulation.CreateBody(&def);
+        // Combine equal horizontal runs on consecutive rows into one rectangle.
+        std::vector<PixelRect> rects;
+        std::vector<size_t> previous, current;
+        for (size_t i = 0; i < pixels.size();) {
+            const int y = pixels[i] / d.width;
+            current.clear();
+            size_t j = 0;
+            while (i < pixels.size() && pixels[i] / d.width == y) {
+                const int start = pixels[i++] % d.width;
+                int end = start + 1;
+                while (i < pixels.size() && end < d.width && pixels[i] == y * d.width + end) {
+                    ++end;
+                    ++i;
+                }
+                while (j < previous.size() && rects[previous[j]].x0 < start)
+                    ++j;
+                if (j < previous.size()) {
+                    auto &r = rects[previous[j]];
+                    if (r.x0 == start && r.x1 == end && r.y1 == y) {
+                        ++r.y1;
+                        current.push_back(previous[j++]);
+                        continue;
+                    }
+                }
+                current.push_back(rects.size());
+                rects.push_back({start, y, end, y + 1});
+            }
+            previous.swap(current);
+        }
+        for (const auto &r : rects) {
+            b2PolygonShape shape;
+            shape.SetAsBox(float((r.x1 - r.x0) / (2 * d.dx)), float((r.y1 - r.y0) / (2 * d.dy)),
+                           {float((r.x0 + r.x1) / (2 * d.dx)), float((r.y0 + r.y1) / (2 * d.dy))}, 0);
+            shape.m_radius = 0;
+            externalBody->CreateFixture(&shape, 0);
+        }
+        forEach([&](Grain &g) {
+            const auto before = g.body->GetPosition();
+            Vec pos{before.x, before.y};
+            d.projectOutside(pos);
+            if (pos.x == before.x && pos.y == before.y) return;
+            g.body->SetTransform({float(pos.x), float(pos.y)}, g.body->GetAngle());
+            g.body->SetAwake(true);
+            g.energy += g.mass * gravity * (before.y - pos.y);
+        });
     }
     void addWalls(const RockLayout &rock) {
         b2BodyDef def;

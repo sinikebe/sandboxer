@@ -40,7 +40,7 @@ class FluidGrid {
     int size() const { return int(patches.size()); }
 
     FluidGrid(const multi::Domain &domain, double signalTravel) : d(domain) {
-        if (d.hasRock)
+        if (d.boundaries())
             owners.assign(d.rock.size(), -1);
         xEdges = boundaries(d.width, d.nx, d.dx);
         yEdges = boundaries(d.height, d.ny, d.dy);
@@ -58,8 +58,20 @@ class FluidGrid {
             scheduleSteps(signalTravel);
     }
 
+    void replace(FluidGrid&& other) {
+        owners.swap(other.owners); first.swap(other.first);
+        schedule.swap(other.schedule); patches.swap(other.patches); faces.swap(other.faces);
+    }
     int at(int x, int y) const {
-        return d.hasRock ? owners[size_t(y) * d.width + x] : d.index(d.position(x, y));
+        return !owners.empty() ? owners[size_t(y) * d.width + x] : d.index(d.position(x, y));
+    }
+    // A patch completely contained in one new patch can transfer its native
+    // state in one piece. Only cut patches need a pixel intersection.
+    int containing(const Patch &r) const {
+        const int k = at(r.x0, r.y0);
+        if (k < 0) return -1;
+        const auto &p = patches[k];
+        return p.x1 >= r.x1 && p.y1 >= r.y1 ? k : -1;
     }
     int at(multi::Vec pos) const { return at(d.pixelX(pos.x), d.pixelY(pos.y)); }
     double centreY(int k) const { return .5 * (patches[k].y0 + patches[k].y1) / d.dy; }
@@ -69,7 +81,7 @@ class FluidGrid {
     }
     // A segment meeting even a corner of rock cannot transmit a grain force.
     bool visible(multi::Vec from, multi::Vec to) const {
-        if (!d.hasRock)
+        if (owners.empty())
             return true;
         int x = d.pixelX(from.x), y = d.pixelY(from.y);
         const int endX = d.pixelX(to.x), endY = d.pixelY(to.y);
@@ -118,7 +130,7 @@ class FluidGrid {
     void partition(int x, int y) {
         int base = y * d.nx + x;
         const int x0 = xEdges[x], x1 = xEdges[x + 1], y0 = yEdges[y], y1 = yEdges[y + 1];
-        if (!d.hasRock) {
+        if (owners.empty()) {
             patches.push_back({base, x0, x1, y0, y1});
             return;
         }
@@ -127,12 +139,12 @@ class FluidGrid {
         for (int row = y0; row < y1; ++row) {
             const size_t start = size_t(row) * d.width;
             for (int col = x0; col < x1;) {
-                if (d.rock[start + col]) {
+                if (d.blocked(int(start) + col)) {
                     ++col;
                     continue;
                 }
                 const int begin = col++;
-                while (col < x1 && !d.rock[start + col])
+                while (col < x1 && !d.blocked(int(start) + col))
                     ++col;
                 int id = row > y0 ? owners[start - d.width + begin] : -1;
                 if (id < 0 || patches[id].x0 != begin || patches[id].x1 != col) {

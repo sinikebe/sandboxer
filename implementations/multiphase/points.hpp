@@ -22,7 +22,7 @@ inline void advect(const Domain &d, Vec &p, Vec &velocity, double dt) {
         const double end = (horizontal ? d.nx : d.ny) - .025;
         const double trial = position + speed * dt;
         double target = std::clamp(trial, .025, end);
-        if (d.hasRock && target != position) {
+        if (d.boundaries() && target != position) {
             auto pixel = [&](double value) {
                 return horizontal ? d.pixelX(value) : d.pixelY(value);
             };

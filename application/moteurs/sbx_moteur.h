@@ -14,8 +14,31 @@ extern "C" {
 
 /* Matériaux communs. Mêmes codes que sim.h (Claude) et sandboxer::Material (C++). */
 enum { SBX_AIR = 0, SBX_EAU = 1, SBX_SABLE = 2, SBX_ROCHE = 3, SBX_NB_MATERIAUX = 4 };
+/* Valeur de lecture d’une case réservée par un corps extérieur. */
+#define SBX_CORPS 4
 #define SBX_BIT(m) (1u << (m))
 #define SBX_TOUS_MATERIAUX (SBX_BIT(SBX_AIR) | SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE) | SBX_BIT(SBX_ROCHE))
+
+/* Parcours en pixels du monde, origine en haut à gauche. Un point désigne le
+ * milieu des pieds. Le point de surface du volant est une profondeur maximale. */
+typedef struct { int x, y; } SbxPoint;
+enum { SBX_HUMAIN, SBX_GRENOUILLE, SBX_LIBELLULE };
+enum { SBX_MAX_POINTS = 4 };
+typedef struct {
+    int espece, largeur, hauteur, nb_points, point_surface; /* -1 : aucun */
+    SbxPoint points[SBX_MAX_POINTS];
+} SbxParcours;
+
+/* Centre mouillé, rayon en pixels, sens horizontal (-1 ou +1). */
+typedef struct { int x, y, rayon, sens; } SbxContactEau;
+
+/* Empreinte physique, x0 inclus et x1 exclu. Seule l'union des bandes
+ * occupe du volume. Par défaut toutes sont fixes pendant le placement.
+ * Lors d'un essai individuel, un seul acteur est mobile. S'il touche un
+ * autre acteur, une poche comprimée peut être évacuée par son empreinte.
+ * Les objets, les parois natives et les autres acteurs restent étanches. */
+enum { SBX_BANDE_FIXE, SBX_BANDE_MOBILE, SBX_BANDE_AUTRE_ACTEUR };
+typedef struct { int y, x0, x1, role; } SbxBande;
 
 /* Contrat de scène : dimensions, matériau et état initial de chaque pixel,
  * graine de l'aléa. Tableaux de largeur × hauteur, ligne par ligne. */
@@ -25,6 +48,8 @@ typedef struct {
     const int16_t *temperature;
     const uint8_t *humidite;
     uint32_t graine;
+    const SbxParcours *parcours;
+    int nb_parcours;
 } SbxScene;
 
 typedef struct {
@@ -105,6 +130,14 @@ typedef struct SbxMoteur {
     SbxGrille (*grille_physique)(void *monde);
     /* Facultatif : quantité exacte portée par les grains si leur contour est rasterisé. */
     int64_t (*masse_sable)(void *monde);
+    /* Contact cinématique avant le pas. Le moteur fournit l'eau du sillage avec
+     * sa matière existante. Travail mécanique extérieur, aucun dépôt ni retrait.
+     * Commandes groupées pour permettre aussi leur traitement sur GPU. */
+    void (*remuer_eau)(void *monde, const SbxContactEau *contacts, int nombre);
+    /* Remplace l'union des volumes cinématiques. Une liste vide libère la place.
+     * Les solides natifs restent dans le solveur. Un refus (cuve pleine)
+     * conserve la géométrie précédente et toute la matière. */
+    int (*occuper)(void *monde, const SbxBande *bandes, int nombre);
     /* Facultatif (vue de dessus) : écart entre la plus haute et la plus basse
      * surface d'eau, en niveaux ; -1 sans eau. */
     int   (*relief_eau)(void *monde);

@@ -41,6 +41,32 @@ void barrage(Scene& s) {
             s.materiaux[std::size_t(y) * w + x] = y >= h - h / 12 ? SBX_SABLE : (x < w / 4 && y >= h / 4) ? SBX_EAU : SBX_AIR;
 }
 
+// Deux berges en pente douce et un gué. Les mêmes points sont fournis à
+// tous les moteurs, même quand leur maillage physique est plus grossier.
+void berge(Scene& s) {
+    for (int x = 0; x < s.largeur; ++x) {
+        const double u = double(x) / std::max(1, s.largeur - 1);
+        const double creux = std::clamp(std::min((u - .25) / .16, (.79 - u) / .15), 0., 1.);
+        const int sol = int((.68 + .14 * creux) * (s.hauteur - 1));
+        for (int y = std::min(sol, (s.hauteur - 1) * 75 / 100); y < s.hauteur; ++y)
+            s.materiaux[std::size_t(y) * s.largeur + x] = y >= sol ? SBX_SABLE : SBX_EAU;
+    }
+}
+
+void personnages(Scene& s) {
+    berge(s);
+    const auto point = [&](int x, int y) {
+        return SbxPoint{(s.largeur - 1) * x / 100, (s.hauteur - 1) * y / 100};
+    };
+    const auto taille = [&](int pourcent) { return std::max(1, s.hauteur * pourcent / 100); };
+    s.parcours = {
+        {SBX_HUMAIN, taille(4), taille(10), 2, -1, {point(10, 67), point(90, 67)}},
+        {SBX_GRENOUILLE, taille(6), taille(4), 2, -1, {point(20, 67), point(83, 67)}},
+        {SBX_LIBELLULE, taille(8), taille(4), 4, 2,
+         {point(16, 36), point(47, 49), point(56, 90), point(85, 39)}},
+    };
+}
+
 // Tube en U des vases communicants (implementations/vases-communicants/scene.cpp).
 void tubeU(Scene& s, bool ferme) {
     const int w = s.largeur, h = s.hauteur;
@@ -95,6 +121,7 @@ const std::vector<DefinitionScene>& scenes() {
         {"barrage", "BARRAGE", barrage},
         {"u-ouvert", "U OUVERT", uOuvert},
         {"u-ferme", "U FERME", uFerme},
+        {"personnages", "PERSONNAGES", personnages},
     };
     return liste;
 }
@@ -102,6 +129,12 @@ const std::vector<DefinitionScene>& scenes() {
 const DefinitionScene* trouverScene(const std::string& id) {
     for (const auto& d : scenes()) if (id == d.id) return &d;
     return nullptr;
+}
+
+const DefinitionScene* trouverSceneBanc(const std::string& id) {
+    // Une berge identique, sans parcours, pour isoler le coût des personnages.
+    static const DefinitionScene temoin{"personnages-temoin", "BERGE TEMOIN", berge};
+    return id == temoin.id ? &temoin : trouverScene(id);
 }
 
 Scene construireScene(const DefinitionScene& def, int largeur, int hauteur, std::uint32_t graine) {

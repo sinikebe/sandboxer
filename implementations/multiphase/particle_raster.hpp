@@ -25,7 +25,7 @@ class ParticleRaster {
     bool initial = true, brushUsed = false;
 
     void geometry(const multi::Domain &d) {
-        if (!d.hasRock)
+        if (!d.boundaries())
             return;
         walls.resize(d.height);
         for (int y = 0; y < d.height; ++y)
@@ -41,7 +41,7 @@ class ParticleRaster {
             }
         region.assign(material.size(), -1);
         for (int start = 0; start < int(region.size()); ++start) {
-            if (d.rock[start] || region[start] >= 0)
+            if (d.blocked(start) || region[start] >= 0)
                 continue;
             const int id = int(regions.size());
             auto &cells = regions.emplace_back();
@@ -49,7 +49,7 @@ class ParticleRaster {
             cells.push_back(start);
             for (size_t j = 0; j < cells.size(); ++j) {
                 d.neighbors4(cells[j], [&](int n) {
-                    if (region[n] < 0 && !d.rock[n]) {
+                    if (region[n] < 0 && !d.blocked(n)) {
                         region[n] = id;
                         cells.push_back(n);
                     }
@@ -84,7 +84,7 @@ class ParticleRaster {
         const double amplitude = 8192. * p.pixels / (rx * rx * ry);
         auto line = [&](int y) {
             int left = first, right = last;
-            if (d.hasRock && !walls[y].empty()) {
+            if (d.boundaries() && !walls[y].empty()) {
                 const auto &ranges = walls[y];
                 auto wall = std::lower_bound(ranges.begin(), ranges.end(), cx,
                                              [](const auto &w, int x) { return w.second <= x; });
@@ -139,14 +139,14 @@ class ParticleRaster {
         constexpr uint16_t visited = bins;
         std::vector<int> front;
         scan([&](int i) {
-            if (!d.rock[i] && score[i]) {
+            if (!d.blocked(i) && score[i]) {
                 score[i] = visited;
                 front.push_back(i);
             }
         });
         for (size_t j = 0; j < front.size() && want; ++j)
             d.neighbors4(front[j], [&](int n) {
-                if (!want || d.rock[n] || score[n] == visited)
+                if (!want || d.blocked(n) || score[n] == visited)
                     return;
                 score[n] = visited;
                 front.push_back(n);
@@ -158,6 +158,10 @@ class ParticleRaster {
     }
 
   public:
+    void updateGeometry(const Domain& d) {
+        walls.clear(); regions.clear(); region.clear();
+        geometry(d);
+    }
     std::vector<uint8_t> material;
     ParticleRaster(const multi::Domain &d, const SbxScene &s)
         : stride(d.width + 2), material(s.materiaux, s.materiaux + d.rock.size()) {
@@ -186,7 +190,7 @@ class ParticleRaster {
             brushUsed = false;
         }
         for (size_t i = 0; i < material.size(); ++i)
-            material[i] = d.rock[i] ? SBX_ROCHE : SBX_AIR;
+            material[i] = d.body(int(i)) ? SBX_CORPS : d.rock[i] ? SBX_ROCHE : SBX_AIR;
     }
     template <class Points, class Thermal>
     void reconstructPhase(const multi::Domain &d, int f, const Points &points, Thermal thermal) {
@@ -283,7 +287,7 @@ class ParticleRaster {
         if (2. * r <= std::min(d.dx, d.dy)) {
             const int left = std::max(0, x - r), right = std::min(d.width - 1, x + r);
             bool clear = true;
-            if (d.hasRock)
+            if (d.boundaries())
                 for (int j = std::max(0, y - r); j <= std::min(d.height - 1, y + r) && clear; ++j)
                     for (auto wall : walls[j])
                         if (wall.first <= right && wall.second > left) {
