@@ -189,6 +189,25 @@ void parTuiles(const Tuiles& t, G g) {
     }
 }
 
+// La même chose sur une grille `niveau` fois deux fois plus grossière, de
+// `w` × `h` mailles : les tuiles y couvrent 32 >> niveau mailles de côté.
+template<class G>
+void parTuiles(const Tuiles& t, int niveau, int w, int h, G g) {
+    const int cote = Tuiles::COTE >> niveau;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int ty = 0; ty < t.th; ++ty) {
+        const int y1 = std::min((ty + 1) * cote, h);
+        for (int tx = 0; tx < t.tw; ++tx) {
+            if (!t.active(tx, ty)) continue;
+            int fin = tx + 1;
+            while (fin < t.tw && t.active(fin, ty)) ++fin;
+            const int x0 = tx * cote, x1 = std::min(fin * cote, w);
+            for (int y = ty * cote; y < y1; ++y) g(x0, x1, y);
+            tx = fin;
+        }
+    }
+}
+
 // Applique `f(ivec2)` aux mailles des tuiles actives de `c` (écrit dans c.ecrit).
 template<class C, class F>
 void passer(C& c, const Tuiles& t, F f) {

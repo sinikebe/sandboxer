@@ -107,12 +107,12 @@ ivec4 passeSecondMembre(ivec2 p) {
     return ivec4(pression(p).x, divergence - cible, 1, 0);
 }
 
-// ---- Passe 3, répétée : une demi-itération de sur-relaxation (SOR rouge-noir) ----
-// Les mailles d'une damier du damier sont recalculées d'après leurs voisines
-// (toutes de l'autre damier) ; le résultat est poussé plus loin d'un facteur
-// `omega` (sur 256), ce qui fait converger en un nombre d'itérations de l'ordre
-// de la profondeur de l'eau au lieu de son carré. La pression (en 1/16 d'unité
-// de vitesse) ne descend pas sous zéro : l'eau peut se détacher, elle n'est pas aspirée.
+// ---- Passe 3, répétée : une demi-itération de relaxation (rouge-noir) ----
+// Les mailles d'un damier sont recalculées d'après leurs voisines (toutes de
+// l'autre damier) ; `omega` (sur 256) permet de pousser le résultat plus loin
+// (256 : Gauss-Seidel simple, ce qu'il faut avant et après la correction par
+// les grilles grossières). La pression (en 1/16 d'unité de vitesse) ne descend
+// pas sous zéro : l'eau peut se détacher, elle n'est pas aspirée.
 ivec4 passePression(ivec2 p) {
     ivec4 moi = pression(p);
     if (moi.z != 1 || ((p.x + p.y) & 1) != damier) return moi;
@@ -125,6 +125,86 @@ ivec4 passePression(ivec2 p) {
     int cible = (n == 0 || somme <= 0) ? 0 : somme / n;
     int ecart = cible - moi.x;
     return ivec4(max(moi.x + ecart + part(ecart * (omega - 256), 8), 0), moi.y, 1, 0);
+}
+
+// ---- Correction de la pression par des grilles plus grossières (multigrille) ----
+// Les demi-itérations ci-dessus ne propagent la pression que d'une maille à la
+// fois. Entre deux d'entre elles, l'erreur qui reste est résolue sur des
+// grilles deux, quatre, huit et seize fois plus grossières, où elle se propage
+// vite, puis rapportée à la grille fine.
+// Texture C (un niveau grossier) : x = correction, y = second membre,
+// z = diagonale (nombre de liens de la maille ; 0 : rien à résoudre),
+// w = liens avec la maille de gauche + 256 x liens avec celle du haut.
+// Texture G : le niveau encore plus grossier, lu pour remonter sa correction.
+int divs(int a, int b) { return a >= 0 ? a / b : -((-a) / b); }
+ivec4 niveau(ivec2 p) {
+    if (p.x < 0 || p.y < 0 || p.x >= tailleC.x || p.y >= tailleC.y) return ivec4(0);
+    return texelFetch(C, p, 0);
+}
+// Ce qu'une maille fine apporte à la grille grossière : x = résidu de son
+// équation, y = diagonale, z = lien avec la maille de gauche, w = avec celle du haut.
+ivec4 apportFin(ivec2 p) {
+    ivec4 moi = pression(p);
+    if (moi.z != 1) return ivec4(0);
+    ivec4 a = pression(p + ivec2(-1, 0));
+    ivec4 b = pression(p + ivec2(1, 0));
+    ivec4 c = pression(p + ivec2(0, -1));
+    ivec4 d = pression(p + ivec2(0, 1));
+    int n = (a.z != 2 ? 1 : 0) + (b.z != 2 ? 1 : 0) + (c.z != 2 ? 1 : 0) + (d.z != 2 ? 1 : 0);
+    int somme = (a.z == 1 ? a.x : 0) + (b.z == 1 ? b.x : 0) + (c.z == 1 ? c.x : 0) + (d.z == 1 ? d.x : 0) - moi.y * 16;
+    int r = somme - n * moi.x;
+    // Une pression retenue à zéro (l'eau se détache) n'a rien à corriger.
+    if (moi.x == 0 && r < 0) r = 0;
+    return ivec4(r, n, a.z == 1 ? 1 : 0, c.z == 1 ? 1 : 0);
+}
+// La même chose pour une maille d'un niveau grossier.
+ivec4 apportNiveau(ivec2 p) {
+    ivec4 moi = niveau(p);
+    int lg = moi.w & 255;
+    int lh = moi.w >> 8;
+    if (moi.z <= 0) return ivec4(0, moi.z, lg, lh);
+    ivec4 dr = niveau(p + ivec2(1, 0));
+    ivec4 ba = niveau(p + ivec2(0, 1));
+    int r = moi.y - moi.z * moi.x + lg * niveau(p + ivec2(-1, 0)).x + (dr.w & 255) * dr.x
+          + lh * niveau(p + ivec2(0, -1)).x + (ba.w >> 8) * ba.x;
+    return ivec4(r, moi.z, lg, lh);
+}
+// Maille grossière faite de quatre mailles : somme des résidus, liens qui
+// sortent du carré (les liens internes disparaissent de la diagonale).
+ivec4 reunir(ivec4 hg, ivec4 hd, ivec4 bg, ivec4 bd) {
+    return ivec4(0, hg.x + hd.x + bg.x + bd.x,
+                 hg.y + hd.y + bg.y + bd.y - 2 * (hd.z + bd.z + bg.w + bd.w),
+                 hg.z + bg.z + 256 * (hg.w + hd.w));
+}
+ivec4 passeRestreindreFin(ivec2 q) {
+    ivec2 p = ivec2(q.x * 2, q.y * 2);
+    return reunir(apportFin(p), apportFin(p + ivec2(1, 0)), apportFin(p + ivec2(0, 1)), apportFin(p + ivec2(1, 1)));
+}
+ivec4 passeRestreindre(ivec2 q) {
+    ivec2 p = ivec2(q.x * 2, q.y * 2);
+    return reunir(apportNiveau(p), apportNiveau(p + ivec2(1, 0)), apportNiveau(p + ivec2(0, 1)), apportNiveau(p + ivec2(1, 1)));
+}
+// Une demi-itération (Gauss-Seidel rouge-noir) sur un niveau grossier.
+ivec4 passeLisser(ivec2 p) {
+    ivec4 moi = niveau(p);
+    if (moi.z <= 0 || ((p.x + p.y) & 1) != damier) return moi;
+    ivec4 dr = niveau(p + ivec2(1, 0));
+    ivec4 ba = niveau(p + ivec2(0, 1));
+    int somme = moi.y + (moi.w & 255) * niveau(p + ivec2(-1, 0)).x + (dr.w & 255) * dr.x
+              + (moi.w >> 8) * niveau(p + ivec2(0, -1)).x + (ba.w >> 8) * ba.x;
+    return ivec4(divs(somme, moi.z), moi.y, moi.z, moi.w);
+}
+// La correction du niveau plus grossier s'ajoute à celle de ce niveau...
+ivec4 passeProlonger(ivec2 p) {
+    ivec4 moi = niveau(p);
+    if (moi.z <= 0) return moi;
+    return ivec4(moi.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, moi.y, moi.z, moi.w);
+}
+// ... et celle du premier niveau à la pression, qui reste positive.
+ivec4 passeProlongerFin(ivec2 p) {
+    ivec4 moi = pression(p);
+    if (moi.z != 1) return moi;
+    return ivec4(max(moi.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, 0), moi.y, moi.z, moi.w);
 }
 
 // ---- Passe 4 : la pression corrige les vitesses ----

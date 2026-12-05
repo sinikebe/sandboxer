@@ -26,15 +26,20 @@ namespace {
 using namespace sbx::noyau;
 
 enum { R_GPU, NB_REGLAGES };
-const int ITERATIONS = 20;  // itérations de pression par pas (deux demi-passes chacune)
+// Pression : une itération fine, une correction sur NIVEAUX grilles de plus en
+// plus grossières (cycle en V), une itération fine. Itérations de chaque
+// niveau : LISSAGE_DESCENTE avant de passer au suivant, LISSAGE_FOND sur le
+// plus grossier, LISSAGE_MONTEE après avoir reçu sa correction.
+const int NIVEAUX = 4;
+const int LISSAGE_FIN = 1, LISSAGE_DESCENTE = 1, LISSAGE_FOND = 8, LISSAGE_MONTEE = 2;
 const int GRAVITE = 24;  // 1/1024 de maille par pas², appliquée aux faces sous de l'eau
 const int AMORTI = 6;   // les vitesses perdent 1/64 par pas
-const int OMEGA = 470;  // sur-relaxation de la pression : 470/256 = 1,84
+const int OMEGA = 256;  // relaxation de la pression sur la grille fine : 256/256, Gauss-Seidel simple
 const int UNITE = 1024;  // eau d'une maille pleine
 
 struct Noyau {
-    isampler2D M, V, P;
-    ivec2 taille, centre;
+    isampler2D M, V, P, C, G;
+    ivec2 taille, centre, tailleC;
     int gravite = GRAVITE, amorti = AMORTI, omega = OMEGA, damier = 0, axe = 0, phase = 0, rayon = 0, depot = 0;
     uint sel = 0;
 #define SBX_NOYAU(...) __VA_ARGS__
@@ -48,12 +53,15 @@ const char* const TEXTE =
 #undef SBX_NOYAU
     ;
 const char* const DECLARATIONS =
-    "uniform isampler2D M; uniform isampler2D V; uniform isampler2D P; uniform ivec2 taille; uniform ivec2 centre;"
+    "uniform isampler2D M; uniform isampler2D V; uniform isampler2D P; uniform isampler2D C; uniform isampler2D G;"
+    "uniform ivec2 taille; uniform ivec2 centre; uniform ivec2 tailleC;"
     "uniform int gravite; uniform int amorti; uniform int omega; uniform int damier; uniform int axe; uniform int phase; uniform int rayon; uniform int depot; uniform uint sel;";
 
-enum { P_VITESSES, P_SECOND, P_JACOBI, P_PROJECTION, P_TRANSPORT, P_SABLE, P_DEPOT, P_IMAGE, NB_PASSES };
+enum { P_VITESSES, P_SECOND, P_JACOBI, P_PROJECTION, P_TRANSPORT, P_SABLE, P_DEPOT, P_IMAGE,
+       P_RESTREINDRE_FIN, P_RESTREINDRE, P_LISSER, P_PROLONGER, P_PROLONGER_FIN, NB_PASSES };
 const char* const FONCTIONS[NB_PASSES] = {"passeVitesses", "passeSecondMembre", "passePression", "passeProjection",
-                                          "passeTransport", "passeSable", "passeDepot", "passeImage"};
+                                          "passeTransport", "passeSable", "passeDepot", "passeImage",
+                                          "passeRestreindreFin", "passeRestreindre", "passeLisser", "passeProlonger", "passeProlongerFin"};
 struct Programmes {
     bool essaye = false, ok = false;
     GLuint p[NB_PASSES] = {};
@@ -88,6 +96,10 @@ public:
         m_.creer(w_, h_);
         v_.creer(w_, h_);
         p_.creer(w_, h_);
+        for (int l = 0, lw = w_, lh = h_; l < NIVEAUX; ++l) {
+            lw = (lw + 1) / 2; lh = (lh + 1) / 2;
+            niv_[l].creer(lw, lh);
+        }
         brut_.creer(w_, h_, false); zone_.creer(w_, h_, false); calcul_.creer(w_, h_, false);
         precedente_.creer(w_, h_, true);
         for (std::size_t i = 0; i < m_.lu.size(); ++i) {
@@ -118,7 +130,18 @@ public:
             if (!gpu_) { pasCpu(); continue; }
             passe(P_VITESSES, v_);
             passe(P_SECOND, p_);
-            for (int k = 0; k < 2 * ITERATIONS; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
+            for (int k = 0; k < 2 * LISSAGE_FIN; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
+            passeNiveau(P_RESTREINDRE_FIN, niv_[0], nullptr, nullptr);
+            for (int l = 0; l < NIVEAUX; ++l) {
+                if (l > 0) passeNiveau(P_RESTREINDRE, niv_[l], &niv_[l - 1], nullptr);
+                for (int k = 0; k < 2 * (l + 1 < NIVEAUX ? LISSAGE_DESCENTE : LISSAGE_FOND); ++k) { couleur_ = k & 1; passeNiveau(P_LISSER, niv_[l], &niv_[l], nullptr); }
+            }
+            for (int l = NIVEAUX - 2; l >= 0; --l) {
+                passeNiveau(P_PROLONGER, niv_[l], &niv_[l], &niv_[l + 1]);
+                for (int k = 0; k < 2 * LISSAGE_MONTEE; ++k) { couleur_ = k & 1; passeNiveau(P_LISSER, niv_[l], &niv_[l], nullptr); }
+            }
+            passeNiveau(P_PROLONGER_FIN, p_, nullptr, &niv_[0]);
+            for (int k = 0; k < 2 * LISSAGE_FIN; ++k) { couleur_ = k & 1; passe(P_JACOBI, p_); }
             passe(P_PROJECTION, v_);
             axe_ = int(pas_ & 1);
             passe(P_TRANSPORT, m_);
@@ -216,6 +239,9 @@ private:
         sbx::gpu::lier(p, "M", 0, m_.texture());
         sbx::gpu::lier(p, "V", 1, v_.texture());
         sbx::gpu::lier(p, "P", 2, p_.texture());
+        sbx::gpu::lier(p, "C", 3, niv_[0].texture());
+        sbx::gpu::lier(p, "G", 4, niv_[0].texture());
+        glUniform2i(glGetUniformLocation(p, "tailleC"), niv_[0].w, niv_[0].h);
         glUniform2i(glGetUniformLocation(p, "taille"), w_, h_);
         glUniform2i(glGetUniformLocation(p, "centre"), centre_.x, centre_.y);
         glUniform1i(glGetUniformLocation(p, "gravite"), GRAVITE);
@@ -228,6 +254,22 @@ private:
         glUniform1i(glGetUniformLocation(p, "depot"), depot_);
         glUniform1ui(glGetUniformLocation(p, "sel"), sel_);
     }
+    // Une passe de la correction multigrille sur la carte : `c` est le niveau lu
+    // (texture C), `g` le niveau plus grossier (texture G).
+    void passeNiveau(int laquelle, Champ& sortie, const Champ* c, const Champ* g) {
+        const GLuint p = programmes.p[laquelle];
+        glUseProgram(p);
+        uniformes(p);
+        if (c) {
+            sbx::gpu::lier(p, "C", 3, c->texture());
+            glUniform2i(glGetUniformLocation(p, "tailleC"), c->w, c->h);
+        }
+        if (g) sbx::gpu::lier(p, "G", 4, g->texture());
+        sbx::gpu::dessiner(sortie.cibles[1 - sortie.courante]);
+        sortie.echanger(true);
+        cpuAJour_ = false;
+    }
+
     // ---- Pas sur CPU ----
     // Même calcul que les passes de la carte, maille pour maille, mais limité
     // à ce qui peut changer :
@@ -270,43 +312,57 @@ private:
             parTuiles(calcul_, [&](int x0, int x1, int y) {
                 for (int x = x0; x < x1; ++x) pr[std::size_t(y) * w_ + x] = k.passeSecondMembre(ivec2(x, y));
             });
-            // Une tuile saute une demi-itération qui ne peut rien y changer :
-            // rien n'y a changé à la demi-itération de même damier (deux avant),
-            // ni dans elle ou ses voisines à la précédente. Le résultat est le même.
-            const int tw = calcul_.tw, th = calcul_.th;
-            avant1_.assign(calcul_.actives.begin(), calcul_.actives.end());
-            avant2_ = avant1_;
-            change_.assign(avant1_.size(), 0);
-            for (int it = 0; it < 2 * ITERATIONS; ++it) {
-                k.damier = it & 1;
-                bool unChangement = false;
-#pragma omp parallel for schedule(dynamic, 1) reduction(|| : unChangement)
-                for (int ty = 0; ty < th; ++ty) {
-                    const int y1 = std::min((ty + 1) * Tuiles::COTE, h_);
-                    for (int tx = 0; tx < tw; ++tx) {
-                        const std::size_t t = std::size_t(ty) * tw + tx;
-                        change_[t] = 0;
-                        if (!calcul_.actives[t]) continue;
-                        if (!(avant2_[t] || avant1_[t] || (tx > 0 && avant1_[t - 1]) || (tx + 1 < tw && avant1_[t + 1])
-                              || (ty > 0 && avant1_[t - tw]) || (ty + 1 < th && avant1_[t + tw]))) continue;
-                        const int x0 = tx * Tuiles::COTE, x1 = std::min(x0 + Tuiles::COTE, w_);
-                        bool change = false;
-                        for (int y = ty * Tuiles::COTE; y < y1; ++y)
-                            for (int x = x0 + ((x0 + y + k.damier) & 1); x < x1; x += 2) {
-                                ivec4& c = pr[std::size_t(y) * w_ + x];
-                                if (c.z != 1) continue;
-                                const int nouvelle = k.passePression(ivec2(x, y)).x;
-                                change |= nouvelle != c.x;
-                                c.x = nouvelle;
-                            }
-                        change_[t] = change;
-                        unChangement = unChangement || change;
-                    }
+            auto lisserFin = [&]() {
+                for (int it = 0; it < 2 * LISSAGE_FIN; ++it) {
+                    k.damier = it & 1;
+                    parTuiles(calcul_, [&](int x0, int x1, int y) {
+                        for (int x = x0 + ((x0 + y + k.damier) & 1); x < x1; x += 2) {
+                            ivec4& c = pr[std::size_t(y) * w_ + x];
+                            if (c.z == 1) c = k.passePression(ivec2(x, y));
+                        }
+                    });
                 }
-                avant2_.swap(avant1_);
-                avant1_.swap(change_);
-                if (!unChangement && it > 0 && std::none_of(avant2_.begin(), avant2_.end(), [](unsigned char c) { return c != 0; })) break;
+            };
+            // Niveaux grossiers : mêmes tuiles (de 16, 8, 4 puis 2 mailles), calcul
+            // sur place. Hors de ces tuiles un niveau ne contient que des zéros.
+            auto lisser = [&](int l, int iterations) {
+                ivec4* n = niv_[l].lu.data();
+                const int lw = niv_[l].w;
+                for (int it = 0; it < 2 * iterations; ++it) {
+                    k.damier = it & 1;
+                    parTuiles(calcul_, l + 1, lw, niv_[l].h, [&](int x0, int x1, int y) {
+                        for (int x = x0 + ((x0 + y + k.damier) & 1); x < x1; x += 2) {
+                            ivec4& c = n[std::size_t(y) * lw + x];
+                            if (c.z > 0) c = k.passeLisser(ivec2(x, y));
+                        }
+                    });
+                }
+            };
+            lisserFin();
+            for (int l = 0; l < NIVEAUX; ++l) {
+                ivec4* n = niv_[l].lu.data();
+                const int lw = niv_[l].w;
+                if (l > 0) { k.C = niv_[l - 1].cpu(); k.tailleC = ivec2(niv_[l - 1].w, niv_[l - 1].h); }
+                parTuiles(calcul_, l + 1, lw, niv_[l].h, [&](int x0, int x1, int y) {
+                    for (int x = x0; x < x1; ++x) n[std::size_t(y) * lw + x] = l > 0 ? k.passeRestreindre(ivec2(x, y)) : k.passeRestreindreFin(ivec2(x, y));
+                });
+                k.C = niv_[l].cpu(); k.tailleC = ivec2(lw, niv_[l].h);
+                lisser(l, l + 1 < NIVEAUX ? LISSAGE_DESCENTE : LISSAGE_FOND);
             }
+            for (int l = NIVEAUX - 2; l >= 0; --l) {
+                ivec4* n = niv_[l].lu.data();
+                const int lw = niv_[l].w;
+                k.C = niv_[l].cpu(); k.tailleC = ivec2(lw, niv_[l].h); k.G = niv_[l + 1].cpu();
+                parTuiles(calcul_, l + 1, lw, niv_[l].h, [&](int x0, int x1, int y) {
+                    for (int x = x0; x < x1; ++x) n[std::size_t(y) * lw + x] = k.passeProlonger(ivec2(x, y));
+                });
+                lisser(l, LISSAGE_MONTEE);
+            }
+            k.G = niv_[0].cpu();
+            parTuiles(calcul_, [&](int x0, int x1, int y) {
+                for (int x = x0; x < x1; ++x) pr[std::size_t(y) * w_ + x] = k.passeProlongerFin(ivec2(x, y));
+            });
+            lisserFin();
         }
         { Noyau k = noyau(); passer(v_, calcul_, [&](ivec2 p) { return k.passeProjection(p); }); v_.echanger(false); }
         axe_ = int(pas_ & 1);
@@ -362,8 +418,11 @@ private:
         if (gpu_ || !sbx::gpu::disponible()) return;
         sbx::gpu::Session session;
         if (!preparerProgrammes()) return;
-        if (!m_.creerGpu() || !v_.creerGpu() || !p_.creerGpu() || !sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4)) {
+        bool cree = m_.creerGpu() && v_.creerGpu() && p_.creerGpu() && sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4);
+        for (auto& n : niv_) cree = cree && n.creerGpu();
+        if (!cree) {
             m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+            for (auto& n : niv_) n.detruireGpu();
             return;
         }
         m_.versGpu(); v_.versGpu(); p_.versGpu();
@@ -377,6 +436,7 @@ private:
         if (garder) { m_.versCpu(); v_.versCpu(); p_.versCpu(); }
         precedente_.remplir(true);  // les exemplaires « écrits » du CPU ne sont plus à jour
         m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+        for (auto& n : niv_) { n.detruireGpu(); std::fill(n.lu.begin(), n.lu.end(), ivec4()); }
         gpu_ = false;
     }
     void relire() {
@@ -391,8 +451,8 @@ private:
     long pas_ = 0;
     ivec2 centre_;
     Champ m_, v_, p_;
+    Champ niv_[NIVEAUX];  // corrections de pression des niveaux grossiers
     Tuiles brut_, zone_, calcul_, precedente_;
-    std::vector<unsigned char> avant1_, avant2_, change_;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, imageAJour_ = false;
     sbx::gpu::Cible image8_;
     std::vector<std::uint8_t> image_;
@@ -429,6 +489,6 @@ const SbxPrereglage PREREGLAGES[] = {{"grille-fluide", "FLUIDE SUR GRILLE", V_DE
 extern "C" const SbxMoteur sbx_moteur_grille = {
     "grille", "GRILLE", SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
-    "grille MAC ; 1024 unites d eau par maille ; gravite 24/1024 ; vitesse max 960/1024 ; pression : 20 iterations rouge-noir, omega 470/256 ; amorti 1/64",
+    "grille MAC ; 1024 unites d eau par maille ; gravite 24/1024 ; vitesse max 960/1024 ; pression : multigrille, 4 niveaux grossiers, 2 iterations fines par pas ; amorti 1/64",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau
 };
