@@ -88,12 +88,18 @@ target_include_directories(sbx_liquidfun SYSTEM PUBLIC "${SBX_LIQUIDFUN_DIR}")
 
 add_library(sbx_moteurs STATIC
     ${SBX_SOURCES_MOTEURS} ${SBX_SOURCES_IMPLEMENTATIONS}
-    moteurs/scenes.cpp moteurs/configuration.cpp moteurs/banc.cpp moteurs/fils.c
+    moteurs/scenes.cpp moteurs/configuration.cpp moteurs/banc.cpp moteurs/fils.c moteurs/gpu.cpp
     ${CMAKE_BINARY_DIR}/genere/registre.c ${CMAKE_BINARY_DIR}/genere/historique.c)
 target_link_libraries(sbx_moteurs PUBLIC sbx_liquidfun)
+# GPU des moteurs (moteurs/gpu.cpp) : OpenGL chargé à l'exécution sur Linux,
+# Android et Windows, WebGL 2 sur le web.
 if(EMSCRIPTEN)
   target_compile_options(sbx_moteurs PRIVATE -fexceptions)
-  target_link_options(sbx_moteurs INTERFACE -fexceptions)
+  target_link_options(sbx_moteurs INTERFACE -fexceptions -sMAX_WEBGL_VERSION=2)
+elseif(WIN32)
+  target_link_libraries(sbx_moteurs PUBLIC opengl32 gdi32 user32)
+else()
+  target_link_libraries(sbx_moteurs PUBLIC ${CMAKE_DL_LIBS})
 endif()
 target_include_directories(sbx_moteurs PUBLIC moteurs ${CMAKE_BINARY_DIR}/genere)
 if(MSVC)

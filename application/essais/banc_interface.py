@@ -43,8 +43,8 @@ def empreintes(rapport, attendus):
     return resultat
 
 
-def attendre_fichier(application, dossier, motif):
-    fin = time.monotonic() + 90
+def attendre_fichier(application, dossier, motif, delai=90):
+    fin = time.monotonic() + delai
     while not any(dossier.glob(motif)):
         if application.poll() is not None:
             raise RuntimeError(f"L’application a quitté avec le code {application.returncode}")
@@ -68,7 +68,8 @@ def rapport_bouton(executable, dossier):
         ).strip()
         # Centre du bouton Mesurer dans la fenêtre initiale de 1280 × 760.
         subprocess.run(["xdotool", "mousemove", "--window", fenetre, "695", "22", "click", "1"], check=True)
-        attendre_fichier(application, dossier, "rapports/banc-*.txt")
+        # La matrice entière prend environ 100 s en intégration continue depuis les moteurs tuyaux, grille et pbf.
+        attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=400)
         return subprocess.check_output(["xclip", "-selection", "clipboard", "-out"], text=True, timeout=10)
     finally:
         application.terminate()
