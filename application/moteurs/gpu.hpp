@@ -53,6 +53,10 @@ typedef unsigned int GLbitfield;
 #define GL_RGBA16F 0x881A
 #define GL_RGBA32F 0x8814
 #define GL_RGBA32I 0x8D82
+#define GL_RGBA16I 0x8D88
+#define GL_RG16I 0x8239
+#define GL_RG_INTEGER 0x8228
+#define GL_SHORT 0x1402
 #define GL_R32I 0x8235
 #define GL_RED_INTEGER 0x8D94
 #define GL_RGBA_INTEGER 0x8D99
@@ -234,7 +238,10 @@ struct Cible {
 // ENTIERS4 : quatre entiers signés de 32 bits (isampler2D, sortie « out ivec4 »),
 // toujours disponible ; le calcul entier donne le même résultat que le CPU.
 // ENTIER1 : un seul entier signé de 32 bits par pixel (grilles de recherche).
-enum Format { OCTETS4, FLOTTANTS4, ENTIERS4, ENTIER1 };
+// ENTIERS4_COURTS : quatre entiers signés de 16 bits, lus et relus comme
+// ENTIERS4 (isampler2D, tableaux d'entiers de 32 bits côté CPU) : deux fois
+// moins de mémoire à écrire par passe, pour des valeurs entre -32768 et 32767.
+enum Format { OCTETS4, FLOTTANTS4, ENTIERS4, ENTIER1, ENTIERS4_COURTS };
 bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* pixels = nullptr);
 void detruireCible(Cible& c);
 // Lie `texture` à l'unité `unite` et au sampler `nom` du programme courant.
@@ -258,5 +265,9 @@ void nommer(GLuint prog, const char* nom);
 void profiler(bool actif);
 // « nom largeur : ms par pas (passes par pas) ; ... », du plus long au plus court.
 std::string profil(int pas);
+// Sonde (banc) : coût réel d'une passe sur cette carte, mesuré sur 64 passes
+// enchaînées et attendues une seule fois, selon la taille de la cible, son
+// format et le nombre de lectures de texture. Calculée une fois ; vide sans GPU.
+const std::string& sonde();
 
 } // namespace sbx::gpu

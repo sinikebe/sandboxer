@@ -183,6 +183,7 @@ std::string Banc::rapport() const {
     bool aGpu = false;
     for (const auto& r : resultats_) aGpu |= r.reglages.find("gpu=oui") != std::string::npos;
     if (aGpu) t += std::string("GPU : ") + gpu::description() + "\n";
+    if (aGpu && !gpu::sonde().empty()) t += "Sonde GPU, ms par passe (64 passes enchainees, cible, format, lectures) : " + gpu::sonde() + "\n";
     for (int k = 0; k < sbx_nb_moteurs; ++k)
         if (sbx_moteurs[k]->parametres) t += std::string("Paramètres ") + sbx_moteurs[k]->id + " : " + sbx_moteurs[k]->parametres + "\n";
     t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\n";

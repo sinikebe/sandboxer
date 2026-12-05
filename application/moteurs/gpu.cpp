@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -397,6 +398,7 @@ bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* p
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     if (format == OCTETS4) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, largeur, hauteur, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     else if (format == ENTIERS4) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32I, largeur, hauteur, 0, GL_RGBA_INTEGER, GL_INT, pixels);
+    else if (format == ENTIERS4_COURTS) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16I, largeur, hauteur, 0, GL_RGBA_INTEGER, GL_SHORT, nullptr);
     else if (format == ENTIER1) glTexImage2D(GL_TEXTURE_2D, 0, GL_R32I, largeur, hauteur, 0, GL_RED_INTEGER, GL_INT, pixels);
     else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, largeur, hauteur, 0, GL_RGBA, GL_FLOAT, pixels);
     glGenFramebuffers(1, &c.cadre);
@@ -494,7 +496,7 @@ void dessinerPoints(const Cible& c, int n) {
 
 void relire(const Cible& c, void* pixels) {
     glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
-    if (c.format == ENTIERS4) glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_INT, pixels);
+    if (c.format == ENTIERS4 || c.format == ENTIERS4_COURTS) glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_INT, pixels);
     else if (c.format == ENTIER1) return;  // jamais relue (OpenGL ES ne garantit pas la lecture d'un seul canal)
     else if (c.format == FLOTTANTS4) glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA, GL_FLOAT, pixels);
     else glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
@@ -503,9 +505,104 @@ void relire(const Cible& c, void* pixels) {
 void ecrire(const Cible& c, const void* pixels) {
     glBindTexture(GL_TEXTURE_2D, c.texture);
     if (c.format == ENTIERS4) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_INT, pixels);
+    else if (c.format == ENTIERS4_COURTS) {
+        const std::size_t n = std::size_t(c.largeur) * c.hauteur * 4;
+        const int* source = static_cast<const int*>(pixels);
+        std::vector<std::int16_t> courts(n);
+        for (std::size_t i = 0; i < n; ++i) courts[i] = std::int16_t(source[i]);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_SHORT, courts.data());
+    }
     else if (c.format == ENTIER1) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RED_INTEGER, GL_INT, pixels);
     else if (c.format == FLOTTANTS4) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA, GL_FLOAT, pixels);
     else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+}
+
+
+const std::string& sonde() {
+    static std::string texte;
+    static bool faite = false;
+    if (faite || !disponible()) return texte;
+    faite = true;
+    Session session;
+    // Une passe qui recopie sa texture, avec `lectures` lectures voisines.
+    const auto programmeSonde = [](int lectures) {
+        std::string f = "uniform isampler2D T;\nout ivec4 couleur;\nvoid main() {\n    ivec2 p = ivec2(gl_FragCoord.xy);\n    ivec2 t = textureSize(T, 0) - 1;\n    ivec4 s = ivec4(0);\n";
+        for (int i = 0; i < lectures; ++i)
+            f += "    s += texelFetch(T, clamp(p + ivec2(" + std::to_string(i % 4 - 1) + ", " + std::to_string(i / 4 - 1) + "), ivec2(0), t), 0);\n";
+        f += "    couleur = s & 255;\n}\n";
+        return programme(f.c_str());
+    };
+    const GLuint une = programmeSonde(1), seize = programmeSonde(16);
+    struct Essai { const char* nom; int w, h; GLenum interne, format, type; GLuint prog; };
+    const Essai essais[] = {
+        {"960 RGBA32I", 960, 540, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, une},
+        {"960 RGBA16I", 960, 540, GL_RGBA16I, GL_RGBA_INTEGER, GL_SHORT, une},
+        {"960 RG16I", 960, 540, GL_RG16I, GL_RG_INTEGER, GL_SHORT, une},
+        {"960 RGBA32I 16 lectures", 960, 540, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, seize},
+        {"960 RGBA16I 16 lectures", 960, 540, GL_RGBA16I, GL_RGBA_INTEGER, GL_SHORT, seize},
+        {"960 RG16I 16 lectures", 960, 540, GL_RG16I, GL_RG_INTEGER, GL_SHORT, seize},
+        {"480 RGBA32I", 480, 270, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, une},
+        {"480 RGBA32I 16 lectures", 480, 270, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, seize},
+        {"60 RGBA32I", 60, 34, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, une},
+        {"60 RGBA32I 16 lectures", 60, 34, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, seize},
+        {"1920 RGBA32I", 1920, 1080, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, une},
+        {"1920 RGBA16I", 1920, 1080, GL_RGBA16I, GL_RGBA_INTEGER, GL_SHORT, une},
+    };
+    const int passes = 64;
+    char ligne[96];
+    for (const Essai& e : essais) {
+        GLuint tex[2] = {}, cadre[2] = {};
+        bool ok = une != 0 && seize != 0;
+        glGenTextures(2, tex);
+        glGenFramebuffers(2, cadre);
+        for (int i = 0; i < 2; ++i) {
+            glBindTexture(GL_TEXTURE_2D, tex[i]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GLint(e.interne), e.w, e.h, 0, e.format, e.type, nullptr);
+            glBindFramebuffer(GL_FRAMEBUFFER, cadre[i]);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
+            ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        }
+        ok = ok && glGetError() == GL_NO_ERROR;
+        double duree = 0;
+        if (ok) {
+            glUseProgram(e.prog);
+            glUniform1i(glGetUniformLocation(e.prog, "T"), 0);
+            glActiveTexture(GL_TEXTURE0);
+            glBindVertexArray(vao);
+            // Un premier tour hors mesure (mémoire allouée, programme prêt).
+            for (int tour = 0; tour < 2; ++tour) {
+                glFinish();
+                const double debut = horloge();
+                for (int k = 0; k < passes; ++k) {
+                    glBindTexture(GL_TEXTURE_2D, tex[k & 1]);
+                    glBindFramebuffer(GL_FRAMEBUFFER, cadre[1 - (k & 1)]);
+                    glViewport(0, 0, e.w, e.h);
+                    glDrawArrays(GL_TRIANGLES, 0, 3);
+                }
+                glFinish();
+                duree = horloge() - debut;
+            }
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(2, cadre);
+        glDeleteTextures(2, tex);
+        if (ok) std::snprintf(ligne, sizeof ligne, "%s%s : %.3f", texte.empty() ? "" : " ; ", e.nom, duree * 1000 / passes);
+        else std::snprintf(ligne, sizeof ligne, "%s%s : refuse", texte.empty() ? "" : " ; ", e.nom);
+        texte += ligne;
+    }
+    if (une) glDeleteProgram(une);
+    if (seize) glDeleteProgram(seize);
+    glFinish();
+    // Attente seule, sans rien à faire : le coût fixe de chaque fin de pas.
+    double debut = horloge();
+    for (int k = 0; k < 16; ++k) glFinish();
+    std::snprintf(ligne, sizeof ligne, " ; attente a vide : %.3f", (horloge() - debut) * 1000 / 16);
+    texte += ligne;
+    return texte;
 }
 
 } // namespace sbx::gpu

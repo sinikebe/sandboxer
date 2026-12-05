@@ -408,7 +408,8 @@ private:
     }
 
     // Une passe, écrite dans `sortie`, sur la carte ou sur le CPU.
-    void passe(int laquelle, Champ& sortie) {
+    template<class C>
+    void passe(int laquelle, C& sortie) {
         if (gpu_) {
             glUseProgram(programmes.p[laquelle]);
             uniformes(laquelle, niv_[0], niv_[0]);
@@ -465,7 +466,10 @@ private:
     std::uint32_t graine_ = 1, sel_ = 0;
     long pas_ = 0;
     ivec2 centre_;
-    Champ m_, v_, p_;
+    // Matières (0 à 3, eau de quelques milliers d'unités au plus) et vitesses
+    // (bornées par VMAX) tiennent en 16 bits ; la pression non.
+    ChampCourt m_, v_;
+    Champ p_;
     Champ niv_[NIVEAUX];  // corrections de pression des niveaux grossiers
     Tuiles brut_, zone_, calcul_, precedente_;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, imageAJour_ = false;

@@ -121,6 +121,8 @@ public:
     void versCpu() { gpu::relire(cibles[courante], lu.data()); }
 };
 using Champ = ChampDe<ivec4, isampler2D, gpu::ENTIERS4>;
+// Même champ, rangé sur la carte en entiers de 16 bits (valeurs de -32768 à 32767).
+using ChampCourt = ChampDe<ivec4, isampler2D, gpu::ENTIERS4_COURTS>;
 using Champ1 = ChampDe<int, isampler2D1, gpu::ENTIER1>;
 using ChampF = ChampDe<vec4, sampler2D, gpu::FLOTTANTS4>;
 
