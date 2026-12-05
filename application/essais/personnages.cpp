@@ -20,7 +20,8 @@ std::array<int64_t, 2> masses(const SbxMoteur& m, void* w, const std::vector<uin
 bool memeActeur(const sbx::Personnage& a, const sbx::Personnage& b) {
     return a.x == b.x && a.y == b.y && a.vitesseY == b.vitesseY && a.cible == b.cible &&
            a.sens == b.sens && a.attente == b.attente && a.passages == b.passages &&
-           a.sauts == b.sauts && a.appui == b.appui && a.mouille == b.mouille;
+           a.sauts == b.sauts && a.appui == b.appui && a.mouille == b.mouille &&
+           a.pasContreSable == b.pasContreSable && a.attentePlacement == b.attentePlacement;
 }
 
 int reglageGpu(const SbxMoteur& m) {
@@ -169,6 +170,104 @@ bool basculesGpu(const sbx::Scene& scene) {
     return verifies > 0;
 }
 
+// Suivre aussi les points atteints : deux acteurs qui oscillent entre deux
+// pixels ont quitté leur position, mais n'ont pas repris leur trajet.
+bool progression(const sbx::Configuration& c, int largeur, int hauteur, int pas) {
+    const auto scene = sbx::construireScene(*sbx::trouverScene("personnages"), largeur, hauteur);
+    const auto s = scene.contrat();
+    const auto& m = *c.moteur;
+    Monde monde(c.creer(s), m.detruire);
+    if (!monde) return false;
+    sbx::Personnages acteurs;
+    acteurs.charger(s);
+    std::vector<uint8_t> image(scene.materiaux.size());
+    m.materiaux(monde.get(), image.data());
+    const auto initial = masses(m, monde.get(), image);
+    if (acteurs.liste().size() != 3 || !acteurs.placer(m, monde.get())) return false;
+    struct Suivi { double x, y; int immobile = 0, passages = 0, dernierPassage = 0; };
+    std::vector<Suivi> suivis;
+    for (const auto& a : acteurs.liste()) suivis.push_back({a.x, a.y});
+    for (int n = 1; n <= pas; ++n) {
+        acteurs.avancer(m, monde.get());
+        for (std::size_t i = 0; i < suivis.size(); ++i) {
+            const auto& a = acteurs.liste()[i];
+            auto& suivi = suivis[i];
+            suivi.immobile = suivi.x == a.x && suivi.y == a.y ? suivi.immobile + 1 : 0;
+            suivi.x = a.x; suivi.y = a.y;
+            if (a.passages != suivi.passages) {
+                suivi.passages = a.passages;
+                suivi.dernierPassage = n;
+            }
+            // La grenouille peut se poser neuf pas entre deux sauts. Mille
+            // pas laissent aussi le temps au marcheur de franchir un lit mobile.
+            if (suivi.immobile > 60 || n - suivi.dernierPassage > 1000) {
+                std::fprintf(stderr, "%s %d x %d au pas %d : %s immobile %d pas, dernier point au pas %d\n",
+                             c.id().c_str(), largeur, hauteur, n, sbx::silhouette(a, n).nom,
+                             suivi.immobile, suivi.dernierPassage);
+                return false;
+            }
+        }
+        if (n % 100 == 0) {
+            m.materiaux(monde.get(), image.data());
+            if (masses(m, monde.get(), image) != initial) {
+                std::fprintf(stderr, "%s %d x %d : matière perdue au pas %d\n", c.id().c_str(), largeur, hauteur, n);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool parcoursLongs() {
+    bool ok = true;
+    for (const auto& c : sbx::prereglages()) ok &= progression(c, 320, 180, 4000);
+    for (const char* id : {"cpp-pixels", "cpp-flux-tuile", "claude-margolus"}) {
+        sbx::Configuration c;
+        if (!sbx::lireConfiguration(id, c)) return false;
+        ok &= progression(c, 960, 540, 16000);
+        ok &= progression(c, 1920, 1080, 4000);
+    }
+    return ok;
+}
+
+// Une goutte est enfermée entre deux contours qui se touchent. L'acteur
+// mobile peut la repousser de l'autre côté de sa peau. Un objet fixe qui
+// partage le même pixel doit encore fermer la poche.
+bool pocheAuCroisement(const sbx::Configuration& c) {
+    auto scene = sbx::construireScene(*sbx::trouverScene("personnages"), 32, 24);
+    std::fill(scene.materiaux.begin(), scene.materiaux.end(), SBX_AIR);
+    scene.materiaux[12 * 32 + 10] = SBX_EAU;
+    for (int y = 0; y < 24; ++y) scene.materiaux[y * 32 + 14] = SBX_ROCHE;
+    const auto s = scene.contrat();
+    const auto& m = *c.moteur;
+    enum Cas { pocheEntreActeurs, paroiFixeSuperposee, acteurHorsDeLaPoche };
+    for (const auto cas : {pocheEntreActeurs, paroiFixeSuperposee, acteurHorsDeLaPoche}) {
+        Monde monde(c.creer(s), m.detruire);
+        if (!monde) return false;
+        std::vector<SbxBande> contours{{11, 10, 11, SBX_BANDE_FIXE}, {13, 10, 11, SBX_BANDE_FIXE},
+                                        {12, 9, 10, SBX_BANDE_FIXE}, {12, 11, 13, SBX_BANDE_FIXE}};
+        if (cas == paroiFixeSuperposee) contours.push_back({12, 11, 12, SBX_BANDE_FIXE});
+        if (cas == acteurHorsDeLaPoche) contours.push_back({11, 12, 13, SBX_BANDE_FIXE});
+        auto poser = [&] { return m.occuper(monde.get(), contours.data(), int(contours.size())) != 0; };
+        if (!poser()) return false;
+        std::vector<uint8_t> avant(scene.materiaux.size()), apres(avant.size());
+        m.materiaux(monde.get(), avant.data());
+        contours[3] = {12, 10, 12, SBX_BANDE_MOBILE};
+        if (poser()) return false;  // un corps seul conserve la poche
+        m.materiaux(monde.get(), apres.data());
+        if (apres != avant) return false;
+        if (cas == acteurHorsDeLaPoche) contours.back().role = SBX_BANDE_AUTRE_ACTEUR;
+        else contours[2].role = SBX_BANDE_AUTRE_ACTEUR;
+        if (poser() != (cas == pocheEntreActeurs)) return false;
+        m.materiaux(monde.get(), apres.data());
+        if (cas != pocheEntreActeurs && apres != avant) return false;
+        const auto eau = std::find(apres.begin(), apres.end(), SBX_EAU);
+        if (std::count(apres.begin(), apres.end(), SBX_EAU) != 1 || (eau - apres.begin()) % 32 >= 14) return false;
+        if (cas == pocheEntreActeurs && apres[12 * 32 + 10] != SBX_CORPS) return false;
+    }
+    return true;
+}
+
 // Une paroi verticale d'un pixel, plus haute que la marche de l'humain.
 // Le repli par lecture groupée doit également la détecter, sans inspecter().
 bool obstacle(sbx::Configuration c) {
@@ -191,14 +290,20 @@ int main(int argc, char** argv) {
     sbx_fixer_fils(1);
     const auto scene = sbx::construireScene(*sbx::trouverScene("personnages"), 144, 81);
     if (argc == 2 && !std::strcmp(argv[1], "--exiger-gpu")) return basculesGpu(scene) ? 0 : 1;
+    if (argc == 2 && !std::strcmp(argv[1], "--progression")) return parcoursLongs() ? 0 : 1;
     if (argc != 1) return 2;
     const auto configs = sbx::matrice();
     int indisponibles = 0;
     bool ok = !configs.empty();
     for (const auto& c : configs) ok &= valider(c, scene, indisponibles);
     sbx::Configuration pixels;
-    if (!sbx::lireConfiguration("cpp-pixels", pixels) || !obstacle(pixels)) {
+    if (!sbx::lireConfiguration("cpp-pixels", pixels)) return 1;
+    if (!obstacle(pixels)) {
         std::fputs("Collision avec la paroi d'un pixel en lecture groupée\n", stderr);
+        ok = false;
+    }
+    if (!pocheAuCroisement(pixels)) {
+        std::fputs("Poche comprimée ou paroi fixe au croisement des corps\n", stderr);
         ok = false;
     }
     std::printf("%zu configurations vérifiées, %d GPU indisponibles\n", configs.size() - indisponibles, indisponibles);

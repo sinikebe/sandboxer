@@ -220,11 +220,15 @@ private:
         monde_ = config_.creer(contrat);
         moteurMonde_ = config_.moteur;
         avertissement_ = sbx::decrireIncompatibilites(moteur(), sbx::incompatibilites(s, moteur()));
+        auto avertir = [&](const std::string& texte) {
+            if (!avertissement_.empty()) avertissement_ += '\n';
+            avertissement_ += texte;
+        };
         if (monde_ && !personnages_.placer(moteur(), monde_))
-            avertissement_ = "VOLUME INDISPONIBLE POUR LES CORPS";
+            avertir("VOLUME INDISPONIBLE POUR LES CORPS");
         if (!s.parcours.empty() && !moteur().remuer_eau)
-            avertissement_ = "SILLAGE DES PERSONNAGES INDISPONIBLE SUR CE MOTEUR";
-        if (!monde_) avertissement_ = config_.nom() + " : CREATION IMPOSSIBLE A CETTE TAILLE";
+            avertir("SILLAGE DES PERSONNAGES INDISPONIBLE SUR CE MOTEUR");
+        if (!monde_) avertir(config_.nom() + " : CREATION IMPOSSIBLE A CETTE TAILLE");
         materiaux_.assign(std::size_t(largeur()) * hauteur(), SBX_AIR);
         if (!texture_ || texW_ != largeur() || texH_ != hauteur()) {
             texture_.reset(SDL_CreateTexture(rendu_.get(), SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
@@ -548,10 +552,17 @@ void Coquille::dessiner(int sx, int sy) {
         if (stat[0]) { etat += "  "; etat += stat; }
     }
     texte(r, 12, ligneStatut_, etat, 0xa6b9b3, e);
-    if (!avertissement_.empty()) texte(r, 12, vue_.y + 4, avertissement_, 0xe58a6f, e);
+    int yLegende = vue_.y + 4;
+    if (!avertissement_.empty()) {
+        const int colonnes = std::max(1, (vue_.w - 8) / (6 * e));
+        for (const auto& avis : couper(avertissement_, colonnes)) {
+            texte(r, vue_.x + 4, yLegende, avis, 0xe58a6f, e);
+            yLegende += 8 * e + 2;
+        }
+    }
 
     if (!aPropos_ && monde_ && !personnages_.liste().empty()) {
-        int y = vue_.y + (avertissement_.empty() ? 4 : 7 * e + 10);
+        int y = yLegende;
         for (const auto& a : personnages_.liste()) {
             const auto& style = silhouette(a, personnages_.pas());
             const std::string libelle = std::string(style.nom) + "  " + a.etat();
@@ -570,12 +581,13 @@ void Coquille::dessiner(int sx, int sy) {
         const auto p = camera_.pixel(vue_, sx, sy);
         SbxPixel px{};
         if (moteur().inspecter(monde_, p.x, p.y, &px)) {
-            static const char* noms[] = {"AIR", "EAU", "SABLE", "ROCHE", "CORPS"};
+            static constexpr std::array<const char*, 5> noms{"AIR", "EAU", "SABLE", "ROCHE", "CORPS"};
+            const char* nom = px.materiau < noms.size() ? noms[px.materiau] : "?";
             if (px.a_etat)
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  TEMPERATURE %d  HUMIDITE %u", noms[px.materiau], p.x, p.y,
+                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  TEMPERATURE %d  HUMIDITE %u", nom, p.x, p.y,
                               int(px.temperature), unsigned(px.humidite));
             else
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  PAS D'ETAT LOCAL DANS CE MOTEUR", noms[px.materiau], p.x, p.y);
+                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  PAS D'ETAT LOCAL DANS CE MOTEUR", nom, p.x, p.y);
             inspection = ligne;
         }
     }

@@ -32,9 +32,13 @@ typedef struct {
 /* Centre mouillé, rayon en pixels, sens horizontal (-1 ou +1). */
 typedef struct { int x, y, rayon, sens; } SbxContactEau;
 
-/* Empreinte physique d'un élément quelconque, en bandes horizontales.
- * x0 inclus, x1 exclu. Des bandes superposées occupent une seule fois leur aire. */
-typedef struct { int y, x0, x1; } SbxBande;
+/* Empreinte physique, x0 inclus et x1 exclu. Seule l'union des bandes
+ * occupe du volume. Par défaut toutes sont fixes pendant le placement.
+ * Lors d'un essai individuel, un seul acteur est mobile. S'il touche un
+ * autre acteur, une poche comprimée peut être évacuée par son empreinte.
+ * Les objets, les parois natives et les autres acteurs restent étanches. */
+enum { SBX_BANDE_FIXE, SBX_BANDE_MOBILE, SBX_BANDE_AUTRE_ACTEUR };
+typedef struct { int y, x0, x1, role; } SbxBande;
 
 /* Contrat de scène : dimensions, matériau et état initial de chaque pixel,
  * graine de l'aléa. Tableaux de largeur × hauteur, ligne par ligne. */

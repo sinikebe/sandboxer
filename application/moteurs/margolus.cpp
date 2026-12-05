@@ -263,7 +263,7 @@ public:
     void sillage(SbxContactEau c) override {
         sbx::sillagePixels(g_.w, g_.h, c,
             [&](int x, int y) {
-                SbxPixel p;
+                SbxPixel p{};
                 inspecter(x, y, &p);
                 return p.materiau;
             },

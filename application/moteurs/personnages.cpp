@@ -22,9 +22,9 @@ struct Terrain {
         SbxPixel p{};
         return moteur.inspecter(monde, x, y, &p) ? p.materiau : int(SBX_ROCHE);
     }
-    bool solide(int x, int y) const {
+    bool solide(int x, int y, bool avecSable = true) const {
         const int m = at(x, y);
-        if (m != SBX_CORPS) return m == SBX_SABLE || m == SBX_ROCHE;
+        if (m != SBX_CORPS) return (avecSable && m == SBX_SABLE) || m == SBX_ROCHE;
         return std::any_of(objets.begin(), objets.end(),
                            [&](SbxBande b) { return b.y == y && x >= b.x0 && x < b.x1; });
     }
@@ -40,13 +40,14 @@ bool ligneSolide(const Terrain& t, const Personnage& a, int x, int y) {
         if (t.solide(i, y)) return true;
     return false;
 }
-bool faceSolide(const Terrain& t, const Personnage& a, int bord, int pieds) {
+bool faceSolide(const Terrain& t, const Personnage& a, int bord, int pieds, bool avecSable = true) {
     for (int y = pieds - a.parcours.hauteur + 1; y <= pieds; ++y)
-        if (t.solide(bord, y)) return true;
+        if (t.solide(bord, y, avecSable)) return true;
     return false;
 }
 
-void toucherEau(const Terrain& t, Personnage& a, std::vector<SbxContactEau>& contacts) {
+SbxContactEau toucherEau(const Terrain& t, Personnage& a) {
+    SbxContactEau contact{};
     const int r = demiSemelle(a);
     a.mouille = false;
     // La sonde suit le contour réellement occupé, y compris au simple
@@ -58,10 +59,11 @@ void toucherEau(const Terrain& t, Personnage& a, std::vector<SbxContactEau>& con
         for (auto v : sondes) {
             if (t.at(v.x, v.y) != SBX_EAU) continue;
             a.mouille = true;
-            contacts.push_back({v.x,v.y,std::max(1,r),a.sens});
+            contact = {v.x, v.y, std::max(1, r), a.sens};
             return;
         }
     });
+    return contact;
 }
 
 void changerCible(Personnage& a) {
@@ -92,7 +94,9 @@ void terrestre(const Terrain& t, Personnage& a) {
     a.vitesseY = a.appui && a.vitesseY >= 0 ? 0 : std::min(a.vitesseY + gravite, .035 * t.h);
     const double dy = a.vitesseY;
     const int n = std::max(1, int(std::ceil(std::max(std::abs(dx), std::abs(dy)))));
-    bool vertical = true;
+    constexpr int delaiPoussee = 12;
+    const double departX = a.x;
+    bool vertical = true, pousse = false;
     for (int i = 0; i < n; ++i) {
         const double nx = a.x + dx / n;
         const int bord = pixel(nx) + a.sens * demiSemelle(a);
@@ -105,6 +109,12 @@ void terrestre(const Terrain& t, Personnage& a) {
                 while (leve < marche && faceSolide(t, a, bord, y - leve) &&
                        !ligneSolide(t, a, pixel(a.x), y - a.parcours.hauteur - leve)) ++leve;
             if (!faceSolide(t, a, bord, y - leve)) { a.x = nx; a.y = y - leve; }
+            else if (a.pasContreSable >= delaiPoussee && !faceSolide(t, a, bord, y, false)) {
+                // Une motte mobile peut dépasser la hauteur de marche. Le
+                // moteur doit accepter et déplacer les grains avant la pose.
+                a.x = nx;
+                pousse = true;
+            }
         } else a.x = nx;
         if (!vertical) continue;
         const double ny = a.y + dy / n;
@@ -116,6 +126,10 @@ void terrestre(const Terrain& t, Personnage& a) {
         } else a.y = ny;
     }
     a.appui = ligneSolide(t, a, pixel(a.x), pixel(a.y) + 1);
+    if (pousse) a.pasContreSable = delaiPoussee;
+    else if (a.x != departX) a.pasContreSable = 0;
+    else if (dx != 0 || a.pasContreSable > 0)
+        a.pasContreSable = std::min(a.pasContreSable + 1, delaiPoussee);
     if (std::abs(a.x - cible) < .001) changerCible(a);
 }
 
@@ -163,7 +177,7 @@ const char* Personnage::etat() const {
 void Personnages::charger(const SbxScene& s) {
     largeur_ = s.largeur; hauteur_ = s.hauteur; pas_ = 0;
     volumesAPlacer_ = !acteurs_.empty() || !objets_.empty() || s.nb_parcours > 0;
-    objets_.clear(); acteurs_.clear(); contacts_.clear(); lecture_.clear(); bandes_.clear(); precedents_.clear();
+    objets_.clear(); acteurs_.clear(); contacts_.clear(); lecture_.clear(); bandes_.clear(); proposes_.clear();
     for (int i = 0; i < s.nb_parcours; ++i) {
         const auto& p = s.parcours[i];
         if (p.largeur <= 0 || p.hauteur <= 0 || p.nb_points < 2 || p.nb_points > SBX_MAX_POINTS) continue;
@@ -175,29 +189,37 @@ void Personnages::charger(const SbxScene& s) {
 }
 
 void Personnages::fixerObjets(std::vector<SbxBande> objets) {
+    for (auto& b : objets) b.role = SBX_BANDE_FIXE;
     objets_ = std::move(objets);
     volumesAPlacer_ = true;
 }
 
-bool Personnages::placer(const SbxMoteur& m, void* monde) {
-    if (!volumesAPlacer_ && acteurs_.empty()) return true;
+bool Personnages::occuper(const SbxMoteur& m, void* monde, const std::vector<Personnage>& corps,
+                          const Personnage* mobile) {
     if (!m.occuper) return false;
     bandes_ = objets_;
-    for (const auto& a : acteurs_)
+    for (const auto& a : corps) {
+        int role = SBX_BANDE_FIXE;
+        if (mobile) role = &a == mobile ? SBX_BANDE_MOBILE : SBX_BANDE_AUTRE_ACTEUR;
         parcourirSilhouette(a, pas_, largeur_, hauteur_, [&](int x, int y, char) {
-            if (!bandes_.empty() && bandes_.back().y == y && bandes_.back().x1 == x)
+            if (!bandes_.empty() && bandes_.back().y == y && bandes_.back().x1 == x && bandes_.back().role == role)
                 ++bandes_.back().x1;
             else
-                bandes_.push_back({y, x, x + 1});
+                bandes_.push_back({y, x, x + 1, role});
         });
-    if (!m.occuper(monde, bandes_.data(), int(bandes_.size()))) {
-        if (volumesAPlacer_) objets_ = objetsEnPlace_;
-        volumesAPlacer_ = false;
-        return false;
     }
-    if (volumesAPlacer_) objetsEnPlace_ = objets_;
+    return m.occuper(monde, bandes_.data(), int(bandes_.size()));
+}
+
+bool Personnages::placer(const SbxMoteur& m, void* monde) {
+    if (!volumesAPlacer_ && acteurs_.empty()) return true;
+    const bool accepte = occuper(m, monde, acteurs_);
+    if (volumesAPlacer_) {
+        if (accepte) objetsEnPlace_ = objets_;
+        else objets_ = objetsEnPlace_;
+    }
     volumesAPlacer_ = false;
-    return true;
+    return accepte;
 }
 
 void Personnages::avancer(const SbxMoteur& m, void* monde, int pas) {
@@ -215,19 +237,42 @@ void Personnages::avancer(const SbxMoteur& m, void* monde, int pas) {
         }
         Terrain terrain{m, monde, largeur_, hauteur_, groupe ? lecture_.data() : nullptr, objetsEnPlace_};
         contacts_.clear();
-        precedents_ = acteurs_;
-        for (auto& a : acteurs_) {
+        proposes_ = acteurs_;
+        for (auto& a : proposes_) {
             const double x = a.x, y = a.y;
-            if (a.parcours.espece == SBX_LIBELLULE) voler(terrain, a);
+            if (a.attentePlacement > 0) --a.attentePlacement;
+            else if (a.parcours.espece == SBX_LIBELLULE) voler(terrain, a);
             else terrestre(terrain, a);
-            const auto avant = contacts_.size();
-            toucherEau(terrain, a, contacts_);
-            if (a.x == x && a.y == y) contacts_.resize(avant);
+            auto contact = toucherEau(terrain, a);
+            if (a.x == x && a.y == y) contact.rayon = 0;
+            contacts_.push_back(contact);
         }
-        if (!placer(m, monde)) {
-            acteurs_.swap(precedents_);
-            contacts_.clear();
+        if (occuper(m, monde, proposes_)) {
+            acteurs_.swap(proposes_);
+        } else {
+            // Le refus groupé laisse la géométrie intacte. Tester chaque
+            // acteur contre les positions effectivement acceptées des autres.
+            for (std::size_t i = 0; i < acteurs_.size(); ++i) {
+                auto& a = acteurs_[i];
+                const auto avant = a;
+                a = proposes_[i];
+                if (occuper(m, monde, acteurs_, &a)) continue;
+                // Une poche réellement pleine peut interdire la pose. Essayer
+                // un dégagement d'un pixel en arrière, sans franchir de paroi.
+                a = avant;
+                a.vitesseY = 0;
+                a.attentePlacement = 4;
+                const int arriere = pixel(a.x) - proposes_[i].sens;
+                if (!faceSolide(terrain, a, arriere - proposes_[i].sens * demiSemelle(a), pixel(a.y))) {
+                    a.x = arriere;
+                    if (!occuper(m, monde, acteurs_, &a)) a.x = avant.x;
+                }
+                contacts_[i] = toucherEau(terrain, a);
+                if (a.x == avant.x) contacts_[i].rayon = 0;
+            }
         }
+        contacts_.erase(std::remove_if(contacts_.begin(), contacts_.end(),
+                                       [](SbxContactEau c) { return c.rayon == 0; }), contacts_.end());
         if (m.remuer_eau && !contacts_.empty())
             m.remuer_eau(monde, contacts_.data(), int(contacts_.size()));
         m.avancer(monde, 1);

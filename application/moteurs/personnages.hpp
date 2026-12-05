@@ -11,6 +11,7 @@ struct Personnage {
     SbxParcours parcours{};
     double x = 0, y = 0, vitesseY = 0;  // milieu de la semelle, en pixels
     int cible = 1, sens = 1, attente = 0, passages = 0, sauts = 0;
+    int pasContreSable = 0, attentePlacement = 0;
     bool appui = false, mouille = false;
     const char* etat() const;
 };
@@ -26,13 +27,15 @@ public:
     unsigned pas() const { return pas_; }
 
 private:
+    bool occuper(const SbxMoteur& moteur, void* monde, const std::vector<Personnage>& corps,
+                 const Personnage* mobile = nullptr);
     int largeur_ = 0, hauteur_ = 0;
     unsigned pas_ = 0;
     std::vector<Personnage> acteurs_;
     std::vector<SbxContactEau> contacts_;
     std::vector<SbxBande> bandes_, objets_, objetsEnPlace_;
     bool volumesAPlacer_ = false;
-    std::vector<Personnage> precedents_;
+    std::vector<Personnage> proposes_;
     std::vector<uint8_t> lecture_;  // repli pour un moteur sans inspection locale
 };
 

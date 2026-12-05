@@ -9,49 +9,72 @@
 #include <utility>
 
 namespace sbx {
-// Les deux listes sont des ensembles triés. Les bits distinguent le volume
-// précédent (1) et le volume proposé (2), y compris pendant une transaction.
+// Les deux listes sont des ensembles triés. Les rôles ne sont valides que
+// pendant la proposition de mouvement, avant sa validation par le moteur.
 class Volume {
+    enum : uint8_t { present = 1, propose = 2, fixe = 4, mobile = 8, autreActeur = 16 };
     std::vector<int> actuel_, propose_;
     std::vector<uint8_t> masque_;
+    bool croisement_ = false;
+
+    bool toucheAutreActeur(int i, int w, int h) const {
+        const int x = i % w, y = i / w;
+        // Deux contours en diagonale peuvent aussi fermer un passage d'eau.
+        for (int v = std::max(0, y - 1); v <= std::min(h - 1, y + 1); ++v)
+            for (int u = std::max(0, x - 1); u <= std::min(w - 1, x + 1); ++u)
+                if (masque_[v * w + u] & autreActeur) return true;
+        return false;
+    }
 
   public:
     std::vector<int> entrees, sorties;
-    bool contient(int i) const { return !masque_.empty() && (masque_[i] & 1); }
-    bool reserve(int i) const { return masque_[i] & 2; }
+    bool contient(int i) const { return !masque_.empty() && (masque_[i] & present); }
+    bool reserve(int i) const { return masque_[i] & propose; }
+    bool mobileSeul(int i) const { return croisement_ && (masque_[i] & (fixe | mobile | autreActeur)) == mobile; }
+    bool aUnAutreActeur(int i) const { return masque_[i] & autreActeur; }
     const std::vector<int>& pixels() const { return actuel_; }
     template <class Roche> bool preparer(int w, int h, const SbxBande* bandes, int n, Roche roche) {
         propose_.clear();
+        if (n && masque_.empty()) masque_.resize(std::size_t(w) * h);
+        bool individuel = false;
         for (int k = 0; k < n; ++k) {
             const auto b = bandes[k];
             if (b.y < 0 || b.y >= h) continue;
+            auto role = fixe;
+            if (b.role == SBX_BANDE_MOBILE) role = mobile;
+            if (b.role == SBX_BANDE_AUTRE_ACTEUR) role = autreActeur;
+            individuel |= role == mobile;
             for (int x = std::max(0, b.x0); x < std::min(w, b.x1); ++x) {
                 const int i = b.y * w + x;
-                if (contient(i) || !roche(i)) propose_.push_back(i);
+                if (!contient(i) && roche(i)) continue;
+                if (!reserve(i)) propose_.push_back(i);
+                masque_[i] |= propose | role;
             }
         }
         std::sort(propose_.begin(), propose_.end());
-        propose_.erase(std::unique(propose_.begin(), propose_.end()), propose_.end());
-        if (propose_ == actuel_) return false;
-        if (masque_.empty()) masque_.resize(std::size_t(w) * h);
+        if (propose_ == actuel_) {
+            terminer(false);
+            return false;
+        }
+        croisement_ = individuel && std::any_of(propose_.begin(), propose_.end(), [&](int i) {
+            return (masque_[i] & mobile) && toucheAutreActeur(i, w, h);
+        });
         entrees.clear();
         sorties.clear();
         std::set_difference(propose_.begin(), propose_.end(), actuel_.begin(), actuel_.end(),
                             std::back_inserter(entrees));
         std::set_difference(actuel_.begin(), actuel_.end(), propose_.begin(), propose_.end(),
                             std::back_inserter(sorties));
-        for (int i : propose_)
-            masque_[i] |= 2;
         return true;
     }
     void terminer(bool accepter) {
         for (int i : propose_)
-            masque_[i] &= 1;
+            masque_[i] &= present;
         if (!accepter) return;
         for (int i : sorties)
             masque_[i] = 0;
         for (int i : entrees)
-            masque_[i] = 1;
+            masque_[i] = present;
         actuel_.swap(propose_);
     }
 };
@@ -74,7 +97,7 @@ class DeplacementVolume {
 
     // Cherche une place dans la même nappe. Une paroi ou un massif de sable
     // ne transmet pas un transfert d'eau au bassin de l'autre côté.
-    template <class Lire> int place(int source, int mat, int w, int h, Lire lire) {
+    template <class Lire> int place(int source, int mat, int w, int h, Lire lire, bool croisement = false) {
         if (++passage == 0) {
             std::fill(visite.begin(), visite.end(), 0);
             ++passage;
@@ -86,7 +109,12 @@ class DeplacementVolume {
             voisins(file[j], w, h, [&](int p) {
                 if (destination >= 0 || visite[p] == passage) return;
                 visite[p] = passage;
-                if (volume.contient(p) && volume.reserve(p)) return;
+                if (volume.contient(p) && volume.reserve(p)) {
+                    // Au croisement, une poche sans issue peut se vider sur
+                    // l'autre face de l'acteur mobile, avec sa matière et son état.
+                    if (croisement && volume.mobileSeul(p)) file.push_back(p);
+                    return;
+                }
                 const int autre = volume.contient(p) ? int(SBX_AIR) : lire(p);
                 if (autre == SBX_ROCHE || (autre == SBX_SABLE && mat != SBX_SABLE)) return;
                 if (!volume.reserve(p) && !pris[p] && autre == SBX_AIR)
@@ -114,6 +142,7 @@ class DeplacementVolume {
         std::priority_queue<int> places, liberees;
         std::priority_queue<int, std::vector<int>, std::greater<int>> surface;
         std::vector<int> chassee;
+        bool contreAutreActeur = false;
         auto sortie = [&](int p) { return volume.contient(p) && !volume.reserve(p); };
         auto air = [&](int p) { return sortie(p) || (!volume.contient(p) && lire(p) == SBX_AIR); };
         auto placeLibre = [&](int p) {
@@ -131,7 +160,11 @@ class DeplacementVolume {
             else if (p < w || air(p - w))
                 surface.push(p);
             voisins(p, w, h, [&](int v) {
-                if (pris[v] || (volume.contient(v) && volume.reserve(v))) return;
+                if (pris[v]) return;
+                if (volume.contient(v) && volume.reserve(v)) {
+                    contreAutreActeur |= volume.aUnAutreActeur(v);
+                    return;
+                }
                 if (!sortie(v) && lire(v) == SBX_EAU) {
                     if (nappe[v] == tour) return;
                     nappe[v] = tour;
@@ -147,6 +180,8 @@ class DeplacementVolume {
             int dest;
             if (places.empty()) {
                 dest = place(p, SBX_EAU, w, h, lire);
+                if (dest < 0 && contreAutreActeur && volume.mobileSeul(p))
+                    dest = place(p, SBX_EAU, w, h, lire, true);
                 if (dest < 0) return false;
             } else {
                 dest = places.top();
