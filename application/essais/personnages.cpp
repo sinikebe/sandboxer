@@ -220,12 +220,12 @@ bool progression(const sbx::Configuration& c, int largeur, int hauteur, int pas)
 
 bool parcoursLongs() {
     bool ok = true;
-    for (const auto& c : sbx::prereglages()) ok &= progression(c, 320, 180, 4000);
-    for (const char* id : {"cpp-pixels", "cpp-flux-tuile", "claude-margolus"}) {
-        sbx::Configuration c;
-        if (!sbx::lireConfiguration(id, c)) return false;
-        ok &= progression(c, 960, 540, 16000);
-        ok &= progression(c, 1920, 1080, 4000);
+    for (const auto& c : sbx::prereglages()) {
+        const auto id = c.id();
+        const bool parcoursEtendu = id == "cpp-pixels" || id == "cpp-flux-tuile" || id == "claude-margolus";
+        ok &= progression(c, 320, 180, 4000);
+        ok &= progression(c, 960, 540, parcoursEtendu ? 16000 : 4000);
+        if (parcoursEtendu) ok &= progression(c, 1920, 1080, 4000);
     }
     return ok;
 }

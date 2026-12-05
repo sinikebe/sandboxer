@@ -274,6 +274,49 @@ void checkThinFilmVolume(int coupling) {
     }
 }
 
+void checkFilmBetweenBodies(int coupling) {
+    constexpr int w = 448, h = 96, y = 55, left = 27, door = 31, right = 47;
+    // Les trois pixels de gauche appartiennent à la même maille dans les
+    // deux couplages. Une goutte y forme un film invisible après relaxation.
+    std::vector<uint8_t> in(w * h, SBX_ROCHE);
+    std::fill(in.begin() + y * w + left, in.begin() + y * w + right, SBX_AIR);
+    in[y * w + left + 1] = SBX_EAU;
+    sbx::Configuration cfg;
+    require(sbx::lireConfiguration(coupling ? "cfd-dem-moyenne" : "cfd-dem-resolu", cfg), "préréglage CFD");
+    const auto &m = *cfg.moteur;
+    for (bool fixedWall : {true, false}) {
+        cfd::World world({w, h, in.data(), nullptr, nullptr, 1}, &coupling);
+        std::vector<SbxBande> bodies{{y, left, left + 1}, {y, door, door + 1}};
+        if (fixedWall) bodies.push_back({y, door, door + 1});
+        auto place = [&] { return m.occuper(&world, bodies.data(), int(bodies.size())) != 0; };
+        require(place(), "pose des deux corps autour de la goutte");
+        m.avancer(&world, 500);
+        std::vector<uint8_t> before(in.size()), after(in.size());
+        m.materiaux(&world, before.data());
+        const auto initial = world.budget();
+        require(initial.water == multi::quantum && std::count(before.begin(), before.end(), SBX_EAU) == 0,
+                "la goutte doit former un film sous le seuil d’affichage");
+        bodies[1] = {y, left + 1, door + 1, SBX_BANDE_MOBILE};
+        require(!place(), "une silhouette seule conserve la poche");
+        bodies[0].role = SBX_BANDE_AUTRE_ACTEUR;
+        require(place() == !fixedWall, "seul le croisement avec une sortie libre déplace le film");
+        m.materiaux(&world, after.data());
+        require(world.budget().water == initial.water, "masse du film au croisement");
+        if (fixedWall) {
+            require(after == before && world.budget().energy == initial.energy, "refus atomique à la paroi fixe");
+        } else {
+            // Le canal de droite doit encore contenir précisément une goutte.
+            bodies.push_back({y, door + 1, right});
+            require(!place(), "le canal de destination contient encore le film");
+            ++bodies.back().x0;
+            require(place(), "un pixel libre suffit au film transféré");
+            m.avancer(&world, 10);
+            require(world.pixel(door + 1, y).materiau == SBX_EAU && world.budget().water == initial.water,
+                    "la goutte se retrouve dans le canal de destination");
+        }
+    }
+}
+
 void checkBrushRelease(int coupling) {
     constexpr int w = 160, h = 90, x = 65, y = 10;
     std::vector<uint8_t> in(w * h, SBX_AIR);
@@ -315,6 +358,7 @@ int main() {
         checkBrushSlot(coupling);
         checkBrushRelease(coupling);
         checkThinFilmVolume(coupling);
+        checkFilmBetweenBodies(coupling);
         checkSandShelf(coupling, false);
         checkSandShelf(coupling, true);
         checkSeparatedPorosity(coupling);

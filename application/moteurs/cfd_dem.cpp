@@ -1,7 +1,7 @@
 #include "../../implementations/cfd-dem/world.hpp"
 #include "../../implementations/multiphase/bridge.hpp"
 
-using Engine = multi::Bridge<cfd::World, &cfd::World::canOccupy>;
+using Engine = multi::Bridge<cfd::World, &cfd::World::canOccupy, &cfd::World::displacementMaterial>;
 static const char *const values[] = {"resolu", "moyenne"};
 static const char *const labels[] = {"RESOLU", "MOYENNE"};
 static const SbxReglage settings[] = {{"couplage", "COUPLAGE", 2, values, labels, 0}};

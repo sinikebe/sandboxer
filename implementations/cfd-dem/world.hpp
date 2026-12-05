@@ -354,6 +354,12 @@ class World {
         const auto &p = grid.patches[k];
         return p.y1 - depth[k] * (p.y1 - p.y0);
     }
+    bool subpixelWater(int p) const {
+        const int y = p / domain.width, k = grid.at(p % domain.width, y);
+        if (k < 0 || !water[k].amount) return false;
+        const double top = surface(k);
+        return y + 1. > top && y + .5 < top;
+    }
 
   public:
     World(const SbxScene &s, const int *settings)
@@ -381,16 +387,21 @@ class World {
             }
         geometry();
     }
+    int displacementMaterial(int p) const {
+        const int material = pixel(p % domain.width, p / domain.width).materiau;
+        // A squeezed film needs an exit even when it is too thin to draw.
+        if (material == SBX_AIR && sourceMaterial.empty() &&
+            domain.displacement.volume.mobileSeul(p) && subpixelWater(p))
+            return SBX_EAU;
+        return material;
+    }
     bool canOccupy(bool projected) const {
         // A film thinner than a display pixel still carries native water. The
         // geometry transaction must reserve its actual volume before remeshing.
         const auto &volume = domain.displacement.volume;
-        auto subpixelWater = [&](int p) {
-            const int y = p / domain.width, k = grid.at(p % domain.width, y);
-            return water[k].amount && y + 1. > surface(k) && y + .5 < surface(k);
-        };
         if (projected && (!sourceMaterial.empty() ||
-                          std::none_of(volume.entrees.begin(), volume.entrees.end(), subpixelWater)))
+                          std::none_of(volume.entrees.begin(), volume.entrees.end(),
+                                       [&](int p) { return subpixelWater(p); })))
             return true;
 
         // Join the old control volumes through open faces and through any
@@ -407,17 +418,25 @@ class World {
         };
         for (const auto &f : grid.faces)
             parent[root(f.a)] = root(f.b);
+        auto nodeAt = [&](int p) {
+            const int patch = grid.at(p % domain.width, p / domain.width);
+            if (patch >= 0) return patch;
+            const auto it = std::lower_bound(volume.sorties.begin(), volume.sorties.end(), p);
+            return it != volume.sorties.end() && *it == p ? patches + int(it - volume.sorties.begin()) : -1;
+        };
         for (size_t j = 0; j < volume.sorties.size(); ++j) {
             const int node = patches + int(j);
             domain.neighbors4(volume.sorties[j], [&](int p) {
-                int next = grid.at(p % domain.width, p / domain.width);
-                if (next < 0) {
-                    const auto it = std::lower_bound(volume.sorties.begin(), volume.sorties.end(), p);
-                    if (it == volume.sorties.end() || *it != p) return;
-                    next = patches + int(it - volume.sorties.begin());
-                }
-                parent[root(node)] = root(next);
+                const int next = nodeAt(p);
+                if (next >= 0) parent[root(node)] = root(next);
             });
+        }
+        // The projection can open a path through the moving silhouette for
+        // water trapped between two actors. Remeshing follows that same transfer.
+        for (auto [from, to] : domain.displacement.mouvements) {
+            if (!volume.mobileSeul(from) || displacementMaterial(from) != SBX_EAU) continue;
+            const int source = nodeAt(from), target = nodeAt(to);
+            if (source >= 0 && target >= 0) parent[root(source)] = root(target);
         }
         std::vector<int64_t> remaining(parent.size());
         for (int k = 0; k < patches; ++k) {
