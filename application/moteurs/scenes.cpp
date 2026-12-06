@@ -54,23 +54,26 @@ void remplirBerge(Scene& s, int hauteur) {
     }
 }
 
-void ajouterParcoursBerge(Scene& s, int hauteur) {
+void ajouterParcoursBerge(Scene& s, int hauteur, int departGrenouille,
+                         const SbxPoint (&volEnPourcent)[4]) {
     const auto point = [&](int x, int y) {
         return SbxPoint{(s.largeur - 1) * x / 100, (hauteur - 1) * y / 100};
     };
     const auto taille = [&](int pourcent) { return std::max(1, hauteur * pourcent / 100); };
+    SbxParcours libellule{SBX_LIBELLULE, taille(8), taille(4), 4, 2, {}};
+    for (int i = 0; i < libellule.nb_points; ++i)
+        libellule.points[i] = point(volEnPourcent[i].x, volEnPourcent[i].y);
     s.parcours = {
         {SBX_HUMAIN, taille(4), taille(10), 2, -1, {point(10, 67), point(90, 67)}},
-        {SBX_GRENOUILLE, taille(6), taille(4), 2, -1, {point(20, 67), point(83, 67)}},
-        {SBX_LIBELLULE, taille(8), taille(4), 4, 2,
-         {point(16, 36), point(47, 49), point(56, 90), point(85, 39)}},
+        {SBX_GRENOUILLE, taille(6), taille(4), 2, -1, {point(departGrenouille, 67), point(83, 67)}},
+        libellule,
     };
 }
 
 void berge(Scene& s) { remplirBerge(s, s.hauteur); }
 void personnages(Scene& s) {
     berge(s);
-    ajouterParcoursBerge(s, s.hauteur);
+    ajouterParcoursBerge(s, s.hauteur, 20, {{16, 36}, {47, 49}, {56, 90}, {85, 39}});
 }
 
 // Tube en U des vases communicants (implementations/vases-communicants/scene.cpp).
@@ -142,7 +145,9 @@ void decorConfluence(Scene& s) {
 
 void confluence(Scene& s) {
     decorConfluence(s);
-    ajouterParcoursBerge(s, hauteurPaysage(s));
+    // La grenouille part du gué, hors de la colonne de chute du nuage.
+    // La libellule décolle à droite du jet puis redescend effleurer l'eau.
+    ajouterParcoursBerge(s, hauteurPaysage(s), 45, {{76, 31}, {47, 12}, {64, 88}, {81, 39}});
 }
 
 // État initial commun (repris de implementations/margolus-etat/scene.cpp) :

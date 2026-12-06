@@ -1,7 +1,9 @@
 #include "banc.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
+#include <memory>
 
 namespace {
 // Connexion par des pixels d'eau adjacents, indépendamment de la forme du tube.
@@ -66,11 +68,70 @@ bool verifier(int w, int h) {
     return exiger(communiquent(s, point(11, 92), point(38, 92)), "le U ouvert est bouché") &&
            exiger(!communiquent(s, point(61, 92), point(88, 92)), "le U fermé communique");
 }
+
+bool verifierEnMouvement(const sbx::Configuration& config, int w, int h, std::uint32_t graine) {
+    const auto scene = sbx::construireScene(*sbx::trouverScene("confluence"), w, h, graine);
+    const auto contrat = scene.contrat();
+    const auto& moteur = *config.moteur;
+    std::unique_ptr<void, void (*)(void*)> monde(config.creer(contrat), moteur.detruire);
+    sbx::Personnages acteurs;
+    acteurs.charger(contrat);
+    if (!monde || acteurs.liste().size() != 3 || !acteurs.placer(moteur, monde.get())) {
+        std::fprintf(stderr, "%s %d x %d, graine %u : placement initial refusé\n", moteur.id, w, h, graine);
+        return false;
+    }
+
+    const int debutTubes = (h - h * 2 / 5) * w;
+    const auto eauSousDalle = [debutTubes](const std::vector<std::uint8_t>& grille) {
+        return std::count(grille.begin() + debutTubes, grille.end(), SBX_EAU);
+    };
+    const auto eauInitiale = eauSousDalle(scene.materiaux);
+    std::vector<std::uint8_t> image(scene.materiaux.size());
+    std::array<int, 3> passagesAMiParcours{};
+    std::array<bool, 3> touchesEau{};
+    constexpr int duree = 1500;
+    for (int pas = 1; pas <= duree; ++pas) {
+        acteurs.avancer(moteur, monde.get());
+        for (std::size_t i = 0; i < acteurs.liste().size(); ++i) {
+            const auto& a = acteurs.liste()[i];
+            if (a.mouille) touchesEau[i] = true;
+            if (pas == duree / 2) passagesAMiParcours[i] = a.passages;
+        }
+        if (pas % 100 == 0) {
+            moteur.materiaux(monde.get(), image.data());
+            const auto eauMesuree = eauSousDalle(image);
+            if (eauMesuree != eauInitiale) {
+                std::fprintf(stderr, "%s %d x %d, graine %u : eau sous la dalle au pas %d, %td pixels au lieu de %td\n",
+                             moteur.id, w, h, graine, pas, eauMesuree, eauInitiale);
+                return false;
+            }
+        }
+    }
+    const char* noms[] = {"humain", "grenouille", "libellule"};
+    for (std::size_t i = 0; i < acteurs.liste().size(); ++i) {
+        const auto& a = acteurs.liste()[i];
+        if (a.passages < a.parcours.nb_points || a.passages == passagesAMiParcours[i] || !touchesEau[i]) {
+            std::fprintf(stderr, "%s %d x %d, graine %u, %s : %d puis %d passages, contact avec l'eau %s\n",
+                         moteur.id, w, h, graine, noms[i], passagesAMiParcours[i], a.passages, touchesEau[i] ? "oui" : "non");
+            return false;
+        }
+    }
+    return true;
+}
 } // namespace
 
 int main() {
     for (const auto taille : {std::array<int, 2>{201, 113}, {320, 180}, {960, 540}, {1920, 1080}})
         if (!verifier(taille[0], taille[1])) return 1;
+    sbx_fixer_fils(1);
+    sbx::Configuration margolus;
+    if (!sbx::lireConfiguration("claude-margolus", margolus)) return 1;
+    for (const auto taille : {std::array<int, 2>{320, 180}, {960, 540}})
+        for (const auto graine : {1u, 2u, 7u})
+            if (!verifierEnMouvement(margolus, taille[0], taille[1], graine)) return 1;
+    if (!verifierEnMouvement(margolus, 1920, 1080, 1)) return 1;
+    sbx::Configuration lgca;
+    if (!sbx::lireConfiguration("lgca-thermique", lgca) || !verifierEnMouvement(lgca, 960, 540, 1)) return 1;
     // Un moteur sans corps (Tuyaux) doit pouvoir mesurer le témoin après un refus.
     for (const auto& c : sbx::prereglages()) {
         if (c.moteur->occuper) continue;
