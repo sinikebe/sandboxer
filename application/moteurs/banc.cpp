@@ -1,4 +1,5 @@
 #include "banc.hpp"
+#include "gpu.hpp"
 #include "version.h"
 
 #include <algorithm>
@@ -50,7 +51,7 @@ std::vector<std::string> Banc::manquants() const {
 }
 
 std::size_t Banc::echecs() const {
-    return std::count_if(resultats_.begin(), resultats_.end(), [](const ResultatBanc& r) { return !r.ok; });
+    return std::count_if(resultats_.begin(), resultats_.end(), [](const ResultatBanc& r) { return !r.ok && !r.indisponible; });
 }
 
 bool Banc::reussi() const {
@@ -85,6 +86,13 @@ void Banc::demarrer() {
         t.config.moteur->detruire(monde_);
         monde_ = nullptr;
         resultats_.push_back({t.config.id(), t.config.reglages(), t.scene->id, "VOLUME INDISPONIBLE POUR LES CORPS"});
+        // Un moteur sans la fonction `occuper` (vue de dessus) ne peut pas
+        // recevoir de corps : la ligne est notée indisponible, pas en échec.
+        // Le refus d'un moteur qui a cette fonction reste un échec.
+        if (!t.config.moteur->occuper) {
+            resultats_.back().remarque = "CORPS NON PRIS EN CHARGE PAR CE MOTEUR";
+            resultats_.back().indisponible = true;
+        }
         ++courante_;
         return;
     }
@@ -92,6 +100,20 @@ void Banc::demarrer() {
         resultats_.push_back({t.config.id(), t.config.reglages(), t.scene->id,
                               "CREATION IMPOSSIBLE (MEMOIRE OU TAILLE NON PRISE EN CHARGE PAR CES REGLAGES)"});
         ++courante_;
+        return;
+    }
+    // Un réglage « gpu » demandé mais refusé par le monde (pas de carte, pas de
+    // pilote) : mesurer le CPU sous le nom du GPU fausserait le rapport.
+    const SbxMoteur& m = *t.config.moteur;
+    for (int i = 0; m.reglage && i < m.nb_reglages; ++i) {
+        if (std::string(m.reglages[i].id) != "gpu" || m.reglage(monde_, i, -1) == t.config.valeurs[std::size_t(i)]) continue;
+        ResultatBanc r{t.config.id(), t.config.reglages(), t.scene->id, gpu::description()};
+        r.indisponible = true;
+        resultats_.push_back(r);
+        m.detruire(monde_);
+        monde_ = nullptr;
+        ++courante_;
+        return;
     }
 }
 
@@ -103,6 +125,19 @@ void Banc::terminer() {
     moteur.materiaux(monde_, m.data());
     r.empreinte = empreinte(m.data(), m.size());
     const SbxGrille grille = moteur.grille_physique ? moteur.grille_physique(monde_) : SbxGrille{};
+    // Avec le réglage « gpu » : quelques pas de plus, hors mesure et après
+    // l'empreinte, où chaque passe est attendue une à une pour dire où part le
+    // temps. L'attente ajoute un coût fixe à chaque passe : comparer les passes
+    // entre elles, pas leur somme à la médiane.
+    std::string passes;
+    for (int i = 0; moteur.reglage && i < moteur.nb_reglages; ++i) {
+        if (std::string(moteur.reglages[i].id) != "gpu" || moteur.reglage(monde_, i, -1) != 1) continue;
+        const int pas = 10;
+        gpu::profiler(true);
+        for (int k = 0; k < pas; ++k) moteur.avancer(monde_, 1);
+        gpu::profiler(false);
+        passes = gpu::profil(pas);
+    }
     moteur.detruire(monde_);
     monde_ = nullptr;
     if (!temps_.empty()) {
@@ -124,6 +159,10 @@ void Banc::terminer() {
                       double(p_.hauteur) / grille.hauteur);
         if (!r.remarque.empty()) r.remarque += " / ";
         r.remarque += resolution;
+    }
+    if (!passes.empty()) {
+        if (!r.remarque.empty()) r.remarque += " / ";
+        r.remarque += passes;
     }
     resultats_.push_back(r);
     ++courante_;
@@ -150,7 +189,7 @@ bool Banc::travailler(double budget) {
 
 std::string Banc::rapport() const {
     const auto v = infoVersion();
-    char ligne[512];
+    char ligne[4096];
     std::string t;
     std::snprintf(ligne, sizeof ligne,
                   "Banc Sandboxer\nVersion : %s · %s (%s)\nPlateforme : %s\nFils : %d\n"
@@ -158,6 +197,10 @@ std::string Banc::rapport() const {
                   v.branche.c_str(), v.build.c_str(), v.commit.c_str(), v.plateforme.c_str(), sbx_fils(),
                   p_.largeur, p_.hauteur, unsigned(p_.graine), p_.echauffement, p_.mesures);
     t += ligne;
+    bool aGpu = false;
+    for (const auto& r : resultats_) aGpu |= r.reglages.find("gpu=oui") != std::string::npos;
+    if (aGpu) t += std::string("GPU : ") + gpu::description() + "\n";
+    if (aGpu && !gpu::sonde().empty()) t += "Sonde GPU, ms par passe (64 passes enchainees, cible, format, lectures) : " + gpu::sonde() + "\n";
     for (int k = 0; k < sbx_nb_moteurs; ++k)
         if (sbx_moteurs[k]->parametres) t += std::string("Paramètres ") + sbx_moteurs[k]->id + " : " + sbx_moteurs[k]->parametres + "\n";
     t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\n";
@@ -172,6 +215,8 @@ std::string Banc::rapport() const {
     }
     const auto absents = manquants();
     if (const auto n = echecs()) t += "\nMesures en échec : " + std::to_string(n) + "\n";
+    if (const auto n = std::count_if(resultats_.begin(), resultats_.end(), [](const ResultatBanc& r) { return r.indisponible; }))
+        t += "\nMesures indisponibles sur cet appareil (GPU) : " + std::to_string(n) + "\n";
     std::snprintf(ligne, sizeof ligne, "\nCouverture : %d lignes attendues, %d manquantes\n", int(attendus_.size()), int(absents.size()));
     t += ligne;
     for (const auto& a : absents) t += "MANQUE\t" + a + "\n";

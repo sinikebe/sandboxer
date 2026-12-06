@@ -10,4 +10,7 @@ set(SBX_MOTEURS
     cfd_dem     moteurs/cfd_dem.cpp
     gic         moteurs/gic.cpp
     lgca        moteurs/lgca.cpp
+    tuyaux      moteurs/tuyaux.cpp
+    grille      moteurs/grille.cpp
+    pbf         moteurs/pbf.cpp
 )

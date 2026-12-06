@@ -73,7 +73,8 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - run: application/outils/paquets-ci.sh libsdl2-dev xvfb xauth xdotool xclip
+      # libegl1 et libgles2 : OpenGL ES logiciel de Mesa, pour essayer le réglage « gpu » sans carte graphique.
+      - run: application/outils/paquets-ci.sh libsdl2-dev xvfb xauth xdotool xclip libegl1 libgles2
       - name: Compiler
         run: |
           cmake -S application -B build -DSBX_BUILD=${{ needs.preparer.outputs.build }} \
@@ -100,6 +101,9 @@ jobs:
           make -C prototypes/claude-lbm tests && ./prototypes/claude-lbm/tests
       - name: Empreintes des préréglages (issue 33)
         run: ./build/sandboxer-empreintes --verifier application/essais/empreintes-reference.tsv
+      - name: Le réglage « gpu » donne les mêmes empreintes que le CPU
+        # Rendu logiciel de Mesa : vérifie le résultat, pas la vitesse. Échoue aussi si aucun contexte n'est créé.
+        run: ./build/sandboxer-empreintes --verifier application/essais/empreintes-reference.tsv --gpu
       - name: Régression eau et sable (issue 14)
         run: |
           ./build/sandboxer-regression

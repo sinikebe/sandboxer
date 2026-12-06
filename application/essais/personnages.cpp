@@ -133,7 +133,7 @@ bool basculesGpu(const sbx::Scene& scene) {
     for (int i = 0; i < sbx_nb_moteurs; ++i) {
         const auto& m = *sbx_moteurs[i];
         const int gpu = reglageGpu(m);
-        if (gpu < 0) continue;
+        if (gpu < 0 || (m.capacites & SBX_VUE_DESSUS)) continue;
         auto c = sbx::configurationDuPrereglage(m, 0);
         c.valeurs[gpu] = 0;
         const auto s = scene.contrat();
@@ -221,6 +221,7 @@ bool progression(const sbx::Configuration& c, int largeur, int hauteur, int pas)
 bool parcoursLongs() {
     bool ok = true;
     for (const auto& c : sbx::prereglages()) {
+        if (c.moteur->capacites & SBX_VUE_DESSUS) continue;
         const auto id = c.id();
         const bool parcoursEtendu = id == "cpp-pixels" || id == "cpp-flux-tuile" || id == "claude-margolus";
         ok &= progression(c, 320, 180, 4000);
@@ -292,7 +293,12 @@ int main(int argc, char** argv) {
     if (argc == 2 && !std::strcmp(argv[1], "--exiger-gpu")) return basculesGpu(scene) ? 0 : 1;
     if (argc == 2 && !std::strcmp(argv[1], "--progression")) return parcoursLongs() ? 0 : 1;
     if (argc != 1) return 2;
-    const auto configs = sbx::matrice();
+    // Les personnages vivent dans une coupe verticale : les moteurs vus de
+    // dessus (un pixel = une colonne d'eau) ne les reçoivent pas.
+    auto configs = sbx::matrice();
+    configs.erase(std::remove_if(configs.begin(), configs.end(),
+                                 [](const sbx::Configuration& c) { return (c.moteur->capacites & SBX_VUE_DESSUS) != 0; }),
+                  configs.end());
     int indisponibles = 0;
     bool ok = !configs.empty();
     for (const auto& c : configs) ok &= valider(c, scene, indisponibles);

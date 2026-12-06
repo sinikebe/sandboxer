@@ -10,7 +10,12 @@
 // concernées avec --ecrire et vérifier que les autres ne bougent pas.
 //
 //   sandboxer-empreintes --verifier essais/empreintes-reference.tsv
+//   sandboxer-empreintes --verifier essais/empreintes-reference.tsv --gpu
 //   sandboxer-empreintes --ecrire [--moteurs config,config]
+//
+// --gpu rejoue, avec le réglage « gpu » à « oui », les lignes à un fil des
+// moteurs qui ont ce réglage : la carte graphique doit donner les mêmes
+// empreintes que le CPU. Code 3 si aucun GPU n'est disponible.
 //
 // Une ligne : configuration, scène, largeur, hauteur, fils, scénario, pas,
 // empreinte des matériaux, empreinte de l'état (température et humidité de
@@ -61,9 +66,16 @@ int reglageNiveau(const SbxMoteur& m) {
     return -1;
 }
 
-bool rejouer(Ligne& l, std::string& erreur) {
+int reglageGpu(const SbxMoteur& m) {
+    for (int i = 0; i < m.nb_reglages; ++i)
+        if (!std::strcmp(m.reglages[i].id, "gpu")) return i;
+    return -1;
+}
+
+bool rejouer(Ligne& l, std::string& erreur, bool gpu = false) {
     sbx::Configuration c;
     if (!sbx::lireConfiguration(l.config, c, &erreur)) return false;
+    if (gpu) c.valeurs[std::size_t(reglageGpu(*c.moteur))] = 1;
     const auto* def = sbx::trouverScene(l.scene);
     if (!def) { erreur = "scène inconnue : " + l.scene; return false; }
     const SbxMoteur& m = *c.moteur;
@@ -108,6 +120,11 @@ bool rejouer(Ligne& l, std::string& erreur) {
         }
     } else { erreur = "scénario inconnu : " + l.scenario; return false; }
     if (!monde) { erreur = "création impossible"; return false; }
+    if (gpu && (!m.reglage || m.reglage(monde, reglageGpu(m), -1) != 1)) {
+        m.detruire(monde);
+        erreur = "GPU indisponible";
+        return false;
+    }
 
     std::vector<std::uint8_t> g(std::size_t(w) * h);
     m.materiaux(monde, g.data());
@@ -133,6 +150,9 @@ bool attendues(const std::vector<std::string>& ids, std::vector<Ligne>& lignes, 
         for (const auto& t : tailles)
             for (int fils : {1, 2, 4})
                 for (const auto& def : sbx::scenes()) {
+                    // Une scène à personnages demande au moteur de leur faire de la
+                    // place (occuper) : sans cela, pas de référence pour cette scène.
+                    if (!c.moteur->occuper && !sbx::construireScene(def, 64, 36, 1).parcours.empty()) continue;
                     std::vector<std::string> scenarios{"libre"};
                     if (!std::strcmp(def.id, "chute")) scenarios.push_back("jet");
                     if (niveau >= 0 && c.valeurs[std::size_t(niveau)] && (!std::strcmp(def.id, "barrage") || !std::strcmp(def.id, "u-ouvert")))
@@ -203,12 +223,13 @@ std::string cle(const Ligne& l) {
 int main(int argc, char** argv) {
     std::string fichier;
     std::vector<std::string> ids;
-    bool ecrit = false;
+    bool ecrit = false, gpu = false;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
         if (!std::strcmp(a, "--verifier") && v) { fichier = v; ++i; }
         else if (!std::strcmp(a, "--ecrire")) ecrit = true;
+        else if (!std::strcmp(a, "--gpu")) gpu = true;
         else if (!std::strcmp(a, "--moteurs") && v) { ids = decouper(v, ','); ++i; }
         else { std::fprintf(stderr, "Usage : %s --verifier fichier | --ecrire [--moteurs config,config]\n", argv[0]); return 2; }
     }
@@ -249,6 +270,21 @@ int main(int argc, char** argv) {
                       unsigned(std::strtoul(c[7].c_str(), nullptr, 16)), unsigned(std::strtoul(c[8].c_str(), nullptr, 16))};
         Ligne obtenu = attendu;
         std::string erreur;
+        if (gpu) {
+            // Même référence, calculée par la carte graphique.
+            sbx::Configuration c;
+            if (attendu.fils != 1 || !sbx::lireConfiguration(attendu.config, c) || reglageGpu(*c.moteur) < 0) continue;
+            ++lignes;
+            if (!rejouer(obtenu, erreur, true)) {
+                if (erreur == "GPU indisponible") { std::printf("GPU indisponible : rien n'est vérifié\n"); return 3; }
+                ++echecs;
+                std::printf("ECHEC GPU\t%s\t%s\n", texte.c_str(), erreur.c_str());
+            } else if (obtenu.materiaux != attendu.materiaux || obtenu.etat != attendu.etat) {
+                ++echecs;
+                std::printf("DIFFERENT GPU\t%s\tobtenu %08x %08x\n", texte.c_str(), obtenu.materiaux, obtenu.etat);
+            }
+            continue;
+        }
         ++lignes;
         if (!vus.insert(cle(attendu)).second) {
             ++echecs;
@@ -262,6 +298,10 @@ int main(int argc, char** argv) {
             ++echecs;
             std::printf("DIFFERENT\t%s\tobtenu %08x %08x\n", texte.c_str(), obtenu.materiaux, obtenu.etat);
         }
+    }
+    if (gpu) {
+        std::printf("GPU : %d lignes rejouées sur la carte graphique, %d échecs\n", lignes, echecs);
+        return echecs ? 1 : 0;
     }
     // Couverture : chaque simulation attendue doit avoir sa ligne de référence.
     std::vector<Ligne> voulues;

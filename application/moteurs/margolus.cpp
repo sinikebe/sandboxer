@@ -240,9 +240,6 @@ public:
     }
 
     int occuper(const SbxBande* b, int n) override {
-#if __has_include("gpu.hpp")
-        relire();
-#endif
         static const SbxAccesCellules acces{
             [](void* p, int i) { auto& w = *static_cast<Coeur*>(p); return int(w.g_.c[w.caseMonde(i)]); },
             [](void* p, int i, int j) {
@@ -328,9 +325,6 @@ private:
         if (Tuiles) reveiller(p % g_.w + 1, p / g_.w + 1);
         calme_ = false;
         compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE);
-#if __has_include("gpu.hpp")
-        gpuAJour_ = false;
-#endif
     }
     int indice(int x, int y) const { return (y + 1) * g_.ligne + (x + 1); }
 

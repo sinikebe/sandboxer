@@ -89,12 +89,18 @@ target_include_directories(sbx_liquidfun SYSTEM PUBLIC "${SBX_LIQUIDFUN_DIR}")
 add_library(sbx_moteurs STATIC
     moteurs/personnages.cpp moteurs/volumes_cellules.cpp
     ${SBX_SOURCES_MOTEURS} ${SBX_SOURCES_IMPLEMENTATIONS}
-    moteurs/scenes.cpp moteurs/configuration.cpp moteurs/banc.cpp moteurs/fils.c
+    moteurs/scenes.cpp moteurs/configuration.cpp moteurs/banc.cpp moteurs/fils.c moteurs/gpu.cpp
     ${CMAKE_BINARY_DIR}/genere/registre.c ${CMAKE_BINARY_DIR}/genere/historique.c)
 target_link_libraries(sbx_moteurs PUBLIC sbx_liquidfun)
+# GPU des moteurs (moteurs/gpu.cpp) : OpenGL chargé à l'exécution sur Linux,
+# Android et Windows, WebGL 2 sur le web.
 if(EMSCRIPTEN)
   target_compile_options(sbx_moteurs PRIVATE -fexceptions)
-  target_link_options(sbx_moteurs INTERFACE -fexceptions)
+  target_link_options(sbx_moteurs INTERFACE -fexceptions -sMAX_WEBGL_VERSION=2)
+elseif(WIN32)
+  target_link_libraries(sbx_moteurs PUBLIC opengl32 gdi32 user32)
+else()
+  target_link_libraries(sbx_moteurs PUBLIC ${CMAKE_DL_LIBS})
 endif()
 target_include_directories(sbx_moteurs PUBLIC moteurs ${CMAKE_BINARY_DIR}/genere)
 if(MSVC)
@@ -152,7 +158,9 @@ include(CTest)
 if(BUILD_TESTING AND NOT EMSCRIPTEN)
   add_executable(essai-volumes essais/volumes.cpp)
   target_link_libraries(essai-volumes PRIVATE sbx_moteurs)
-  add_test(NAME volumes COMMAND essai-volumes)
+  # Les configurations avec le réglage gpu en marche sont longues en rendu
+  # logiciel : l'intégration continue les lance à part (essai-volumes --exiger-gpu).
+  add_test(NAME volumes COMMAND essai-volumes --sans-gpu)
   add_executable(essai-personnages essais/personnages.cpp)
   target_link_libraries(essai-personnages PRIVATE sbx_moteurs)
   add_test(NAME personnages COMMAND essai-personnages)
