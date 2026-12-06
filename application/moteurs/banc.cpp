@@ -216,7 +216,7 @@ std::string Banc::rapport() const {
     const auto absents = manquants();
     if (const auto n = echecs()) t += "\nMesures en échec : " + std::to_string(n) + "\n";
     if (const auto n = std::count_if(resultats_.begin(), resultats_.end(), [](const ResultatBanc& r) { return r.indisponible; }))
-        t += "\nMesures indisponibles sur cet appareil (GPU) : " + std::to_string(n) + "\n";
+        t += "\nMesures indisponibles (motif dans la colonne remarque) : " + std::to_string(n) + "\n";
     std::snprintf(ligne, sizeof ligne, "\nCouverture : %d lignes attendues, %d manquantes\n", int(attendus_.size()), int(absents.size()));
     t += ligne;
     for (const auto& a : absents) t += "MANQUE\t" + a + "\n";

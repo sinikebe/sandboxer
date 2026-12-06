@@ -26,6 +26,7 @@ struct DefinitionScene {
     const char* id;      // "besoin", "chute"...
     const char* bouton;  // libellé du bouton (majuscules)
     void (*remplir)(Scene&);
+    const DefinitionScene* temoin = nullptr;  // même décor sans personnages, réservé au banc
 };
 
 const std::vector<DefinitionScene>& scenes();

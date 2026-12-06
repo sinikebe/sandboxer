@@ -196,7 +196,7 @@ void Personnages::fixerObjets(std::vector<SbxBande> objets) {
 
 bool Personnages::occuper(const SbxMoteur& m, void* monde, const std::vector<Personnage>& corps,
                           const Personnage* mobile) {
-    if (!m.occuper) return false;
+    if (!m.occuper) return corps.empty() && objets_.empty();
     bandes_ = objets_;
     for (const auto& a : corps) {
         int role = SBX_BANDE_FIXE;

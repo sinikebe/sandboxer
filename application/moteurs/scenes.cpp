@@ -43,22 +43,22 @@ void barrage(Scene& s) {
 
 // Deux berges en pente douce et un gué. Les mêmes points sont fournis à
 // tous les moteurs, même quand leur maillage physique est plus grossier.
-void berge(Scene& s) {
+void remplirBerge(Scene& s, int hauteur) {
+    if (hauteur == 0) return;
     for (int x = 0; x < s.largeur; ++x) {
         const double u = double(x) / std::max(1, s.largeur - 1);
         const double creux = std::clamp(std::min((u - .25) / .16, (.79 - u) / .15), 0., 1.);
-        const int sol = int((.68 + .14 * creux) * (s.hauteur - 1));
-        for (int y = std::min(sol, (s.hauteur - 1) * 75 / 100); y < s.hauteur; ++y)
+        const int sol = int((.68 + .14 * creux) * (hauteur - 1));
+        for (int y = std::min(sol, (hauteur - 1) * 75 / 100); y < hauteur; ++y)
             s.materiaux[std::size_t(y) * s.largeur + x] = y >= sol ? SBX_SABLE : SBX_EAU;
     }
 }
 
-void personnages(Scene& s) {
-    berge(s);
+void ajouterParcoursBerge(Scene& s, int hauteur) {
     const auto point = [&](int x, int y) {
-        return SbxPoint{(s.largeur - 1) * x / 100, (s.hauteur - 1) * y / 100};
+        return SbxPoint{(s.largeur - 1) * x / 100, (hauteur - 1) * y / 100};
     };
-    const auto taille = [&](int pourcent) { return std::max(1, s.hauteur * pourcent / 100); };
+    const auto taille = [&](int pourcent) { return std::max(1, hauteur * pourcent / 100); };
     s.parcours = {
         {SBX_HUMAIN, taille(4), taille(10), 2, -1, {point(10, 67), point(90, 67)}},
         {SBX_GRENOUILLE, taille(6), taille(4), 2, -1, {point(20, 67), point(83, 67)}},
@@ -67,14 +67,18 @@ void personnages(Scene& s) {
     };
 }
 
+void berge(Scene& s) { remplirBerge(s, s.hauteur); }
+void personnages(Scene& s) {
+    berge(s);
+    ajouterParcoursBerge(s, s.hauteur);
+}
+
 // Tube en U des vases communicants (implementations/vases-communicants/scene.cpp).
-void tubeU(Scene& s, bool ferme) {
-    const int w = s.largeur, h = s.hauteur;
-    auto set = [&](int x, int y, int m) { s.materiaux[std::size_t(y) * w + x] = std::uint8_t(m); };
+void tubeU(Scene& s, int x0, int y0, int w, int h, int wall, bool ferme) {
+    auto set = [&](int x, int y, int m) { s.materiaux[std::size_t(y0 + y) * s.largeur + x0 + x] = std::uint8_t(m); };
     const int left = w / 8, right = w - left;
     const int innerLeft = w / 3, innerRight = w - innerLeft;
     const int top = h / 9, bottom = h * 7 / 8, bridge = h * 7 / 10;
-    const int wall = std::max(1, h / 45);
     for (int y = top; y < std::min(h, bottom + wall); ++y) {
         for (int x = left; x < right; ++x) {
             const bool outer = x < left + wall || x >= right - wall || y >= bottom;
@@ -88,8 +92,58 @@ void tubeU(Scene& s, bool ferme) {
         }
     }
 }
-void uOuvert(Scene& s) { tubeU(s, false); }
-void uFerme(Scene& s) { tubeU(s, true); }
+void uOuvert(Scene& s) { tubeU(s, 0, 0, s.largeur, s.hauteur, std::max(1, s.hauteur / 45), false); }
+void uFerme(Scene& s) { tubeU(s, 0, 0, s.largeur, s.hauteur, std::max(1, s.hauteur / 45), true); }
+
+int hauteurPaysage(const Scene& s) { return s.hauteur - s.hauteur * 2 / 5; }
+
+void decorConfluence(Scene& s) {
+    const int w = s.largeur, h = hauteurPaysage(s);
+    remplirBerge(s, h);
+    auto pixel = [&](int x, int y) -> std::uint8_t& { return s.materiaux[std::size_t(y) * w + x]; };
+    const auto graine = hash32(s.graine + 0x51u);
+    const auto bruit = [&](int x, int y) { return hash32((std::uint32_t(y) * w + x) ^ graine); };
+
+    // Un réservoir sans vanne se déverse de la rive droite vers le gué.
+    for (int y = h / 4; y < h; ++y)
+        for (int x = w * 85 / 100; x < w; ++x)
+            if (pixel(x, y) == SBX_AIR) pixel(x, y) = SBX_EAU;
+
+    // Nuage mêlé au-dessus de la rive gauche et chute de sable seule au-dessus de l'eau.
+    const int cx = w * 29 / 100, cy = h / 4;
+    const int rx = std::max(1, w * 14 / 100), ry = std::max(1, h * 16 / 100);
+    // Tester l'ellipse en entiers pour inclure les mêmes pixels sur chaque plateforme.
+    const std::int64_t produitRayons = std::int64_t(rx) * ry;
+    for (int y = std::max(0, cy - ry); y < std::min(h, cy + ry + 1); ++y) {
+        const std::int64_t dy = std::int64_t(y - cy) * rx;
+        for (int x = std::max(0, cx - rx); x < std::min(w, cx + rx + 1); ++x) {
+            const std::int64_t dx = std::int64_t(x - cx) * ry;
+            if (dx * dx + dy * dy > produitRayons * produitRayons) continue;
+            const auto r = bruit(x, y) % 10;
+            pixel(x, y) = r < 4 ? SBX_SABLE : r < 7 ? SBX_EAU : SBX_AIR;
+        }
+    }
+    const int jet = w * 55 / 100, depart = h / 3, fin = h * 2 / 3;
+    for (int y = depart; y < fin; ++y) {
+        const int rayon = 1 + (y - depart) * (w / 45) / (fin - depart);
+        for (int x = std::max(0, jet - rayon); x < std::min(w, jet + rayon + 1); ++x)
+            if (bruit(x, y) % 5 == 0) pixel(x, y) = SBX_SABLE;
+    }
+
+    // Une dalle sépare le bassin des deux tubes. L'épaisseur correspond à
+    // environ une maille sur la grille physique de 48 × 27 au format 16:9.
+    const int paroi = std::max(1, std::min(s.hauteur / 24, w / 40));
+    std::fill(s.materiaux.begin() + std::size_t(std::max(0, h - paroi)) * w,
+              s.materiaux.begin() + std::size_t(h) * w, SBX_ROCHE);
+    const int largeurTube = w / 2, hauteurTube = s.hauteur - h;
+    tubeU(s, 0, h, largeurTube, hauteurTube, paroi, false);
+    tubeU(s, w - largeurTube, h, largeurTube, hauteurTube, paroi, true);
+}
+
+void confluence(Scene& s) {
+    decorConfluence(s);
+    ajouterParcoursBerge(s, hauteurPaysage(s));
+}
 
 // État initial commun (repris de implementations/margolus-etat/scene.cpp) :
 // un gradient de température horizontal et l'humidité de l'air selon la hauteur.
@@ -114,6 +168,8 @@ unsigned Scene::materiauxPresents() const {
 }
 
 const std::vector<DefinitionScene>& scenes() {
+    static const DefinitionScene temoinPersonnages{"personnages-temoin", "BERGE TEMOIN", berge};
+    static const DefinitionScene temoinConfluence{"confluence-temoin", "CONFLUENCE TEMOIN", decorConfluence};
     static const std::vector<DefinitionScene> liste = {
         {"besoin", "BESOIN", besoin},
         {"chute", "CHUTE DE SABLE", chute},
@@ -121,7 +177,8 @@ const std::vector<DefinitionScene>& scenes() {
         {"barrage", "BARRAGE", barrage},
         {"u-ouvert", "U OUVERT", uOuvert},
         {"u-ferme", "U FERME", uFerme},
-        {"personnages", "PERSONNAGES", personnages},
+        {"personnages", "PERSONNAGES", personnages, &temoinPersonnages},
+        {"confluence", "CONFLUENCE", confluence, &temoinConfluence},
     };
     return liste;
 }
@@ -132,9 +189,9 @@ const DefinitionScene* trouverScene(const std::string& id) {
 }
 
 const DefinitionScene* trouverSceneBanc(const std::string& id) {
-    // Une berge identique, sans parcours, pour isoler le coût des personnages.
-    static const DefinitionScene temoin{"personnages-temoin", "BERGE TEMOIN", berge};
-    return id == temoin.id ? &temoin : trouverScene(id);
+    for (const auto& d : scenes())
+        if (d.temoin && id == d.temoin->id) return d.temoin;
+    return trouverScene(id);
 }
 
 Scene construireScene(const DefinitionScene& def, int largeur, int hauteur, std::uint32_t graine) {

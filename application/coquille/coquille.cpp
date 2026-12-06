@@ -317,9 +317,10 @@ private:
         p.echauffement = 100; p.mesures = 300;
         // Toutes les combinaisons de réglages, quel que soit le moteur affiché (issue #33).
         p.matrice = true;
-        if (!personnages_.liste().empty()) {
-            p.scenes.push_back("personnages-temoin");
-            p.scenes.push_back("personnages");
+        const auto& scene = sbx::scenes()[std::size_t(scene_)];
+        if (scene.temoin) {
+            p.scenes.push_back(scene.temoin->id);
+            p.scenes.push_back(scene.id);
         }
         banc_ = std::make_unique<sbx::Banc>(p);
         message_ = "MESURE EN COURS";
