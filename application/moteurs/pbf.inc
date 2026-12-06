@@ -4,8 +4,9 @@
 // Texture X (particules) : x, y = position ; z, w = vitesse par pas. x < 0 : place libre.
 // Texture Q (particules) : x, y = position en cours de correction ; z = pression à appliquer à la prochaine
 // correction ; w = pression cumulée du pas, gardée d'un pas au suivant (2^20 = 1).
-// Textures GA et GB (grille de recherche, une case par unité) : numéro + 1 de deux particules de la case
-// (la plus grande et la plus petite ; le même numéro s'il n'y en a qu'une), ou 0.
+// Texture G (grille de recherche, une case par unité) : x, y = numéro + 1 de deux particules de la case
+// (la plus grande et la plus petite ; le même numéro s'il n'y en a qu'une), ou 0. Une seule texture :
+// chaque lecture coûte sur un téléphone, et une passe en fait jusqu'à 25 dans la grille.
 // Texture S (solides, une maille par pixel) : x = 0 rien, 2 sable, 3 roche, 4 corps.
 SBX_NOYAU(
 
@@ -50,9 +51,8 @@ bool solide(ivec2 c) {
 // (pixel central solide, voir passeVide), ou hors du monde.
 ivec2 occupants(ivec2 c) {
     if (c.x < 0 || c.y < 0 || c.x >= cases.x || c.y >= cases.y) return ivec2(-1, 0);
-    int a = texelFetch(GA, c, 0).x;
-    int b = texelFetch(GB, c, 0).x;
-    return ivec2(a, b == a ? 0 : b);
+    ivec4 g = texelFetch(G, c, 0);
+    return ivec2(g.x, g.y == g.x ? 0 : g.y);
 }
 
 // Vrai si le point est dans un pixel solide.

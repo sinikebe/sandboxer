@@ -56,6 +56,7 @@ typedef unsigned int GLbitfield;
 #define GL_RGBA16I 0x8D88
 #define GL_RG16I 0x8239
 #define GL_RG_INTEGER 0x8228
+#define GL_RG32I 0x823B
 #define GL_SHORT 0x1402
 #define GL_R32I 0x8235
 #define GL_RED_INTEGER 0x8D94
@@ -97,6 +98,7 @@ typedef unsigned int GLbitfield;
     X(void, GetIntegerv, (GLenum, GLint*)) \
     X(void, Viewport, (GLint, GLint, GLsizei, GLsizei)) \
     X(void, Disable, (GLenum)) \
+    X(void, ColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, PixelStorei, (GLenum, GLint)) \
     X(void, Finish, (void)) \
     X(void, Flush, (void)) \
@@ -154,6 +156,7 @@ extern SbxGl sbx_gl;
 #define glGetIntegerv sbx_gl.GetIntegerv
 #define glViewport sbx_gl.Viewport
 #define glDisable sbx_gl.Disable
+#define glColorMask sbx_gl.ColorMask
 #define glPixelStorei sbx_gl.PixelStorei
 #define glFinish sbx_gl.Finish
 #define glFlush sbx_gl.Flush
@@ -238,10 +241,11 @@ struct Cible {
 // ENTIERS4 : quatre entiers signés de 32 bits (isampler2D, sortie « out ivec4 »),
 // toujours disponible ; le calcul entier donne le même résultat que le CPU.
 // ENTIER1 : un seul entier signé de 32 bits par pixel (grilles de recherche).
+// ENTIERS2 : deux entiers signés de 32 bits par pixel (grille de recherche à deux places).
 // ENTIERS4_COURTS : quatre entiers signés de 16 bits, lus et relus comme
 // ENTIERS4 (isampler2D, tableaux d'entiers de 32 bits côté CPU) : deux fois
 // moins de mémoire à écrire par passe, pour des valeurs entre -32768 et 32767.
-enum Format { OCTETS4, FLOTTANTS4, ENTIERS4, ENTIER1, ENTIERS4_COURTS };
+enum Format { OCTETS4, FLOTTANTS4, ENTIERS4, ENTIER1, ENTIERS4_COURTS, ENTIERS2 };
 bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* pixels = nullptr);
 void detruireCible(Cible& c);
 // Lie `texture` à l'unité `unite` et au sampler `nom` du programme courant.

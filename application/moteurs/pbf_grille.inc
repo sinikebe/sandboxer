@@ -11,7 +11,7 @@ ivec4 solideEn(ivec2 c) {
 // Vrai si une particule d'eau se trouve dans le pixel.
 bool mouille(ivec2 c) {
     if (c.x < 0 || c.y < 0 || c.x >= taille.x || c.y >= taille.y) return false;
-    return texelFetch(GA, ivec2(c.x / echelle, c.y / echelle), 0).x > 0;
+    return texelFetch(G, ivec2(c.x / echelle, c.y / echelle), 0).x > 0;
 }
 uint hacher(uint x) {
     x ^= x >> 16; x *= 0x7feb352du;
@@ -69,13 +69,16 @@ bool paroi(ivec2 c) {
 }
 // Grille de recherche avant le rangement des particules : -1 dans les cases
 // de paroi (pixel central solide), 0 ailleurs.
-ivec4 passeVide(ivec2 p) { return ivec4(paroi(ivec2(p.x * echelle + echelle / 2, p.y * echelle + echelle / 2)) ? -1 : 0, 0, 0, 0); }
+ivec4 passeVide(ivec2 p) {
+    int v = paroi(ivec2(p.x * echelle + echelle / 2, p.y * echelle + echelle / 2)) ? -1 : 0;
+    return ivec4(v, v, 0, 0);
+}
 // Vrai si la case `c` contient une particule que le pixel `p` peut « voir » :
 // aucune paroi entre eux (trajet horizontal puis vertical). Sans ce contrôle,
 // une grosse particule posée sur une cloison mince paraîtrait la traverser.
 bool vue(ivec2 p, ivec2 c) {
     if (c.x < 0 || c.y < 0 || c.x >= cases.x || c.y >= cases.y) return false;
-    int j = texelFetch(GA, c, 0).x;
+    int j = texelFetch(G, c, 0).x;
     if (j <= 0) return false;
     ivec4 o = texelFetch(X, ivec2((j - 1) % rangee, (j - 1) / rangee), 0);
     ivec2 but = ivec2((o.x * echelle) >> 16, (o.y * echelle) >> 16);

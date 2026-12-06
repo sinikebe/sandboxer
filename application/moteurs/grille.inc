@@ -2,7 +2,9 @@
 // Texture M (matière)  : x = solide (0 rien, 2 sable, 3 roche), y = eau de la maille (PLEIN = pleine).
 // Texture V (vitesses) : x = vitesse à travers la face gauche (positive vers la droite),
 //                        y = vitesse à travers la face du haut (positive vers le bas), en 1/1024 de maille par pas.
-// Texture P (pression) : x = pression (en 1/16 d'unité de vitesse), y = second membre, z = nature (0 sèche, 1 mouillée, 2 solide).
+// Texture P (pression) : x = pression (en 1/16 d'unité de vitesse), part basse (15 bits), y = second membre,
+//                        z = nature (0 sèche, 1 mouillée, 2 solide), w = part haute de la pression.
+// Les trois textures tiennent en entiers de 16 bits.
 SBX_NOYAU(
 
 const int PLEIN = 1024;
@@ -25,8 +27,11 @@ ivec4 vitesse(ivec2 p) {
 }
 ivec4 pression(ivec2 p) {
     if (!dedans(p)) return ivec4(0, 0, 2, 0);
-    return texelFetch(P, p, 0);
+    ivec4 t = texelFetch(P, p, 0);
+    return ivec4(t.w * 32768 + t.x, t.y, t.z, 0);
 }
+// Maille de la texture P : la pression (de 0 à PMAX) est rangée en deux parts.
+ivec4 enPression(int pr, int second, int nature) { return ivec4(pr & 32767, second, nature, pr >> 15); }
 // Sable posé : sur du sable ou de la roche. Un grain qui tombe laisse passer
 // l'eau, il descend dans l'eau sans la soulever. Une fois posé il prend toute
 // la place de sa maille : elle ne peut plus contenir d'eau, et celle qui s'y
@@ -120,7 +125,7 @@ ivec4 passeSecondMembre(ivec2 p) {
         if (pression(p).x >= PMAX) return ivec4(0, 0, 2, 0);
         cible = min(moi.y, CHASSE);
     }
-    return ivec4(pression(p).x, divergence - cible, 1, 0);
+    return enPression(pression(p).x, divergence - cible, 1);
 }
 
 // ---- Passe 3, répétée : une demi-itération de relaxation (rouge-noir) ----
@@ -131,7 +136,7 @@ ivec4 passeSecondMembre(ivec2 p) {
 // pas sous zéro : l'eau peut se détacher, elle n'est pas aspirée.
 ivec4 passePression(ivec2 p) {
     ivec4 moi = pression(p);
-    if (moi.z != 1 || ((p.x + p.y) & 1) != damier) return moi;
+    if (moi.z != 1 || ((p.x + p.y) & 1) != damier) return enPression(moi.x, moi.y, moi.z);
     ivec4 a = pression(p + ivec2(-1, 0));
     ivec4 b = pression(p + ivec2(1, 0));
     ivec4 c = pression(p + ivec2(0, -1));
@@ -140,7 +145,7 @@ ivec4 passePression(ivec2 p) {
     int somme = (a.z == 1 ? a.x : 0) + (b.z == 1 ? b.x : 0) + (c.z == 1 ? c.x : 0) + (d.z == 1 ? d.x : 0) - moi.y * 16;
     int cible = (n == 0 || somme <= 0) ? 0 : somme / n;
     int ecart = cible - moi.x;
-    return ivec4(clamp(moi.x + ecart + part(ecart * (omega - 256), 8), 0, PMAX), moi.y, 1, 0);
+    return enPression(clamp(moi.x + ecart + part(ecart * (omega - 256), 8), 0, PMAX), moi.y, 1);
 }
 
 // ---- Correction de la pression par des grilles plus grossières (multigrille) ----
@@ -148,17 +153,49 @@ ivec4 passePression(ivec2 p) {
 // fois. Entre deux d'entre elles, l'erreur qui reste est résolue sur des
 // grilles deux, quatre, huit et seize fois plus grossières, où elle se propage
 // vite, puis rapportée à la grille fine.
-// Texture C (un niveau grossier) : x = correction, y = second membre,
-// z = diagonale (nombre de liens de la maille ; 0 : rien à résoudre),
-// w = liens avec la maille de gauche + 256 x liens avec celle du haut.
-// Texture G : le niveau encore plus grossier, lu pour remonter sa correction.
+// Un niveau grossier tient en deux textures de 16 bits (sur un téléphone, une
+// texture de 16 bits coûte deux fois moins à lire et à écrire qu'une de 32) :
+// Texture CX : la correction, en deux parts (x = part basse, y = part haute).
+// Texture CS : ce que la relaxation ne change pas. x, y = second membre, en
+//   deux parts ; z = diagonale (nombre de liens de la maille ; 0 : rien à
+//   résoudre) + 2048 x liens avec la maille du bas ; w = liens avec la maille
+//   de gauche + 32 x liens avec celle du haut + 1024 x liens avec celle de droite.
+// Texture GX : la correction du niveau encore plus grossier, lue pour la remonter.
 int divs(int a, int b) { return a >= 0 ? a / b : -((-a) / b); }
-ivec4 niveau(ivec2 p) {
-    if (p.x < 0 || p.y < 0 || p.x >= tailleC.x || p.y >= tailleC.y) return ivec4(0);
-    return texelFetch(C, p, 0);
+bool dansC(ivec2 p) { return p.x >= 0 && p.y >= 0 && p.x < tailleC.x && p.y < tailleC.y; }
+// Un entier de 32 bits en deux parts de 16 bits, et retour.
+ivec4 enDeux(int v) {
+    int h = (v + 32768) >> 16;
+    return ivec4(v - h * 65536, h, 0, 0);
+}
+int corr(ivec2 p) {
+    if (!dansC(p)) return 0;
+    ivec4 t = texelFetch(CX, p, 0);
+    return t.y * 65536 + t.x;
+}
+int grossiere(ivec2 p) {
+    ivec4 t = texelFetch(GX, ivec2(p.x >> 1, p.y >> 1), 0);
+    return t.y * 65536 + t.x;
+}
+ivec4 fixe(ivec2 p) {
+    if (!dansC(p)) return ivec4(0);
+    return texelFetch(CS, p, 0);
+}
+int membre(ivec4 s) { return s.y * 65536 + s.x; }
+int diagonale(ivec4 s) { return s.z & 2047; }
+int lienB(ivec4 s) { return (s.z >> 11) & 31; }
+int lienG(ivec4 s) { return s.w & 31; }
+int lienH(ivec4 s) { return (s.w >> 5) & 31; }
+int lienD(ivec4 s) { return (s.w >> 10) & 31; }
+// Diagonale et liens rangés comme dans CS (z et w). 16 liens vers le bas font
+// dépasser 32767 : la valeur est ramenée dans les 16 bits signés de la texture.
+ivec4 enLiens(int premier, int diag, int g, int h, int d, int b) {
+    int z = diag + 2048 * b;
+    if (z >= 32768) z = z - 65536;
+    return ivec4(premier, 0, z, g + 32 * h + 1024 * d);
 }
 // Ce qu'une maille fine apporte à la grille grossière : x = résidu de son
-// équation, y = diagonale, z = lien avec la maille de gauche, w = avec celle du haut.
+// équation, z et w = sa diagonale et ses liens avec ses quatre voisines.
 ivec4 apportFin(ivec2 p) {
     ivec4 moi = pression(p);
     if (moi.z != 1) return ivec4(0);
@@ -172,26 +209,26 @@ ivec4 apportFin(ivec2 p) {
     // Une pression retenue à zéro (l'eau se détache) n'a rien à corriger.
     if (moi.x == 0 && r < 0) r = 0;
     if (moi.x >= PMAX && r > 0) r = 0;
-    return ivec4(r, n, a.z == 1 ? 1 : 0, c.z == 1 ? 1 : 0);
+    return enLiens(r, n, a.z == 1 ? 1 : 0, c.z == 1 ? 1 : 0, b.z == 1 ? 1 : 0, d.z == 1 ? 1 : 0);
 }
 // La même chose pour une maille d'un niveau grossier.
 ivec4 apportNiveau(ivec2 p) {
-    ivec4 moi = niveau(p);
-    int lg = moi.w & 255;
-    int lh = moi.w >> 8;
-    if (moi.z <= 0) return ivec4(0, moi.z, lg, lh);
-    ivec4 dr = niveau(p + ivec2(1, 0));
-    ivec4 ba = niveau(p + ivec2(0, 1));
-    int r = moi.y - moi.z * moi.x + lg * niveau(p + ivec2(-1, 0)).x + (dr.w & 255) * dr.x
-          + lh * niveau(p + ivec2(0, -1)).x + (ba.w >> 8) * ba.x;
-    return ivec4(r, moi.z, lg, lh);
+    ivec4 s = fixe(p);
+    int z = diagonale(s);
+    if (z == 0) return ivec4(0, 0, s.z, s.w);
+    int r = membre(s) - z * corr(p) + lienG(s) * corr(p + ivec2(-1, 0)) + lienD(s) * corr(p + ivec2(1, 0))
+          + lienH(s) * corr(p + ivec2(0, -1)) + lienB(s) * corr(p + ivec2(0, 1));
+    return ivec4(r, 0, s.z, s.w);
 }
 // Maille grossière faite de quatre mailles : somme des résidus, liens qui
-// sortent du carré (les liens internes disparaissent de la diagonale).
+// sortent du carré (les liens internes disparaissent de la diagonale). Le
+// résultat est une maille de CS ; sa correction (CX) repart de zéro.
 ivec4 reunir(ivec4 hg, ivec4 hd, ivec4 bg, ivec4 bd) {
-    return ivec4(0, hg.x + hd.x + bg.x + bd.x,
-                 hg.y + hd.y + bg.y + bd.y - 2 * (hd.z + bd.z + bg.w + bd.w),
-                 hg.z + bg.z + 256 * (hg.w + hd.w));
+    ivec4 second = enDeux(hg.x + hd.x + bg.x + bd.x);
+    ivec4 liens = enLiens(0, diagonale(hg) + diagonale(hd) + diagonale(bg) + diagonale(bd)
+                             - 2 * (lienG(hd) + lienG(bd) + lienH(bg) + lienH(bd)),
+                          lienG(hg) + lienG(bg), lienH(hg) + lienH(hd), lienD(hd) + lienD(bd), lienB(bg) + lienB(bd));
+    return ivec4(second.x, second.y, liens.z, liens.w);
 }
 ivec4 passeRestreindreFin(ivec2 q) {
     ivec2 p = ivec2(q.x * 2, q.y * 2);
@@ -201,50 +238,52 @@ ivec4 passeRestreindre(ivec2 q) {
     ivec2 p = ivec2(q.x * 2, q.y * 2);
     return reunir(apportNiveau(p), apportNiveau(p + ivec2(1, 0)), apportNiveau(p + ivec2(0, 1)), apportNiveau(p + ivec2(1, 1)));
 }
-// Une demi-itération (Gauss-Seidel rouge-noir) sur un niveau grossier.
+// Une demi-itération (Gauss-Seidel rouge-noir) sur un niveau grossier : rend
+// la maille de CX.
 ivec4 passeLisser(ivec2 p) {
-    ivec4 moi = niveau(p);
-    if (moi.z <= 0 || ((p.x + p.y) & 1) != damier) return moi;
-    ivec4 dr = niveau(p + ivec2(1, 0));
-    ivec4 ba = niveau(p + ivec2(0, 1));
-    int somme = moi.y + (moi.w & 255) * niveau(p + ivec2(-1, 0)).x + (dr.w & 255) * dr.x
-              + (moi.w >> 8) * niveau(p + ivec2(0, -1)).x + (ba.w >> 8) * ba.x;
-    return ivec4(divs(somme, moi.z), moi.y, moi.z, moi.w);
+    ivec4 s = fixe(p);
+    int z = diagonale(s);
+    if (z == 0 || ((p.x + p.y) & 1) != damier) return texelFetch(CX, p, 0);
+    int somme = membre(s) + lienG(s) * corr(p + ivec2(-1, 0)) + lienD(s) * corr(p + ivec2(1, 0))
+              + lienH(s) * corr(p + ivec2(0, -1)) + lienB(s) * corr(p + ivec2(0, 1));
+    return enDeux(divs(somme, z));
 }
-// Sur la carte, une itération entière en une seule passe (chaque passe coûte
-// cher sur un téléphone, quelle que soit sa taille) : même résultat que les deux
-// demi-itérations, damier 0 puis damier 1. Avec prolonge = 1 la passe ajoute
-// d'abord la correction du niveau plus grossier, comme passeProlonger.
-ivec4 niveauRecu(ivec2 p) {
-    ivec4 c = niveau(p);
-    if (prolonge == 0 || c.z <= 0) return c;
-    return ivec4(c.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, c.y, c.z, c.w);
+// Sur la carte, une itération entière en une seule passe : même résultat que
+// les deux demi-itérations, damier 0 puis damier 1. Avec neuf = 1 le niveau
+// vient d'être créé : sa correction vaut zéro partout, la texture CX n'est pas
+// lue. Avec prolonge = 1 la passe ajoute d'abord la correction du niveau plus
+// grossier, comme passeProlonger. Une maille sans diagonale n'a aucun lien :
+// ce qu'on lit chez elle est multiplié par zéro.
+int recue(ivec2 p) {
+    if (!dansC(p)) return 0;
+    int c = neuf != 0 ? 0 : corr(p);
+    if (prolonge != 0) c += grossiere(p);
+    return c;
 }
-// Correction d'une maille après la demi-itération du damier 0.
-int apresDamier0(ivec2 p) {
-    ivec4 moi = niveauRecu(p);
-    if (moi.z <= 0 || ((p.x + p.y) & 1) != 0) return moi.x;
-    ivec4 dr = niveauRecu(p + ivec2(1, 0));
-    ivec4 ba = niveauRecu(p + ivec2(0, 1));
-    int somme = moi.y + (moi.w & 255) * niveauRecu(p + ivec2(-1, 0)).x + (dr.w & 255) * dr.x
-              + (moi.w >> 8) * niveauRecu(p + ivec2(0, -1)).x + (ba.w >> 8) * ba.x;
-    return divs(somme, moi.z);
+// Correction d'une maille (dont `s` est la maille de CS) après la demi-itération du damier 0.
+int apresDamier0(ivec2 p, ivec4 s) {
+    int z = diagonale(s);
+    if (z == 0) return 0;
+    if (((p.x + p.y) & 1) != 0) return recue(p);
+    int somme = membre(s) + lienG(s) * recue(p + ivec2(-1, 0)) + lienD(s) * recue(p + ivec2(1, 0))
+              + lienH(s) * recue(p + ivec2(0, -1)) + lienB(s) * recue(p + ivec2(0, 1));
+    return divs(somme, z);
 }
 ivec4 passeLisserDeux(ivec2 p) {
-    ivec4 moi = niveau(p);
-    if (moi.z <= 0) return moi;
-    if (((p.x + p.y) & 1) == 0) return ivec4(apresDamier0(p), moi.y, moi.z, moi.w);
-    int lienDroite = niveau(p + ivec2(1, 0)).w & 255;
-    int lienBas = niveau(p + ivec2(0, 1)).w >> 8;
-    int somme = moi.y + (moi.w & 255) * apresDamier0(p + ivec2(-1, 0)) + lienDroite * apresDamier0(p + ivec2(1, 0))
-              + (moi.w >> 8) * apresDamier0(p + ivec2(0, -1)) + lienBas * apresDamier0(p + ivec2(0, 1));
-    return ivec4(divs(somme, moi.z), moi.y, moi.z, moi.w);
+    ivec4 s = fixe(p);
+    int z = diagonale(s);
+    if (z == 0) return ivec4(0);
+    if (((p.x + p.y) & 1) == 0) return enDeux(apresDamier0(p, s));
+    int somme = membre(s) + lienG(s) * apresDamier0(p + ivec2(-1, 0), fixe(p + ivec2(-1, 0)))
+              + lienD(s) * apresDamier0(p + ivec2(1, 0), fixe(p + ivec2(1, 0)))
+              + lienH(s) * apresDamier0(p + ivec2(0, -1), fixe(p + ivec2(0, -1)))
+              + lienB(s) * apresDamier0(p + ivec2(0, 1), fixe(p + ivec2(0, 1)));
+    return enDeux(divs(somme, z));
 }
 // La correction du niveau plus grossier s'ajoute à celle de ce niveau...
 ivec4 passeProlonger(ivec2 p) {
-    ivec4 moi = niveau(p);
-    if (moi.z <= 0) return moi;
-    return ivec4(moi.x + texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x, moi.y, moi.z, moi.w);
+    if (diagonale(fixe(p)) == 0) return texelFetch(CX, p, 0);
+    return enDeux(corr(p) + grossiere(p));
 }
 // ... et celle du premier niveau à la pression, qui reste positive. Une maille
 // sans pression qui a encore de la place (second membre positif : l'eau y est
@@ -258,8 +297,8 @@ int recevoir(ivec4 moi, int correction) {
 }
 ivec4 passeProlongerFin(ivec2 p) {
     ivec4 moi = pression(p);
-    if (moi.z != 1) return moi;
-    return ivec4(recevoir(moi, texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x), moi.y, moi.z, moi.w);
+    if (moi.z != 1) return enPression(moi.x, moi.y, moi.z);
+    return enPression(recevoir(moi, grossiere(p)), moi.y, moi.z);
 }
 
 // Sur la carte, la même prolongation et la demi-itération du damier 0 qui la
@@ -267,11 +306,11 @@ ivec4 passeProlongerFin(ivec2 p) {
 ivec4 pressionRecue(ivec2 p) {
     ivec4 c = pression(p);
     if (c.z != 1) return c;
-    return ivec4(recevoir(c, texelFetch(G, ivec2(p.x >> 1, p.y >> 1), 0).x), c.y, c.z, c.w);
+    return ivec4(recevoir(c, grossiere(p)), c.y, c.z, 0);
 }
 ivec4 passeProlongerFinDamier0(ivec2 p) {
     ivec4 moi = pressionRecue(p);
-    if (moi.z != 1 || ((p.x + p.y) & 1) != 0) return moi;
+    if (moi.z != 1 || ((p.x + p.y) & 1) != 0) return enPression(moi.x, moi.y, moi.z);
     ivec4 a = pressionRecue(p + ivec2(-1, 0));
     ivec4 b = pressionRecue(p + ivec2(1, 0));
     ivec4 c = pressionRecue(p + ivec2(0, -1));
@@ -280,7 +319,7 @@ ivec4 passeProlongerFinDamier0(ivec2 p) {
     int somme = (a.z == 1 ? a.x : 0) + (b.z == 1 ? b.x : 0) + (c.z == 1 ? c.x : 0) + (d.z == 1 ? d.x : 0) - moi.y * 16;
     int cible = (n == 0 || somme <= 0) ? 0 : somme / n;
     int ecart = cible - moi.x;
-    return ivec4(clamp(moi.x + ecart + part(ecart * (omega - 256), 8), 0, PMAX), moi.y, 1, 0);
+    return enPression(clamp(moi.x + ecart + part(ecart * (omega - 256), 8), 0, PMAX), moi.y, 1);
 }
 
 // ---- Passe 4 : la pression corrige les vitesses ----

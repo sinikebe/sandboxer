@@ -44,7 +44,7 @@ const int GRAVITE = 1311;          // 0,02 pixel par pas² (divisée par la tail
 
 struct NoyauP {
     isampler2D X, Q;
-    isampler2D1 GA, GB;
+    isampler2D2 G;
     isampler2D S;
     ivec2 taille, cases;
     int rangee = RANGEE, echelle = 1, fins = 2, gravite = GRAVITE;
@@ -54,7 +54,7 @@ struct NoyauP {
 };
 struct NoyauG {
     isampler2D X;
-    isampler2D1 GA, GB;
+    isampler2D2 G;
     isampler2D S;
     ivec2 taille, cases, centre;
     int phase = 0, rayon = 0, echelle = 1, rangee = RANGEE;
@@ -75,13 +75,13 @@ const char* const TEXTE_G =
 #undef SBX_NOYAU
     ;
 const char* const DECLARATIONS =
-    "uniform isampler2D X; uniform isampler2D Q; uniform isampler2D GA; uniform isampler2D GB; uniform isampler2D S; uniform ivec2 taille; uniform ivec2 cases; uniform ivec2 centre; uniform int echelle; uniform int fins;"
+    "uniform isampler2D X; uniform isampler2D Q; uniform isampler2D G; uniform isampler2D S; uniform ivec2 taille; uniform ivec2 cases; uniform ivec2 centre; uniform int echelle; uniform int fins;"
     "uniform int rangee; uniform int phase; uniform int rayon; uniform uint sel; uniform int gravite;";
 // Grille de recherche : un point par particule, au pixel où elle se trouve.
 // Quand plusieurs particules partagent un pixel, la dernière dessinée y reste.
-// La grille est dessinée deux fois, dans l'ordre des numéros (GA garde la plus
-// grande) puis dans l'ordre inverse (GB garde la plus petite) : on connaît
-// ainsi jusqu'à deux particules par pixel, comme sur le CPU.
+// La grille est dessinée deux fois, dans l'ordre des numéros (le premier
+// canal garde la plus grande) puis dans l'ordre inverse (le second garde la
+// plus petite) : on connaît ainsi jusqu'à deux particules par case, comme sur le CPU.
 const char* const SOMMET_GRILLE =
     "uniform isampler2D Q; uniform ivec2 cases; uniform int rangee; uniform int dernier;\n"
     "flat out int numero;\n"
@@ -94,7 +94,7 @@ const char* const SOMMET_GRILLE =
     "    vec2 c = vec2(q.xy >> 16) + 0.5;\n"
     "    gl_Position = vec4(c / vec2(cases) * 2.0 - 1.0, 0.0, 1.0);\n"
     "}\n";
-const char* const FRAGMENT_GRILLE = "flat in int numero;\nout ivec4 couleur;\nvoid main() { couleur = ivec4(numero, 0, 0, 0); }\n";
+const char* const FRAGMENT_GRILLE = "flat in int numero;\nout ivec4 couleur;\nvoid main() { couleur = ivec4(numero, numero, 0, 0); }\n";
 
 enum { P_PREDICTION, P_LAMBDA, P_CORRECTION, P_VITESSE, P_SABLE, P_DEPOT, P_VIDE, P_IMAGE, P_POINTS, NB_PASSES };
 struct Programmes {
@@ -152,8 +152,7 @@ public:
         capacite_ = lignes * RANGEE;
         x_.creer(RANGEE, lignes);
         q_.creer(RANGEE, lignes);
-        ga_.creer(gw_, gh_);
-        gb_.creer(gw_, gh_);
+        g_.creer(gw_, gh_);
         s_.creer(w_, h_);
         // Places libres dans les deux exemplaires : sur CPU, les passes ne
         // parcourent que les lignes qui portent des particules.
@@ -401,8 +400,7 @@ private:
     void uniformes(GLuint p, GLuint q) {
         sbx::gpu::lier(p, "X", 0, x_.texture());
         sbx::gpu::lier(p, "Q", 1, q);
-        sbx::gpu::lier(p, "GA", 2, ga_.texture());
-        sbx::gpu::lier(p, "GB", 4, gb_.texture());
+        sbx::gpu::lier(p, "G", 2, g_.texture());
         sbx::gpu::lier(p, "S", 3, s_.texture());
         glUniform2i(glGetUniformLocation(p, "taille"), w_, h_);
         glUniform2i(glGetUniformLocation(p, "centre"), centre_.x, centre_.y);
@@ -426,7 +424,7 @@ private:
             return;
         }
         NoyauP k;
-        k.X = x_.cpu(); k.Q = q_.cpu(); k.GA = ga_.cpu(); k.GB = gb_.cpu(); k.S = s_.cpu();
+        k.X = x_.cpu(); k.Q = q_.cpu(); k.G = g_.cpu(); k.S = s_.cpu();
         k.taille = ivec2(w_, h_); k.cases = ivec2(gw_, gh_);
         k.echelle = e_; k.fins = 2 * e_; k.gravite = GRAVITE / e_;
         const int lignes = (nombre_ + RANGEE - 1) / RANGEE;
@@ -449,7 +447,7 @@ private:
             return;
         }
         NoyauG k;
-        k.GA = ga_.cpu(); k.GB = gb_.cpu(); k.S = s_.cpu();
+        k.G = g_.cpu(); k.S = s_.cpu();
         k.taille = ivec2(w_, h_); k.cases = ivec2(gw_, gh_); k.echelle = e_;
         k.centre = centre_; k.rayon = rayon_; k.phase = phase_; k.sel = sel_;
         ivec4* a = s_.lu.data();
@@ -477,19 +475,21 @@ private:
     // Remplit la grille de recherche d'après les positions de `positions`.
     void ranger(Champ& positions) {
         if (gpu_) {
+            glUseProgram(programmes.p[P_VIDE]);
+            uniformes(programmes.p[P_VIDE], q_.texture());
+            sbx::gpu::dessiner(g_.cibles[g_.courante]);
+            const GLuint p = programmes.p[P_POINTS];
+            glUseProgram(p);
+            sbx::gpu::lier(p, "Q", 1, positions.texture());
+            glUniform2i(glGetUniformLocation(p, "cases"), gw_, gh_);
+            glUniform1i(glGetUniformLocation(p, "rangee"), RANGEE);
             for (int sens = 0; sens < 2; ++sens) {
-                Champ1& g = sens ? gb_ : ga_;
-                glUseProgram(programmes.p[P_VIDE]);
-                uniformes(programmes.p[P_VIDE], q_.texture());
-                sbx::gpu::dessiner(g.cibles[g.courante]);
-                const GLuint p = programmes.p[P_POINTS];
-                glUseProgram(p);
-                sbx::gpu::lier(p, "Q", 1, positions.texture());
-                glUniform2i(glGetUniformLocation(p, "cases"), gw_, gh_);
-                glUniform1i(glGetUniformLocation(p, "rangee"), RANGEE);
+                // Chaque sens n'écrit que son canal.
+                glColorMask(sens == 0, sens == 1, 0, 0);
                 glUniform1i(glGetUniformLocation(p, "dernier"), sens ? nombre_ - 1 : -1);
-                sbx::gpu::dessinerPoints(g.cibles[g.courante], nombre_);
+                sbx::gpu::dessinerPoints(g_.cibles[g_.courante], nombre_);
             }
+            glColorMask(1, 1, 1, 1);
             return;
         }
         NoyauG k;
@@ -497,15 +497,15 @@ private:
 #pragma omp parallel for schedule(static)
         for (int y = 0; y < gh_; ++y)
             for (int x = 0; x < gw_; ++x)
-                ga_.lu[std::size_t(y) * gw_ + x] = gb_.lu[std::size_t(y) * gw_ + x] = k.passeVide(ivec2(x, y)).x;
+                g_.lu[std::size_t(y) * gw_ + x] = ivec2(k.passeVide(ivec2(x, y)).x);
         for (int i = 0; i < nombre_; ++i) {
             const ivec4& q = positions.lu[std::size_t(i)];
             if (q.x < 0) continue;
             const int cx = q.x >> 16, cy = q.y >> 16;
             if (cx < 0 || cy < 0 || cx >= gw_ || cy >= gh_) continue;
             const std::size_t c = std::size_t(cy) * gw_ + cx;
-            ga_.lu[c] = i + 1;
-            if (gb_.lu[c] <= 0) gb_.lu[c] = i + 1;
+            g_.lu[c].x = i + 1;
+            if (g_.lu[c].y <= 0) g_.lu[c].y = i + 1;
         }
     }
     void grilleFinale() {
@@ -525,7 +525,7 @@ private:
             sbx::gpu::relire(image8_, image_.data());
         } else {
             NoyauG k;
-            k.X = x_.cpu(); k.GA = ga_.cpu(); k.GB = gb_.cpu(); k.S = s_.cpu();
+            k.X = x_.cpu(); k.G = g_.cpu(); k.S = s_.cpu();
             k.taille = ivec2(w_, h_); k.cases = ivec2(gw_, gh_); k.echelle = e_;
 #pragma omp parallel for schedule(static)
             for (int y = 0; y < h_; ++y)
@@ -537,8 +537,8 @@ private:
         if (gpu_ || !sbx::gpu::disponible()) return;
         sbx::gpu::Session session;
         if (!preparerProgrammes()) return;
-        if (!x_.creerGpu() || !q_.creerGpu() || !ga_.creerGpu() || !gb_.creerGpu() || !s_.creerGpu() || !sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4)) {
-            x_.detruireGpu(); q_.detruireGpu(); ga_.detruireGpu(); gb_.detruireGpu(); s_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+        if (!x_.creerGpu() || !q_.creerGpu() || !g_.creerGpu() || !s_.creerGpu() || !sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4)) {
+            x_.detruireGpu(); q_.detruireGpu(); g_.detruireGpu(); s_.detruireGpu(); sbx::gpu::detruireCible(image8_);
             return;
         }
         x_.versGpu(); q_.versGpu(); s_.versGpu();
@@ -549,7 +549,7 @@ private:
         if (!gpu_) return;
         sbx::gpu::Session session;
         if (garder) { x_.versCpu(); q_.versCpu(); s_.versCpu(); }
-        x_.detruireGpu(); q_.detruireGpu(); ga_.detruireGpu(); gb_.detruireGpu(); s_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+        x_.detruireGpu(); q_.detruireGpu(); g_.detruireGpu(); s_.detruireGpu(); sbx::gpu::detruireCible(image8_);
         gpu_ = false;
         cpuAJour_ = true;
         grilleAJour_ = imageAJour_ = false;
@@ -560,7 +560,7 @@ private:
     long pas_ = 0;
     ivec2 centre_;
     Champ x_, q_;
-    Champ1 ga_, gb_;
+    Champ2 g_;
     Champ s_;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, grilleAJour_ = false, imageAJour_ = false;
     sbx::gpu::Cible image8_;

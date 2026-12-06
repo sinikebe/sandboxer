@@ -84,6 +84,15 @@ struct isampler2D1 {
     int w = 0;
 };
 inline ivec4 texelFetch(const isampler2D1& t, ivec2 p, int) { return ivec4(t.d[std::size_t(p.y) * std::size_t(t.w) + std::size_t(p.x)], 0, 0, 0); }
+// Texture de deux entiers par maille.
+struct isampler2D2 {
+    const ivec2* d = nullptr;
+    int w = 0;
+};
+inline ivec4 texelFetch(const isampler2D2& t, ivec2 p, int) {
+    const ivec2& v = t.d[std::size_t(p.y) * std::size_t(t.w) + std::size_t(p.x)];
+    return ivec4(v.x, v.y, 0, 0);
+}
 struct sampler2D {
     const vec4* d = nullptr;
     int w = 0;
@@ -124,6 +133,7 @@ using Champ = ChampDe<ivec4, isampler2D, gpu::ENTIERS4>;
 // Même champ, rangé sur la carte en entiers de 16 bits (valeurs de -32768 à 32767).
 using ChampCourt = ChampDe<ivec4, isampler2D, gpu::ENTIERS4_COURTS>;
 using Champ1 = ChampDe<int, isampler2D1, gpu::ENTIER1>;
+using Champ2 = ChampDe<ivec2, isampler2D2, gpu::ENTIERS2>;
 using ChampF = ChampDe<vec4, sampler2D, gpu::FLOTTANTS4>;
 
 // Applique `f(ivec2)` à toutes les mailles de `c` (écrit dans c.ecrit).

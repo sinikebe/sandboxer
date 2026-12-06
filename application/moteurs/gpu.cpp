@@ -400,6 +400,7 @@ bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* p
     else if (format == ENTIERS4) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32I, largeur, hauteur, 0, GL_RGBA_INTEGER, GL_INT, pixels);
     else if (format == ENTIERS4_COURTS) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16I, largeur, hauteur, 0, GL_RGBA_INTEGER, GL_SHORT, nullptr);
     else if (format == ENTIER1) glTexImage2D(GL_TEXTURE_2D, 0, GL_R32I, largeur, hauteur, 0, GL_RED_INTEGER, GL_INT, pixels);
+    else if (format == ENTIERS2) glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32I, largeur, hauteur, 0, GL_RG_INTEGER, GL_INT, pixels);
     else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, largeur, hauteur, 0, GL_RGBA, GL_FLOAT, pixels);
     glGenFramebuffers(1, &c.cadre);
     glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
@@ -497,7 +498,7 @@ void dessinerPoints(const Cible& c, int n) {
 void relire(const Cible& c, void* pixels) {
     glBindFramebuffer(GL_FRAMEBUFFER, c.cadre);
     if (c.format == ENTIERS4 || c.format == ENTIERS4_COURTS) glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_INT, pixels);
-    else if (c.format == ENTIER1) return;  // jamais relue (OpenGL ES ne garantit pas la lecture d'un seul canal)
+    else if (c.format == ENTIER1 || c.format == ENTIERS2) return;  // jamais relues (OpenGL ES ne garantit pas la lecture d'un seul canal)
     else if (c.format == FLOTTANTS4) glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA, GL_FLOAT, pixels);
     else glReadPixels(0, 0, c.largeur, c.hauteur, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 }
@@ -513,6 +514,7 @@ void ecrire(const Cible& c, const void* pixels) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA_INTEGER, GL_SHORT, courts.data());
     }
     else if (c.format == ENTIER1) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RED_INTEGER, GL_INT, pixels);
+    else if (c.format == ENTIERS2) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RG_INTEGER, GL_INT, pixels);
     else if (c.format == FLOTTANTS4) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA, GL_FLOAT, pixels);
     else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c.largeur, c.hauteur, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 }
