@@ -1,6 +1,6 @@
 // Banc de mesure en ligne de commande, sans fenêtre (utilisable en CI).
 //   sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000]
-//                  [--scenes chute,nuage] [--moteurs config,config | --matrice] [--fils N] [--graine 1] [--liste]
+//                  [--scenes confluence] [--moteurs config,config | --matrice] [--fils N] [--graine 1] [--liste]
 // Sans --moteurs : tous les préréglages (les anciens identifiants de moteurs).
 // --matrice : toutes les combinaisons de réglages de tous les moteurs. Une
 // configuration s'écrit comme un préréglage (claude-pression) ou
