@@ -140,7 +140,10 @@ class DeplacementVolume {
     //     l'avant à l'arrière du corps, sans chercher la surface.
     // Sinon le parcours continue dans la nappe jusqu'à une surface libre : un
     // corps profond qui grossit ou rétrécit, ou une poche fermée, demandent
-    // un parcours plus long que la limite.
+    // un parcours plus long que la limite. Il continue aussi tant qu'une case
+    // quittée reste à remplir sous de l'eau dont le sommet n'a pas été
+    // atteint : une surface plus basse que cette case (une cavité voisine)
+    // ne peut pas la remplir, la vraie surface de la nappe est plus loin.
     std::size_t limite = 0;
     std::size_t parcourus = 0;  // pixels d'eau enfilés par le dernier appel de preparer (mesure)
     std::vector<int> refuses;
@@ -161,6 +164,7 @@ class DeplacementVolume {
         // Parcours borné : vrai tant que la limite peut arrêter le parcours.
         bool borne = limite != 0, surfaceLibre = false;
         std::size_t seuil = limite;
+        int hautEau = h;  // ligne la plus haute de l'eau parcourue
         refuses.clear();
         auto sortie = [&](int p) { return volume.contient(p) && !volume.reserve(p); };
         auto air = [&](int p) { return sortie(p) || (!volume.contient(p) && lire(p) == SBX_AIR); };
@@ -176,7 +180,15 @@ class DeplacementVolume {
             if (j == file.size()) {
                 // Arrêté par la limite sans surface libre : acceptable seulement
                 // si les cases quittées et l'eau chassée s'équilibrent.
-                if (!borne || refuses.empty() || surfaceLibre || chassee.size() == liberees.size()) break;
+                // Avec une surface libre, il faut encore que les cases quittées
+                // qui restent à remplir aient une source au-dessus d'elles : si
+                // l'eau parcourue monte plus haut que toutes les surfaces trouvées,
+                // son sommet, seul capable de les remplir, n'est pas encore atteint.
+                if (!borne || refuses.empty()) break;
+                const bool equilibre = chassee.size() == liberees.size();
+                const bool sommetManquant = liberees.size() > chassee.size() && liberees.top() / w > hautEau &&
+                                            (surface.empty() || surface.top() / w > hautEau);
+                if (surfaceLibre ? !sommetManquant : equilibre) break;
                 seuil = file.size() + limite;
                 for (const int v : refuses)
                     if (nappe[v] != tour) {
@@ -189,9 +201,12 @@ class DeplacementVolume {
             const int p = file[j];
             if (volume.reserve(p))
                 chassee.push_back(p);
-            else if (p < w || air(p - w)) {
-                surface.push(p);
-                surfaceLibre |= p < w || !sortie(p - w);
+            else {
+                hautEau = std::min(hautEau, p / w);
+                if (p < w || air(p - w)) {
+                    surface.push(p);
+                    surfaceLibre |= p < w || !sortie(p - w);
+                }
             }
             voisins(p, w, h, [&](int v) {
                 if (pris[v]) return;

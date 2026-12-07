@@ -104,56 +104,88 @@ Bilan avecPersonnages(const sbx::Configuration& config, const char* idScene, int
     return {true, sbx::empreinte(image.data(), image.size())};
 }
 
-// Cuve en U de 32 × 512 : deux bras de 6 pixels, le gauche fermé en haut à
+// Cuve en U de 48 × 512 : deux bras de 6 pixels, le gauche fermé en haut à
 // y = 70, le droit ouvert avec l'eau à y = 40 ; ils communiquent sous y = 500.
 // Un objet de 3 × 4 est posé dans le bras gauche à y = 180, puis retiré.
-bool retraitDansUnBrasCouvert(const sbx::Configuration& config) {
-    constexpr int w = 32, h = 512, plafond = 70, niveau = 40, jonction = 500;
-    constexpr int gauche0 = 8, gauche1 = 14, droite0 = 18, droite1 = 24;
+// Avec `cavite`, une petite poche d'air fermée, plus basse que l'objet, est
+// reliée au bras gauche : sa surface ne peut pas remplir les cases quittées.
+// À chaque étape, le bras gauche ne contient pas d'air, l'eau est conservée, et
+// l'air de la cavité comme le niveau du bras ouvert sont ceux de la recherche
+// complète (préréglage de référence, qui parcourt toute la nappe).
+struct EtatU { long airGauche, airCavite, eau; int haut, bas; };
+
+bool retraitDansUnBrasCouvert(const sbx::Configuration& config, bool cavite, std::vector<EtatU>& etapes) {
+    constexpr int w = 48, h = 512, plafond = 70, niveau = 40, jonction = 500, fond = 511;
+    constexpr int gauche0 = 12, gauche1 = 18, droite0 = 20, droite1 = 26;
     sbx::Scene s;
     s.largeur = w; s.hauteur = h; s.graine = 1;
     s.materiaux.assign(std::size_t(w) * h, SBX_ROCHE);
     s.temperature.assign(s.materiaux.size(), 180);
     s.humidite.assign(s.materiaux.size(), 0);
-    for (int y = 0; y < h - 2; ++y)
-        for (int x = gauche0; x < droite1; ++x) {
-            const bool brasGauche = x < gauche1, brasDroit = x >= droite0;
-            if (!brasGauche && !brasDroit && y < jonction) continue;
-            if (brasGauche && y < plafond) continue;
-            s.materiaux[std::size_t(y) * w + x] = (brasDroit || y >= jonction) && y < niveau ? SBX_AIR : SBX_EAU;
-        }
+    const auto mettre = [&](int x, int y, int m) { s.materiaux[std::size_t(y) * w + x] = std::uint8_t(m); };
+    for (int y = 0; y < fond; ++y) {
+        for (int x = gauche0; x < gauche1; ++x) if (y >= plafond) mettre(x, y, SBX_EAU);
+        for (int x = droite0; x < droite1; ++x) mettre(x, y, y < niveau ? SBX_AIR : SBX_EAU);
+        for (int x = gauche1; x < droite0; ++x) if (y >= jonction) mettre(x, y, SBX_EAU);
+    }
+    if (cavite) {
+        for (int y = 191; y <= 207; ++y)
+            for (int x = 4; x < 8; ++x) mettre(x, y, y <= 197 ? SBX_AIR : SBX_EAU);
+        for (int x = 8; x < gauche0; ++x) mettre(x, 207, SBX_EAU);
+    }
     const auto& moteur = *config.moteur;
     Monde monde(config.creer(s.contrat()), moteur.detruire);
     if (!monde) return false;
     std::vector<std::uint8_t> image(s.materiaux.size());
-    const auto eau = std::count(s.materiaux.begin(), s.materiaux.end(), std::uint8_t(SBX_EAU));
     std::vector<SbxBande> objet;
-    for (int y = 180; y < 184; ++y) objet.push_back({y, gauche0 + 1, gauche0 + 4});
-    const auto verifier = [&](const char* moment, int niveauAttendu) {
+    for (int y = 180; y < 184; ++y) objet.push_back({y, gauche0 + 1, gauche0 + 4, SBX_BANDE_FIXE});
+    const auto relever = [&](const char* moment) {
         moteur.materiaux(monde.get(), image.data());
-        long airGauche = 0;
+        EtatU e{0, 0, long(std::count(image.begin(), image.end(), std::uint8_t(SBX_EAU))), h, 0};
         for (int y = plafond; y < jonction; ++y)
-            for (int x = gauche0; x < gauche1; ++x) airGauche += image[std::size_t(y) * w + x] == SBX_AIR;
-        int haut = h, bas = 0;
+            for (int x = gauche0; x < gauche1; ++x) e.airGauche += image[std::size_t(y) * w + x] == SBX_AIR;
+        for (int y = 180; y < 220; ++y)
+            for (int x = 0; x < gauche0; ++x) e.airCavite += image[std::size_t(y) * w + x] == SBX_AIR;
         for (int x = droite0; x < droite1; ++x) {
             int y = 0;
             while (y < h && image[std::size_t(y) * w + x] != SBX_EAU) ++y;
-            haut = std::min(haut, y);
-            bas = std::max(bas, y);
+            e.haut = std::min(e.haut, y);
+            e.bas = std::max(e.bas, y);
         }
-        const auto eauVue = std::count(image.begin(), image.end(), std::uint8_t(SBX_EAU));
-        if (airGauche == 0 && haut == niveauAttendu && bas == niveauAttendu && eauVue == eau) return true;
-        std::fprintf(stderr, "U couvert, %s : %ld pixels d'air dans le bras gauche, bras droit entre y = %d et %d (attendu %d), %td pixels d'eau (attendu %td)\n",
-                     moment, airGauche, haut, bas, niveauAttendu, eauVue, eau);
-        return false;
+        (void)moment;
+        etapes.push_back(e);
     };
+    etapes.clear();
+    moteur.avancer(monde.get(), 400);
+    relever("au repos");
     if (!moteur.occuper(monde.get(), objet.data(), int(objet.size()))) return false;
     moteur.avancer(monde.get(), 400);
-    if (!verifier("objet posé", niveau - 2)) return false;
+    relever("objet posé");
     if (!moteur.occuper(monde.get(), nullptr, 0)) return false;
-    if (!verifier("objet retiré", niveau)) return false;
-    moteur.avancer(monde.get(), 400);
-    return verifier("400 pas après le retrait", niveau);
+    relever("objet retiré");
+    moteur.avancer(monde.get(), 4000);
+    relever("4 000 pas après le retrait");
+    return true;
+}
+
+bool retraitsDansUnBrasCouvert(const sbx::Configuration& principal, const sbx::Configuration& reference) {
+    for (const bool cavite : {false, true}) {
+        std::vector<EtatU> a, b;
+        if (!retraitDansUnBrasCouvert(principal, cavite, a) || !retraitDansUnBrasCouvert(reference, cavite, b)) return false;
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            const bool conforme = a[k].airGauche == 0 && a[k].eau == a[0].eau && a[k].airCavite == b[k].airCavite &&
+                                  a[k].haut == b[k].haut && a[k].bas == b[k].bas;
+            if (!conforme) {
+                static const char* const moments[] = {"au repos", "objet posé", "objet retiré", "4 000 pas après le retrait"};
+                std::fprintf(stderr, "U couvert%s, %s : %ld pixels d'air dans le bras gauche (attendu 0), %ld dans la cavité (attendu %ld), "
+                                     "bras droit entre y = %d et %d (attendu %d), %ld pixels d'eau (attendu %ld)\n",
+                             cavite ? " avec cavité" : "", moments[k], a[k].airGauche, a[k].airCavite, b[k].airCavite, a[k].haut, a[k].bas,
+                             b[k].haut, a[k].eau, a[0].eau);
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // Cuve ouverte de 512 × 512 : un carré de 4 × 4 descend d'un pixel sous l'eau.
@@ -201,7 +233,7 @@ int main() {
         std::fputs("le moteur principal n'est pas le premier préréglage\n", stderr);
         return 1;
     }
-    if (!retraitDansUnBrasCouvert(principal) || !translationSousLEau()) return 1;
+    if (!retraitsDansUnBrasCouvert(principal, margolus) || !translationSousLEau()) return 1;
     const int tousLesFils = std::max(4, sbx_fils());
     for (const auto& def : sbx::scenes())
         for (const auto taille : {std::array<int, 2>{320, 180}, {960, 540}})
