@@ -1,0 +1,182 @@
+# Moteurs de Sandboxer : une bibliothèque par moteur (issue #72).
+#
+#   sandboxer::api        contrat public seul (include/sandboxer/sandboxer.h)
+#   sandboxer::common     code partagé par les moteurs (corps, sillage, fils)
+#   sandboxer::gpu        socle GPU facultatif (moteurs pipes, grid et pbf)
+#   sandboxer::<moteur>   principal, margolus, pixels, lbm, mpm, liquidfun,
+#                         cfd_dem, gic, lgca, pipes, grid, pbf
+#
+# Un jeu lie le moteur qu'il a choisi et appelle sbx_<moteur>_engine().
+# Ce dossier se construit seul (cmake -S engines) ou par add_subdirectory.
+cmake_minimum_required(VERSION 3.16)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  project(sandboxer_engines C CXX)
+  set(SBX_ENGINES_SEULS ON)
+  if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+  endif()
+else()
+  set(SBX_ENGINES_SEULS OFF)
+endif()
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+
+option(SBX_OPENMP "Fils de calcul OpenMP si disponibles" ON)
+option(SBX_SHARED "Construire chaque moteur en bibliothèque partagée" OFF)
+option(SBX_EXAMPLES "Construire l'exemple minimal de chaque moteur" ${SBX_ENGINES_SEULS})
+
+set(SBX_ENGINES principal margolus pixels lbm mpm liquidfun cfd_dem gic lgca pipes grid pbf
+    CACHE INTERNAL "Moteurs disponibles")
+
+# ---- Contrat public ----
+add_library(sandboxer_api INTERFACE)
+add_library(sandboxer::api ALIAS sandboxer_api)
+target_include_directories(sandboxer_api INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
+if(SBX_SHARED)
+  target_compile_definitions(sandboxer_api INTERFACE $<INSTALL_INTERFACE:SBX_USING_SHARED>)
+endif()
+
+# Options de compilation communes à tout le code des moteurs.
+function(sbx_options cible)
+  if(MSVC)
+    target_compile_options(${cible} PRIVATE /O2)
+  else()
+    target_compile_options(${cible} PRIVATE -O3 -Wall -Wno-unknown-pragmas -Wno-unused-function)
+  endif()
+  if(EMSCRIPTEN)
+    target_compile_options(${cible} PRIVATE -fexceptions)
+    target_link_options(${cible} INTERFACE -fexceptions)
+  endif()
+  if(SBX_SHARED)
+    set_target_properties(${cible} PROPERTIES POSITION_INDEPENDENT_CODE ON
+                          C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    target_compile_definitions(${cible} PRIVATE SBX_BUILDING_SHARED)
+  endif()
+endfunction()
+
+# ---- Code partagé (toujours statique : chaque moteur l'embarque) ----
+add_library(sandboxer_common STATIC common/volumes_cellules.cpp common/threads.c)
+add_library(sandboxer::common ALIAS sandboxer_common)
+target_link_libraries(sandboxer_common PUBLIC sandboxer_api)
+# En-têtes internes : visibles des moteurs et de l'application de test du
+# dépôt, pas d'un paquet installé.
+target_include_directories(sandboxer_common PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/common>)
+sbx_options(sandboxer_common)
+if(SBX_OPENMP AND NOT EMSCRIPTEN)
+  find_package(OpenMP)
+  if(ANDROID)
+    # NDK : libomp liée en statique, rien à embarquer à côté.
+    target_compile_options(sandboxer_common PUBLIC -fopenmp)
+    target_link_options(sandboxer_common INTERFACE -fopenmp -static-openmp)
+  elseif(WIN32 AND NOT MSVC AND OpenMP_CXX_FOUND)
+    # FindOpenMP désigne libgomp.dll.a ; -fopenmp au lien avec -static prend libgomp.a.
+    target_compile_options(sandboxer_common PUBLIC -fopenmp)
+    target_link_options(sandboxer_common INTERFACE -fopenmp)
+  elseif(OpenMP_C_FOUND AND OpenMP_CXX_FOUND)
+    target_link_libraries(sandboxer_common PUBLIC OpenMP::OpenMP_C OpenMP::OpenMP_CXX)
+  endif()
+endif()
+
+# ---- Socle GPU : OpenGL chargé à l'exécution sur Linux, Android et Windows,
+# WebGL 2 sur le web. Sans carte ni pilote, les moteurs restent sur le CPU. ----
+add_library(sandboxer_gpu STATIC gpu/gpu.cpp)
+add_library(sandboxer::gpu ALIAS sandboxer_gpu)
+target_link_libraries(sandboxer_gpu PUBLIC sandboxer_common)
+target_include_directories(sandboxer_gpu PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/gpu>)
+sbx_options(sandboxer_gpu)
+if(EMSCRIPTEN)
+  target_link_options(sandboxer_gpu INTERFACE -sMAX_WEBGL_VERSION=2)
+elseif(WIN32)
+  target_link_libraries(sandboxer_gpu PUBLIC opengl32 gdi32 user32)
+else()
+  target_link_libraries(sandboxer_gpu PUBLIC ${CMAKE_DL_LIBS})
+endif()
+
+# LiquidFun 1.1.0 : sources portables figées (aussi le Box2D des grains rigides), y compris pour Android et le web hors ligne.
+set(SBX_LIQUIDFUN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/liquidfun")
+file(GLOB_RECURSE SBX_LIQUIDFUN_SOURCES CONFIGURE_DEPENDS "${SBX_LIQUIDFUN_DIR}/Box2D/*.cpp")
+add_library(sbx_liquidfun STATIC ${SBX_LIQUIDFUN_SOURCES})
+set_target_properties(sbx_liquidfun PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(sbx_liquidfun SYSTEM PUBLIC $<BUILD_INTERFACE:${SBX_LIQUIDFUN_DIR}>)
+
+# ---- Un moteur = une bibliothèque ----
+# sbx_engine(<nom> SOURCES <fichiers> [LIBS <cibles>])
+function(sbx_engine nom)
+  cmake_parse_arguments(M "" "" "SOURCES;LIBS" ${ARGN})
+  if(SBX_SHARED)
+    add_library(sandboxer_${nom} SHARED ${M_SOURCES})
+  else()
+    add_library(sandboxer_${nom} STATIC ${M_SOURCES})
+  endif()
+  add_library(sandboxer::${nom} ALIAS sandboxer_${nom})
+  target_link_libraries(sandboxer_${nom} PUBLIC sandboxer_common ${M_LIBS})
+  sbx_options(sandboxer_${nom})
+endfunction()
+
+sbx_engine(principal SOURCES principal/principal.cpp principal/contract.cpp)
+sbx_engine(margolus SOURCES margolus/margolus.cpp margolus/contract.cpp)
+target_include_directories(sandboxer_margolus PRIVATE margolus)
+sbx_engine(pixels SOURCES pixels/pixels.cpp pixels/contract.cpp pixels/cpp-sdl2/world.cpp pixels/vases-communicants/world.cpp)
+target_include_directories(sandboxer_pixels PRIVATE pixels)
+sbx_engine(lbm SOURCES lbm/lbm.c lbm/contract.cpp)
+target_include_directories(sandboxer_lbm PRIVATE lbm)
+if(NOT MSVC)
+  # Sans ces deux options le noyau de calcul de LBM n'est pas vectorisé (voir lbm.h).
+  set_source_files_properties(lbm/lbm.c PROPERTIES COMPILE_OPTIONS "-fno-math-errno;-fno-trapping-math")
+endif()
+sbx_engine(mpm SOURCES mpm/mpm.cpp mpm/contract.cpp)
+sbx_engine(cfd_dem SOURCES cfd-dem/cfd_dem.cpp cfd-dem/contract.cpp LIBS sbx_liquidfun)
+sbx_engine(gic SOURCES gic/gic.cpp gic/contract.cpp LIBS sbx_liquidfun)
+sbx_engine(lgca SOURCES lgca/lgca.cpp lgca/contract.cpp)
+
+sbx_engine(liquidfun SOURCES liquidfun/liquidfun.cpp liquidfun/contract.cpp LIBS sbx_liquidfun)
+
+sbx_engine(pipes SOURCES pipes/pipes.cpp pipes/contract.cpp LIBS sandboxer_gpu)
+target_include_directories(sandboxer_pipes PRIVATE pipes)
+sbx_engine(grid SOURCES grid/grid.cpp grid/contract.cpp LIBS sandboxer_gpu)
+target_include_directories(sandboxer_grid PRIVATE grid)
+sbx_engine(pbf SOURCES pbf/pbf.cpp pbf/contract.cpp LIBS sandboxer_gpu)
+target_include_directories(sandboxer_pbf PRIVATE pbf)
+
+# ---- Exemple minimal : un programme C par moteur, lié à ce seul moteur ----
+if(SBX_EXAMPLES)
+  enable_testing()
+  foreach(nom ${SBX_ENGINES})
+    add_executable(example-${nom} examples/minimal.c)
+    target_compile_definitions(example-${nom} PRIVATE SBX_EXAMPLE_ENGINE=${nom})
+    target_link_libraries(example-${nom} PRIVATE sandboxer::${nom})
+    add_test(NAME example-${nom} COMMAND example-${nom})
+  endforeach()
+endif()
+
+# ---- Installation : en-têtes publics et bibliothèques ----
+include(GNUInstallDirs)
+install(DIRECTORY include/sandboxer DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+set(cibles sandboxer_api sandboxer_common sandboxer_gpu sbx_liquidfun)
+foreach(nom ${SBX_ENGINES})
+  list(APPEND cibles sandboxer_${nom})
+endforeach()
+# Noms des cibles dans le paquet installé : sandboxer::principal, sandboxer::api...
+set_target_properties(sandboxer_api PROPERTIES EXPORT_NAME api)
+set_target_properties(sandboxer_common PROPERTIES EXPORT_NAME common)
+set_target_properties(sandboxer_gpu PROPERTIES EXPORT_NAME gpu)
+set_target_properties(sbx_liquidfun PROPERTIES EXPORT_NAME liquidfun_vendor)
+foreach(nom ${SBX_ENGINES})
+  set_target_properties(sandboxer_${nom} PROPERTIES EXPORT_NAME ${nom})
+endforeach()
+install(TARGETS ${cibles} EXPORT sandboxer
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(EXPORT sandboxer NAMESPACE sandboxer:: FILE sandboxer-targets.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/sandboxer)
+# find_package(sandboxer) : retrouve OpenMP quand les bibliothèques en dépendent.
+set(SBX_PAQUET_OPENMP OFF)
+if(TARGET OpenMP::OpenMP_CXX AND SBX_OPENMP AND NOT EMSCRIPTEN)
+  set(SBX_PAQUET_OPENMP ON)
+endif()
+configure_file(sandboxer-config.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/sandboxer-config.cmake @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sandboxer-config.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/sandboxer)
+install(DIRECTORY examples DESTINATION ${CMAKE_INSTALL_DATADIR}/sandboxer)

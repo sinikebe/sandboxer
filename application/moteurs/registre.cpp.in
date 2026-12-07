@@ -1,0 +1,36 @@
+// Généré par CMake à partir de application/moteurs.cmake. Ne pas modifier.
+#include "adaptateur.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+
+@SBX_INCLUSIONS@
+namespace {
+enum { NOMBRE = @SBX_NOMBRE@ };
+SbxMoteur tables[NOMBRE];
+
+struct Remplissage {
+    Remplissage() {
+        bool ok = true;
+        int i = 0;
+@SBX_REMPLISSAGE@        if (!ok) {
+            std::fputs("Un moteur a été construit pour une autre version du contrat sandboxer.h\n", stderr);
+            std::abort();
+        }
+    }
+};
+// Rempli avant les autres objets statiques de l'application.
+#if defined(_MSC_VER)
+#pragma warning(suppress : 4073)
+#pragma init_seg(lib)
+Remplissage remplissage;
+#else
+Remplissage remplissage __attribute__((init_priority(101)));
+#endif
+} // namespace
+
+extern "C" {
+const SbxMoteur* const sbx_moteurs[] = {
+@SBX_TABLE@};
+const int sbx_nb_moteurs = NOMBRE;
+}

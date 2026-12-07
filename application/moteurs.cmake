@@ -1,17 +1,19 @@
-# Moteurs livrés dans l'application : un moteur par modèle physique, ses
-# variantes sont des réglages (issue #33). Retirer un moteur = retirer sa ligne.
-# Format : <identifiant C du symbole sbx_moteur_<id>> <fichier source>
+# Moteurs livrés dans l'application : une bibliothèque de engines/ par modèle
+# physique (issue #72), ses variantes sont des réglages (issue #33). Retirer un
+# moteur = retirer sa ligne. Le premier est celui qu'ouvre l'application.
+# Chaque nom désigne la cible sandboxer::<nom>, l'en-tête <sandboxer/<nom>.h>
+# et la fonction sbx_<nom>_engine().
 set(SBX_MOTEURS
-    principal   moteurs/principal.cpp
-    margolus    moteurs/margolus.cpp
-    pixels      moteurs/pixels.cpp
-    lbm         moteurs/lbm.c
-    mpm         moteurs/mpm.cpp
-    lf          moteurs/lf.cpp
-    cfd_dem     moteurs/cfd_dem.cpp
-    gic         moteurs/gic.cpp
-    lgca        moteurs/lgca.cpp
-    tuyaux      moteurs/tuyaux.cpp
-    grille      moteurs/grille.cpp
-    pbf         moteurs/pbf.cpp
+    principal
+    margolus
+    pixels
+    lbm
+    mpm
+    liquidfun
+    cfd_dem
+    gic
+    lgca
+    pipes
+    grid
+    pbf
 )

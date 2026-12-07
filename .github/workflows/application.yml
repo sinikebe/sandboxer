@@ -92,6 +92,17 @@ jobs:
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene personnages --taille 320X180 --fils 1
           done
           ./build/sandboxer-banc --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+      - name: Chaque moteur est une bibliothèque utilisable seule (issue 72)
+        # engines/ construit sans l'application ; un programme C par moteur, lié à ce
+        # seul moteur, crée un monde et l'avance par le contrat public.
+        run: |
+          cmake -S engines -B build-engines
+          cmake --build build-engines -j
+          ctest --test-dir build-engines --output-on-failure
+          # Paquet des bibliothèques : en-têtes publics, une bibliothèque par moteur.
+          cmake --install build-engines --prefix paquet-engines/sandboxer-engines
+          cp engines/README.md paquet-engines/sandboxer-engines/
+          tar -C paquet-engines -czf sandboxer-engines-linux-x86_64.tar.gz sandboxer-engines
       - name: Matrice du bouton Mesurer et de la CLI (issue 33)
         run: xvfb-run -a -s '-screen 0 1280x800x24' python3 application/essais/banc_interface.py build
       - name: Tests des moteurs Pixels et LBM
@@ -140,6 +151,7 @@ jobs:
             sandboxer-linux-x86_64.tar.gz
             sandboxer-linux-x86_64
             sandboxer-lanceur-linux-x86_64
+            sandboxer-engines-linux-x86_64.tar.gz
             banc-linux.txt
 
   windows:
@@ -294,7 +306,7 @@ jobs:
       FICHIERS_BASE: >-
         sandboxer-linux-x86_64.tar.gz sandboxer-linux-x86_64 sandboxer-lanceur-linux-x86_64
         sandboxer-windows-x86_64.exe sandboxer-banc-windows-x86_64.exe sandboxer-lanceur-windows-x86_64.exe
-        sandboxer-web.zip historique.json
+        sandboxer-web.zip sandboxer-engines-linux-x86_64.tar.gz historique.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
