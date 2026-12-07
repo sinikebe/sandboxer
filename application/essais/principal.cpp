@@ -106,7 +106,8 @@ Bilan avecPersonnages(const sbx::Configuration& config, const char* idScene, int
 
 // Cuve en U de 48 × 512 : deux bras de 6 pixels, le gauche fermé en haut à
 // y = 70, le droit ouvert avec l'eau à y = 40 ; ils communiquent sous y = 500.
-// Un objet de 3 × 4 est posé dans le bras gauche à y = 180, puis retiré.
+// Un objet est posé dans le bras gauche, puis retiré (formes dans
+// `retraitsDansUnBrasCouvert`).
 // Avec `cavite`, une petite poche d'air fermée, plus basse que l'objet, est
 // reliée au bras gauche : sa surface ne peut pas remplir les cases quittées.
 // À chaque étape, le bras gauche ne contient pas d'air, l'eau est conservée, et
@@ -114,7 +115,9 @@ Bilan avecPersonnages(const sbx::Configuration& config, const char* idScene, int
 // complète (préréglage de référence, qui parcourt toute la nappe).
 struct EtatU { long airGauche, airCavite, eau; int haut, bas; };
 
-bool retraitDansUnBrasCouvert(const sbx::Configuration& config, bool cavite, std::vector<EtatU>& etapes) {
+struct FormeU { const char* nom; int x0, x1, y0, y1; };
+
+bool retraitDansUnBrasCouvert(const sbx::Configuration& config, bool cavite, const FormeU& forme, std::vector<EtatU>& etapes) {
     constexpr int w = 48, h = 512, plafond = 70, niveau = 40, jonction = 500, fond = 511;
     constexpr int gauche0 = 12, gauche1 = 18, droite0 = 20, droite1 = 26;
     sbx::Scene s;
@@ -138,7 +141,7 @@ bool retraitDansUnBrasCouvert(const sbx::Configuration& config, bool cavite, std
     if (!monde) return false;
     std::vector<std::uint8_t> image(s.materiaux.size());
     std::vector<SbxBande> objet;
-    for (int y = 180; y < 184; ++y) objet.push_back({y, gauche0 + 1, gauche0 + 4, SBX_BANDE_FIXE});
+    for (int y = forme.y0; y < forme.y1; ++y) objet.push_back({y, forme.x0, forme.x1, SBX_BANDE_FIXE});
     const auto relever = [&](const char* moment) {
         moteur.materiaux(monde.get(), image.data());
         EtatU e{0, 0, long(std::count(image.begin(), image.end(), std::uint8_t(SBX_EAU))), h, 0};
@@ -169,17 +172,21 @@ bool retraitDansUnBrasCouvert(const sbx::Configuration& config, bool cavite, std
 }
 
 bool retraitsDansUnBrasCouvert(const sbx::Configuration& principal, const sbx::Configuration& reference) {
+    // Trois formes : l'eau passe autour de l'objet, l'objet bouche le bras,
+    // une bande d'un pixel est collée au plafond du bras.
+    static const FormeU formes[] = {{"objet de 3 x 4", 13, 16, 180, 184}, {"objet de 6 x 4", 12, 18, 180, 184}, {"bande de 3 x 1 au plafond", 13, 16, 70, 71}};
+    for (const FormeU& forme : formes)
     for (const bool cavite : {false, true}) {
         std::vector<EtatU> a, b;
-        if (!retraitDansUnBrasCouvert(principal, cavite, a) || !retraitDansUnBrasCouvert(reference, cavite, b)) return false;
+        if (!retraitDansUnBrasCouvert(principal, cavite, forme, a) || !retraitDansUnBrasCouvert(reference, cavite, forme, b)) return false;
         for (std::size_t k = 0; k < a.size(); ++k) {
             const bool conforme = a[k].airGauche == 0 && a[k].eau == a[0].eau && a[k].airCavite == b[k].airCavite &&
                                   a[k].haut == b[k].haut && a[k].bas == b[k].bas;
             if (!conforme) {
                 static const char* const moments[] = {"au repos", "objet posé", "objet retiré", "4 000 pas après le retrait"};
-                std::fprintf(stderr, "U couvert%s, %s : %ld pixels d'air dans le bras gauche (attendu 0), %ld dans la cavité (attendu %ld), "
+                std::fprintf(stderr, "U couvert, %s%s, %s : %ld pixels d'air dans le bras gauche (attendu 0), %ld dans la cavité (attendu %ld), "
                                      "bras droit entre y = %d et %d (attendu %d), %ld pixels d'eau (attendu %ld)\n",
-                             cavite ? " avec cavité" : "", moments[k], a[k].airGauche, a[k].airCavite, b[k].airCavite, a[k].haut, a[k].bas,
+                             forme.nom, cavite ? " avec cavité" : "", moments[k], a[k].airGauche, a[k].airCavite, b[k].airCavite, a[k].haut, a[k].bas,
                              b[k].haut, a[k].eau, a[0].eau);
                 return false;
             }

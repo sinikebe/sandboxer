@@ -130,23 +130,19 @@ class DeplacementVolume {
     std::vector<unsigned> nappe, bord;
     unsigned tour = 0, bassin = 0;
     // 0 : toute la nappe est parcourue à chaque déplacement (défaut). Sinon,
-    // le parcours s'arrête après ce nombre de pixels d'eau quand il a trouvé
-    // de quoi équilibrer le déplacement près du corps :
-    //   - une surface libre (de l'air qui n'est pas une case que le corps
-    //     quitte) : l'eau déplacée y monte, l'eau qui remplit une case quittée
-    //     en vient, et le moteur étale ensuite la bosse ou le creux ;
-    //   - ou autant de cases quittées sous l'eau que de cases d'eau chassées
-    //     (corps qui se déplace sous l'eau à volume constant) : l'eau passe de
-    //     l'avant à l'arrière du corps, sans chercher la surface.
-    // Sinon le parcours continue dans la nappe jusqu'à une surface libre : un
-    // corps profond qui grossit ou rétrécit, ou une poche fermée, demandent
-    // un parcours plus long que la limite. Il continue aussi tant qu'une case
-    // quittée reste à remplir sous de l'eau dont le sommet n'a pas été
-    // atteint : une surface plus basse que cette case (une cavité voisine)
-    // ne peut pas la remplir, la vraie surface de la nappe est plus loin.
+    // le parcours s'arrête après ce nombre de pixels d'eau dès qu'il connaît
+    // une place, puis l'eau chassée et les cases quittées sont traitées avec
+    // ce qui a été trouvé près du corps : l'eau déplacée monte à la surface
+    // voisine et le moteur étale ensuite la bosse ou le creux ; un corps qui
+    // se déplace sous l'eau à volume constant fait passer l'eau de l'avant à
+    // l'arrière. Le parcours reprend dans la même nappe, par tranches de la
+    // même taille, tant que le résultat serait faux : de l'eau chassée sans
+    // place, ou une case quittée qui resterait une bulle enfermée (sous l'eau
+    // ou sous un plafond) faute de surface plus haute qu'elle dans ce qui a
+    // été parcouru. Une case quittée qui touche l'air libre peut rester vide.
     std::size_t limite = 0;
     std::size_t parcourus = 0;  // pixels d'eau enfilés par le dernier appel de preparer (mesure)
-    std::vector<int> refuses;
+    std::vector<int> refuses, quittees, vues;
 
     // La pression transmet seulement la variation de volume à la surface
     // libre de cette nappe. Une sortie immergée reçoit l'eau de sa propre
@@ -161,109 +157,145 @@ class DeplacementVolume {
         std::priority_queue<int, std::vector<int>, std::greater<int>> surface;
         std::vector<int> chassee;
         bool contreAutreActeur = false;
-        // Parcours borné : vrai tant que la limite peut arrêter le parcours.
-        bool borne = limite != 0, surfaceLibre = false;
+        const bool borne = limite != 0;
         std::size_t seuil = limite;
-        int hautEau = h;  // ligne la plus haute de l'eau parcourue
         refuses.clear();
+        quittees.clear();
         auto sortie = [&](int p) { return volume.contient(p) && !volume.reserve(p); };
         auto air = [&](int p) { return sortie(p) || (!volume.contient(p) && lire(p) == SBX_AIR); };
         auto placeLibre = [&](int p) {
             if (bord[p] == bassin || volume.reserve(p) || pris[p] || !air(p)) return;
             bord[p] = bassin;
             places.push(p);
-            if (sortie(p)) liberees.push(p);
+            if (sortie(p)) {
+                liberees.push(p);
+                quittees.push_back(p);
+            }
         };
         file.assign(1, depart);
         nappe[depart] = tour;
-        for (size_t j = 0;; ++j) {
-            if (j == file.size()) {
-                // Arrêté par la limite sans surface libre : acceptable seulement
-                // si les cases quittées et l'eau chassée s'équilibrent.
-                // Avec une surface libre, il faut encore que les cases quittées
-                // qui restent à remplir aient une source au-dessus d'elles : si
-                // l'eau parcourue monte plus haut que toutes les surfaces trouvées,
-                // son sommet, seul capable de les remplir, n'est pas encore atteint.
-                if (!borne || refuses.empty()) break;
-                const bool equilibre = chassee.size() == liberees.size();
-                const bool sommetManquant = liberees.size() > chassee.size() && liberees.top() / w > hautEau &&
-                                            (surface.empty() || surface.top() / w > hautEau);
-                if (surfaceLibre ? !sommetManquant : equilibre) break;
-                seuil = file.size() + limite;
-                for (const int v : refuses)
-                    if (nappe[v] != tour) {
-                        nappe[v] = tour;
-                        file.push_back(v);
-                    }
-                refuses.clear();
-                if (j == file.size()) break;
-            }
-            const int p = file[j];
-            if (volume.reserve(p))
-                chassee.push_back(p);
-            else {
-                hautEau = std::min(hautEau, p / w);
-                if (p < w || air(p - w)) {
+        std::size_t j = 0, c = 0;
+        // Parcours de la nappe en largeur. Avec une limite, les pixels d'eau
+        // atteints après le seuil sont mis de côté (refuses) dès qu'une place
+        // est connue : le parcours pourra reprendre par là.
+        auto explorer = [&] {
+            for (; j < file.size(); ++j) {
+                const int p = file[j];
+                if (volume.reserve(p))
+                    chassee.push_back(p);
+                else if (p < w || air(p - w))
                     surface.push(p);
-                    surfaceLibre |= p < w || !sortie(p - w);
-                }
-            }
-            voisins(p, w, h, [&](int v) {
-                if (pris[v]) return;
-                if (volume.contient(v) && volume.reserve(v)) {
-                    contreAutreActeur |= volume.aUnAutreActeur(v);
-                    return;
-                }
-                if (!sortie(v) && lire(v) == SBX_EAU) {
-                    if (nappe[v] == tour) return;
-                    if (borne && file.size() >= seuil && !places.empty() && (surfaceLibre || !liberees.empty())) {
-                        refuses.push_back(v);
+                voisins(p, w, h, [&](int v) {
+                    if (pris[v]) return;
+                    if (volume.contient(v) && volume.reserve(v)) {
+                        contreAutreActeur |= volume.aUnAutreActeur(v);
                         return;
                     }
+                    if (!sortie(v) && lire(v) == SBX_EAU) {
+                        if (nappe[v] == tour) return;
+                        if (borne && file.size() >= seuil && !places.empty()) {
+                            refuses.push_back(v);
+                            return;
+                        }
+                        nappe[v] = tour;
+                        file.push_back(v);
+                    } else
+                        placeLibre(v);
+                });
+            }
+        };
+        // Les cases quittées sous l'eau reçoivent l'eau de la surface la plus
+        // haute. La boucle s'arrête quand aucune surface connue n'est plus
+        // haute que la case à remplir ; cette case reste alors à remplir.
+        auto remplir = [&] {
+            while (!liberees.empty() && !surface.empty()) {
+                const int dest = liberees.top();
+                if (pris[dest]) {
+                    liberees.pop();
+                    continue;
+                }
+                while (!surface.empty() && pris[surface.top()])
+                    surface.pop();
+                if (surface.empty() || surface.top() / w >= dest / w) break;
+                liberees.pop();
+                const int de = surface.top();
+                surface.pop();
+                mouvements.emplace_back(de, dest);
+                pris[dest] = 1;
+                pris[de] = 2;
+                voisins(dest, w, h, [&](int p) {
+                    if (sortie(p)) placeLibre(p);
+                });
+                if (de + w < w * h && nappe[de + w] == tour && !volume.reserve(de + w) && !pris[de + w] &&
+                    !sortie(de + w) && lire(de + w) == SBX_EAU)
+                    surface.push(de + w);
+            }
+        };
+        // Vrai s'il reste une case quittée, non remplie, enfermée : ni elle ni
+        // les cases quittées qui la touchent ne touchent de l'air libre. Elle
+        // deviendrait une bulle prise sous l'eau ou sous un plafond, que le
+        // moteur ne sait pas toujours évacuer : il lui faut une source.
+        auto resteUneBulle = [&] {
+            vues.clear();
+            for (const int q : quittees) {
+                if (pris[q] || std::find(vues.begin(), vues.end(), q) != vues.end()) continue;
+                bool ouverte = false;
+                const std::size_t debut = vues.size();
+                vues.push_back(q);
+                for (std::size_t k = debut; k < vues.size(); ++k)
+                    voisins(vues[k], w, h, [&](int v) {
+                        if (pris[v]) return;
+                        if (sortie(v)) {
+                            if (std::find(vues.begin(), vues.end(), v) == vues.end()) vues.push_back(v);
+                        } else if (!volume.contient(v) && lire(v) == SBX_AIR)
+                            ouverte = true;
+                    });
+                if (!ouverte) return true;
+            }
+            return false;
+        };
+        for (;;) {
+            explorer();
+            for (; c < chassee.size(); ++c) {
+                const int p = chassee[c];
+                while (!places.empty() && pris[places.top()])
+                    places.pop();
+                // Un petit paquet peut être pris entre le sol et le front du
+                // corps. Les cases d'air que ce front balaie étaient ouvertes au
+                // début du pas. Elles offrent une dernière voie de sortie.
+                int dest;
+                if (places.empty()) {
+                    // Parcours borné : chercher d'abord plus loin dans la nappe.
+                    if (borne && !refuses.empty()) break;
+                    parcourus += file.size();
+                    dest = place(p, SBX_EAU, w, h, lire);
+                    if (dest < 0 && contreAutreActeur && volume.mobileSeul(p))
+                        dest = place(p, SBX_EAU, w, h, lire, true);
+                    if (dest < 0) return false;
+                    // place() réutilise la file : le parcours de la nappe est terminé.
+                    j = file.size();
+                } else {
+                    dest = places.top();
+                    places.pop();
+                }
+                mouvements.emplace_back(p, dest);
+                pris[dest] = 1;
+                voisins(dest, w, h, placeLibre);
+            }
+            const bool tousPlaces = c == chassee.size();
+            if (tousPlaces) remplir();
+            if (!borne || refuses.empty()) break;
+            if (tousPlaces && !resteUneBulle()) break;
+            // Reprise : une tranche de plus dans la même nappe.
+            seuil = file.size() + limite;
+            for (const int v : refuses)
+                if (nappe[v] != tour) {
                     nappe[v] = tour;
                     file.push_back(v);
-                } else
-                    placeLibre(v);
-            });
+                }
+            refuses.clear();
         }
         parcourus += file.size();
-        for (int p : chassee) {
-            // Un petit paquet peut être pris entre le sol et le front du
-            // corps. Les cases d'air que ce front balaie étaient ouvertes au
-            // début du pas. Elles offrent une dernière voie de sortie.
-            int dest;
-            if (places.empty()) {
-                dest = place(p, SBX_EAU, w, h, lire);
-                if (dest < 0 && contreAutreActeur && volume.mobileSeul(p))
-                    dest = place(p, SBX_EAU, w, h, lire, true);
-                if (dest < 0) return false;
-            } else {
-                dest = places.top();
-                places.pop();
-            }
-            mouvements.emplace_back(p, dest);
-            pris[dest] = 1;
-            voisins(dest, w, h, placeLibre);
-        }
-        while (!liberees.empty() && !surface.empty()) {
-            const int dest = liberees.top();
-            liberees.pop();
-            if (pris[dest]) continue;
-            while (!surface.empty() && pris[surface.top()])
-                surface.pop();
-            if (surface.empty() || surface.top() / w >= dest / w) break;
-            const int de = surface.top();
-            surface.pop();
-            mouvements.emplace_back(de, dest);
-            pris[dest] = 1;
-            pris[de] = 2;
-            voisins(dest, w, h, [&](int p) {
-                if (sortie(p)) placeLibre(p);
-            });
-            if (de + w < w * h && nappe[de + w] == tour && !volume.reserve(de + w) && !pris[de + w] &&
-                !sortie(de + w) && lire(de + w) == SBX_EAU)
-                surface.push(de + w);
-        }
         return true;
     }
 
