@@ -130,10 +130,20 @@ class DeplacementVolume {
     std::vector<unsigned> nappe, bord;
     unsigned tour = 0, bassin = 0;
     // 0 : toute la nappe est parcourue à chaque déplacement (défaut). Sinon,
-    // le parcours s'arrête après ce nombre de pixels d'eau, dès qu'il a
-    // atteint une surface libre : l'eau déplacée monte d'abord près du corps
-    // et le moteur l'étale ensuite. Le coût ne dépend plus de la taille de la nappe.
+    // le parcours s'arrête après ce nombre de pixels d'eau quand il a trouvé
+    // de quoi équilibrer le déplacement près du corps :
+    //   - une surface libre (de l'air qui n'est pas une case que le corps
+    //     quitte) : l'eau déplacée y monte, l'eau qui remplit une case quittée
+    //     en vient, et le moteur étale ensuite la bosse ou le creux ;
+    //   - ou autant de cases quittées sous l'eau que de cases d'eau chassées
+    //     (corps qui se déplace sous l'eau à volume constant) : l'eau passe de
+    //     l'avant à l'arrière du corps, sans chercher la surface.
+    // Sinon le parcours continue dans la nappe jusqu'à une surface libre : un
+    // corps profond qui grossit ou rétrécit, ou une poche fermée, demandent
+    // un parcours plus long que la limite.
     std::size_t limite = 0;
+    std::size_t parcourus = 0;  // pixels d'eau enfilés par le dernier appel de preparer (mesure)
+    std::vector<int> refuses;
 
     // La pression transmet seulement la variation de volume à la surface
     // libre de cette nappe. Une sortie immergée reçoit l'eau de sa propre
@@ -148,6 +158,10 @@ class DeplacementVolume {
         std::priority_queue<int, std::vector<int>, std::greater<int>> surface;
         std::vector<int> chassee;
         bool contreAutreActeur = false;
+        // Parcours borné : vrai tant que la limite peut arrêter le parcours.
+        bool borne = limite != 0, surfaceLibre = false;
+        std::size_t seuil = limite;
+        refuses.clear();
         auto sortie = [&](int p) { return volume.contient(p) && !volume.reserve(p); };
         auto air = [&](int p) { return sortie(p) || (!volume.contient(p) && lire(p) == SBX_AIR); };
         auto placeLibre = [&](int p) {
@@ -158,12 +172,27 @@ class DeplacementVolume {
         };
         file.assign(1, depart);
         nappe[depart] = tour;
-        for (size_t j = 0; j < file.size(); ++j) {
+        for (size_t j = 0;; ++j) {
+            if (j == file.size()) {
+                // Arrêté par la limite sans surface libre : acceptable seulement
+                // si les cases quittées et l'eau chassée s'équilibrent.
+                if (!borne || refuses.empty() || surfaceLibre || chassee.size() == liberees.size()) break;
+                seuil = file.size() + limite;
+                for (const int v : refuses)
+                    if (nappe[v] != tour) {
+                        nappe[v] = tour;
+                        file.push_back(v);
+                    }
+                refuses.clear();
+                if (j == file.size()) break;
+            }
             const int p = file[j];
             if (volume.reserve(p))
                 chassee.push_back(p);
-            else if (p < w || air(p - w))
+            else if (p < w || air(p - w)) {
                 surface.push(p);
+                surfaceLibre |= p < w || !sortie(p - w);
+            }
             voisins(p, w, h, [&](int v) {
                 if (pris[v]) return;
                 if (volume.contient(v) && volume.reserve(v)) {
@@ -172,13 +201,17 @@ class DeplacementVolume {
                 }
                 if (!sortie(v) && lire(v) == SBX_EAU) {
                     if (nappe[v] == tour) return;
-                    if (limite && file.size() >= limite && !places.empty() && !surface.empty()) return;
+                    if (borne && file.size() >= seuil && !places.empty() && (surfaceLibre || !liberees.empty())) {
+                        refuses.push_back(v);
+                        return;
+                    }
                     nappe[v] = tour;
                     file.push_back(v);
                 } else
                     placeLibre(v);
             });
         }
+        parcourus += file.size();
         for (int p : chassee) {
             // Un petit paquet peut être pris entre le sol et le front du
             // corps. Les cases d'air que ce front balaie étaient ouvertes au
@@ -224,6 +257,7 @@ class DeplacementVolume {
         change = false;
         if (n < 0 || (n > 0 && !b)) return false;
         change = volume.preparer(w, h, b, n, roche);
+        parcourus = 0;
         if (!change) return true;
         if (visite.empty()) {
             visite.resize(std::size_t(w) * h);

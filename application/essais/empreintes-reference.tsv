@@ -1311,6 +1311,7 @@ pbf-particules	confluence	320	180	4	libre	400	0245f653	00000000
 pbf-particules	confluence	960	540	1	libre	400	2f45d28f	00000000
 pbf-particules	confluence	960	540	2	libre	400	2f45d28f	00000000
 pbf-particules	confluence	960	540	4	libre	400	2f45d28f	00000000
+principal	confluence	201	113	1	libre	400	2e20f320	0a8b71a0
 principal	besoin	201	113	1	libre	400	f5203f53	4fdeda33
 principal	chute	201	113	1	libre	400	374e7dd0	d3033651
 principal	chute	201	113	1	jet	400	8d6fd44d	f16107aa
@@ -1319,7 +1320,7 @@ principal	barrage	201	113	1	libre	400	9fd96f9b	74d3babe
 principal	u-ouvert	201	113	1	libre	400	f2746334	c6bacfa4
 principal	u-ferme	201	113	1	libre	400	64bb9248	a3313fd4
 principal	personnages	201	113	1	libre	400	0ff7b302	6a1fc47a
-principal	confluence	201	113	1	libre	400	2e20f320	0a8b71a0
+principal	confluence	201	113	2	libre	400	2e20f320	0a8b71a0
 principal	besoin	201	113	2	libre	400	f5203f53	4fdeda33
 principal	chute	201	113	2	libre	400	374e7dd0	d3033651
 principal	chute	201	113	2	jet	400	8d6fd44d	f16107aa
@@ -1328,7 +1329,7 @@ principal	barrage	201	113	2	libre	400	9fd96f9b	74d3babe
 principal	u-ouvert	201	113	2	libre	400	f2746334	c6bacfa4
 principal	u-ferme	201	113	2	libre	400	64bb9248	a3313fd4
 principal	personnages	201	113	2	libre	400	0ff7b302	6a1fc47a
-principal	confluence	201	113	2	libre	400	2e20f320	0a8b71a0
+principal	confluence	201	113	4	libre	400	2e20f320	0a8b71a0
 principal	besoin	201	113	4	libre	400	f5203f53	4fdeda33
 principal	chute	201	113	4	libre	400	374e7dd0	d3033651
 principal	chute	201	113	4	jet	400	8d6fd44d	f16107aa
@@ -1337,7 +1338,7 @@ principal	barrage	201	113	4	libre	400	9fd96f9b	74d3babe
 principal	u-ouvert	201	113	4	libre	400	f2746334	c6bacfa4
 principal	u-ferme	201	113	4	libre	400	64bb9248	a3313fd4
 principal	personnages	201	113	4	libre	400	0ff7b302	6a1fc47a
-principal	confluence	201	113	4	libre	400	2e20f320	0a8b71a0
+principal	confluence	320	180	1	libre	400	a4af0152	1663e6ab
 principal	besoin	320	180	1	libre	400	92ba771a	c683b704
 principal	chute	320	180	1	libre	400	2288612f	5fd067cf
 principal	chute	320	180	1	jet	400	e7535826	6d417462
@@ -1346,7 +1347,7 @@ principal	barrage	320	180	1	libre	400	b0413c49	68311eff
 principal	u-ouvert	320	180	1	libre	400	2cb04f37	5dca8b0f
 principal	u-ferme	320	180	1	libre	400	d7fb2867	eddc5e8f
 principal	personnages	320	180	1	libre	400	cbeb4349	2479f723
-principal	confluence	320	180	1	libre	400	a4af0152	1663e6ab
+principal	confluence	320	180	2	libre	400	a4af0152	1663e6ab
 principal	besoin	320	180	2	libre	400	92ba771a	c683b704
 principal	chute	320	180	2	libre	400	2288612f	5fd067cf
 principal	chute	320	180	2	jet	400	e7535826	6d417462
@@ -1355,7 +1356,7 @@ principal	barrage	320	180	2	libre	400	b0413c49	68311eff
 principal	u-ouvert	320	180	2	libre	400	2cb04f37	5dca8b0f
 principal	u-ferme	320	180	2	libre	400	d7fb2867	eddc5e8f
 principal	personnages	320	180	2	libre	400	cbeb4349	2479f723
-principal	confluence	320	180	2	libre	400	a4af0152	1663e6ab
+principal	confluence	320	180	4	libre	400	a4af0152	1663e6ab
 principal	besoin	320	180	4	libre	400	92ba771a	c683b704
 principal	chute	320	180	4	libre	400	2288612f	5fd067cf
 principal	chute	320	180	4	jet	400	e7535826	6d417462
@@ -1364,7 +1365,7 @@ principal	barrage	320	180	4	libre	400	b0413c49	68311eff
 principal	u-ouvert	320	180	4	libre	400	2cb04f37	5dca8b0f
 principal	u-ferme	320	180	4	libre	400	d7fb2867	eddc5e8f
 principal	personnages	320	180	4	libre	400	cbeb4349	2479f723
-principal	confluence	320	180	4	libre	400	a4af0152	1663e6ab
+principal	confluence	960	540	1	libre	400	fa6de0e3	15fcc31a
 principal	besoin	960	540	1	libre	400	59e4d2d6	1ccb54df
 principal	chute	960	540	1	libre	400	614f6ef3	ac8f0b71
 principal	chute	960	540	1	jet	400	61fcb9b9	396455a2
@@ -1373,7 +1374,7 @@ principal	barrage	960	540	1	libre	400	b31d1bd3	3d3f24ef
 principal	u-ouvert	960	540	1	libre	400	ce0580e1	8311dd49
 principal	u-ferme	960	540	1	libre	400	2e9eaa21	1b79c749
 principal	personnages	960	540	1	libre	400	ec43879c	8b1a483a
-principal	confluence	960	540	1	libre	400	fa6de0e3	15fcc31a
+principal	confluence	960	540	2	libre	400	fa6de0e3	15fcc31a
 principal	besoin	960	540	2	libre	400	59e4d2d6	1ccb54df
 principal	chute	960	540	2	libre	400	614f6ef3	ac8f0b71
 principal	chute	960	540	2	jet	400	61fcb9b9	396455a2
@@ -1382,7 +1383,7 @@ principal	barrage	960	540	2	libre	400	b31d1bd3	3d3f24ef
 principal	u-ouvert	960	540	2	libre	400	ce0580e1	8311dd49
 principal	u-ferme	960	540	2	libre	400	2e9eaa21	1b79c749
 principal	personnages	960	540	2	libre	400	ec43879c	8b1a483a
-principal	confluence	960	540	2	libre	400	fa6de0e3	15fcc31a
+principal	confluence	960	540	4	libre	400	fa6de0e3	15fcc31a
 principal	besoin	960	540	4	libre	400	59e4d2d6	1ccb54df
 principal	chute	960	540	4	libre	400	614f6ef3	ac8f0b71
 principal	chute	960	540	4	jet	400	61fcb9b9	396455a2
@@ -1391,4 +1392,3 @@ principal	barrage	960	540	4	libre	400	b31d1bd3	3d3f24ef
 principal	u-ouvert	960	540	4	libre	400	ce0580e1	8311dd49
 principal	u-ferme	960	540	4	libre	400	2e9eaa21	1b79c749
 principal	personnages	960	540	4	libre	400	ec43879c	8b1a483a
-principal	confluence	960	540	4	libre	400	fa6de0e3	15fcc31a
