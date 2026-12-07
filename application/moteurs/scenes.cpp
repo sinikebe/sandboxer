@@ -176,6 +176,7 @@ const std::vector<DefinitionScene>& scenes() {
     static const DefinitionScene temoinPersonnages{"personnages-temoin", "BERGE TEMOIN", berge};
     static const DefinitionScene temoinConfluence{"confluence-temoin", "CONFLUENCE TEMOIN", decorConfluence};
     static const std::vector<DefinitionScene> liste = {
+        {"confluence", "CONFLUENCE", confluence, &temoinConfluence},
         {"besoin", "BESOIN", besoin},
         {"chute", "CHUTE DE SABLE", chute},
         {"nuage", "NUAGE DENSE", nuage},
@@ -183,7 +184,6 @@ const std::vector<DefinitionScene>& scenes() {
         {"u-ouvert", "U OUVERT", uOuvert},
         {"u-ferme", "U FERME", uFerme},
         {"personnages", "PERSONNAGES", personnages, &temoinPersonnages},
-        {"confluence", "CONFLUENCE", confluence, &temoinConfluence},
     };
     return liste;
 }

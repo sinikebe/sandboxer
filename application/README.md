@@ -94,7 +94,7 @@ Avec `surface=non` et `niveau=aucun`, Margolus ne fait aucun aller-retour pendan
 
 ## Scènes communes
 
-Le catalogue propose Besoin, Chute de sable, Nuage dense, Barrage, U ouvert, U fermé, Personnages et Confluence. Chaque moteur reçoit les mêmes matériaux, états initiaux, dimensions, graine et parcours. L’application signale les capacités manquantes. [Catalogue des scènes](moteurs/scenes.cpp)
+L’application s’ouvre sur **Confluence**. Le catalogue propose aussi Besoin, Chute de sable, Nuage dense, Barrage, U ouvert, U fermé et Personnages. Chaque moteur reçoit les mêmes matériaux, états initiaux, dimensions, graine et parcours. L’application signale les capacités manquantes. [Catalogue des scènes](moteurs/scenes.cpp)
 
 Dans **Confluence**, un nuage de sable et d’eau tombe sur la rive gauche, un jet de sable tombe dans le gué et un réservoir se déverse depuis la droite. L’humain traverse le gué depuis la gauche et la grenouille fait des allers-retours entre le gué et la rive droite. La libellule décolle à droite du jet et décrit une boucle qui descend jusqu’à la surface du gué. Sous la dalle de roche, deux tubes en U démarrent aux mêmes niveaux. Le passage entre les bras est ouvert à gauche et bouché à droite. On peut ainsi suivre le nivellement et l’étanchéité pendant que la surface évolue. La scène utilise la taille et la graine sélectionnées.
 
@@ -107,7 +107,7 @@ Dans **Personnages**, un humain traverse le gué à pied et revient, une grenoui
 - Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), G (GPU oui / non), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » compare toutes les combinaisons de réglages de tous les moteurs sur Chute et Nuage. Quand Personnages ou Confluence est affichée, le banc y ajoute cette scène et son témoin. Il mesure les lignes `gpu=oui` si une carte est disponible et copie le rapport dans le presse-papiers. Pour reproduire le protocole en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec les scènes, la taille, la graine et le nombre de fils du rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
+- « Mesurer » compare toutes les combinaisons de réglages de tous les moteurs sur Confluence, quelle que soit la scène affichée. Il mesure les lignes `gpu=oui` si une carte est disponible et copie le rapport dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
 
 Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
@@ -135,19 +135,17 @@ Les APK sont signés par une clé privée gardée dans les secrets de l’intég
 
 ## Banc de mesure
 
-`sandboxer-banc` mesure chaque préréglage sans fenêtre : par défaut 960 × 540, graine 1, scènes `chute` et `nuage`, 200 pas d’échauffement puis 1 000 pas mesurés un par un hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas, et l’empreinte de la grille à la fin, identique pour tous les moteurs.
+`sandboxer-banc` mesure par défaut chaque préréglage sur Confluence en 960 × 540, avec la graine 1, 200 pas d’échauffement et 1 000 pas mesurés hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas ainsi que l’empreinte finale de la grille.
 
 ```sh
 sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000] \
-               [--scenes chute,nuage] [--matrice | --moteurs claude-margolus,margolus:etat=oui+niveau=union] \
+               [--scenes confluence] [--matrice | --moteurs claude-margolus,margolus:etat=oui+niveau=union] \
                [--fils N] [--graine 1] [--liste]
 ```
 
 `--matrice` mesure toutes les combinaisons de réglages de tous les moteurs. Le nombre de lignes dépend des moteurs et des réglages proposés dans le build. Les moteurs à maillage grossier indiquent leur résolution physique. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.
 
-Depuis la scène **Personnages**, le bouton Mesurer ajoute deux lignes par configuration. La berge témoin possède la même géométrie, les mêmes matériaux et la même graine que la berge avec les acteurs. La différence de temps par pas comprend les contacts et les changements qu’ils provoquent dans le solveur. Pour reproduire cette mesure avec les scènes historiques, utiliser `--matrice --scenes chute,nuage,personnages-temoin,personnages --echauffement 100 --mesures 300`.
-
-Depuis **Confluence**, le bouton applique le même protocole à `chute,nuage,confluence-temoin,confluence`. Le témoin reproduit tout le paysage avec la même graine et sans les trois acteurs. Le moteur Tuyaux, en vue de dessus, peut mesurer le témoin. Sa ligne avec personnages indique que les corps sont indisponibles.
+L’option `--scenes` remplace la sélection par défaut. Utiliser `--scenes chute,nuage` pour comparer un ancien relevé, `--scenes confluence-temoin,confluence` pour mesurer le coût des trois personnages dans le même décor, ou `--scenes personnages-temoin,personnages` pour le mesurer sur la berge. Le moteur Tuyaux, en vue de dessus, peut mesurer les témoins. Sur les scènes avec personnages, chacune de ses combinaisons figure dans le rapport avec le motif « Corps non pris en charge ».
 
 ## Empreintes des préréglages
 
