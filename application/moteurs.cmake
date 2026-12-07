@@ -2,6 +2,7 @@
 # variantes sont des réglages (issue #33). Retirer un moteur = retirer sa ligne.
 # Format : <identifiant C du symbole sbx_moteur_<id>> <fichier source>
 set(SBX_MOTEURS
+    principal   moteurs/principal.cpp
     margolus    moteurs/margolus.cpp
     pixels      moteurs/pixels.cpp
     lbm         moteurs/lbm.c
