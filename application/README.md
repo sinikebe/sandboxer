@@ -17,6 +17,13 @@ Un moteur par modèle physique ; ses variantes sont des réglages (issue [#33](h
 | `grille` | eau incompressible sur une grille (vitesses aux faces, transport semi-lagrangien, pression par relaxation rouge-noir corrigée sur quatre grilles plus grossières (multigrille), deux cycles par pas), sable en blocs de Margolus dont les grains posés chassent l’eau ; conçu pour le GPU (issue [#63](https://github.com/sinikebe/sandboxer/issues/63)) | `gpu` non / oui | [`moteurs/grille.cpp`](moteurs/grille.cpp), passes dans [`moteurs/grille.inc`](moteurs/grille.inc) |
 | `pbf` | eau en particules (Position Based Fluids, calcul entier, pression gardée d’un pas au suivant), sable en blocs de Margolus ; conçu pour le GPU (issue [#64](https://github.com/sinikebe/sandboxer/issues/64)) | `gpu` non / oui · `particule` grosse / fine | [`moteurs/pbf.cpp`](moteurs/pbf.cpp), passes dans [`moteurs/pbf.inc`](moteurs/pbf.inc) et [`moteurs/pbf_grille.inc`](moteurs/pbf_grille.inc) |
 
+Le moteur `principal` (issue #69) est le moteur par défaut : c’est lui que l’application ouvre, et il vient en premier dans le sélecteur et dans les rapports. Il n’a pas de réglage. Il reprend la règle de `margolus` avec l’état local, les tuiles actives, la passe de surface et la mise à niveau par flux, et il donne la même grille que le préréglage `cpp-flux-tuile` tant qu’aucun corps ne bouge dans l’eau (vérifié par `essais/principal.cpp`). Ce qui le distingue aujourd’hui est son coût :
+
+- un corps qui bouge dans l’eau ne consulte que les 2 048 pixels d’eau les plus proches de lui, au lieu de toute la nappe : l’eau qu’il déplace monte d’abord près de lui, puis la règle et la mise à niveau l’étalent ;
+- la mise à niveau et la passe de surface relèvent leurs points de départ sur tous les fils, et la grille reste la même quel que soit le nombre de fils.
+
+Les prochains changements du moteur (matériaux décrits par leurs propriétés, chaleur, réactions) se font dans `moteurs/principal.cpp` ; `margolus` reste le point de comparaison.
+
 Réglages du moteur `margolus` :
 
 | Réglage | Valeurs | Changement | Effet |

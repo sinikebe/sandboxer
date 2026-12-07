@@ -5,8 +5,9 @@
 namespace sbx {
 namespace {
 
-// Ordre des rapports d'avant la fusion des moteurs, pour les comparer ligne à ligne.
-const char* const ordreHistorique[] = {"cpp-pixels", "cpp-margolus-etat", "cpp-vases", "cpp-flux-tuile",
+// Le moteur principal (issue #69) vient en premier : c'est celui que la coquille ouvre.
+// Suit l'ordre des rapports d'avant la fusion des moteurs, pour les comparer ligne à ligne.
+const char* const ordreHistorique[] = {"principal", "cpp-pixels", "cpp-margolus-etat", "cpp-vases", "cpp-flux-tuile",
                                        "claude-margolus", "claude-pression", "claude-lbm"};
 
 std::vector<std::string> decouper(const std::string& t, char separateur) {

@@ -129,6 +129,11 @@ class DeplacementVolume {
 
     std::vector<unsigned> nappe, bord;
     unsigned tour = 0, bassin = 0;
+    // 0 : toute la nappe est parcourue à chaque déplacement (défaut). Sinon,
+    // le parcours s'arrête après ce nombre de pixels d'eau, dès qu'il a
+    // atteint une surface libre : l'eau déplacée monte d'abord près du corps
+    // et le moteur l'étale ensuite. Le coût ne dépend plus de la taille de la nappe.
+    std::size_t limite = 0;
 
     // La pression transmet seulement la variation de volume à la surface
     // libre de cette nappe. Une sortie immergée reçoit l'eau de sa propre
@@ -167,6 +172,7 @@ class DeplacementVolume {
                 }
                 if (!sortie(v) && lire(v) == SBX_EAU) {
                     if (nappe[v] == tour) return;
+                    if (limite && file.size() >= limite && !places.empty() && !surface.empty()) return;
                     nappe[v] = tour;
                     file.push_back(v);
                 } else
