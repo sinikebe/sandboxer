@@ -20,10 +20,9 @@ def couples_attendus(banc):
             _, moteur, reglage, _, *valeurs = champs
             dimensions[moteur].append([f"{reglage}={v}" for v in valeurs])
     return {
-        (" ".join((moteur, *valeurs)), scene)
+        (" ".join((moteur, *valeurs)), "confluence")
         for moteur, axes in dimensions.items()
         for valeurs in itertools.product(*axes)
-        for scene in ("chute", "nuage")
     }
 
 
@@ -37,7 +36,11 @@ def empreintes(rapport, attendus):
     for ligne in lignes(rapport):
         couple = (ligne["réglages"], ligne["scène"])
         assert couple not in resultat, f"Ligne en double {couple}"
-        assert re.fullmatch(r"[0-9a-f]{8}", ligne["empreinte"]), ligne
+        if ligne["réglages"].split()[0] == "tuyaux":
+            assert ligne["remarque"] == "CORPS NON PRIS EN CHARGE PAR CE MOTEUR", ligne
+            assert all(ligne[col] == "-" for col in ("médiane ms", "p95 ms", "moyenne ms", "empreinte")), ligne
+        else:
+            assert re.fullmatch(r"[0-9a-f]{8}", ligne["empreinte"]), ligne
         resultat[couple] = (ligne["moteur"], ligne["empreinte"])
     assert resultat.keys() == attendus, f"Couples manquants ou inattendus {resultat.keys() ^ attendus}"
     return resultat
@@ -56,7 +59,7 @@ def attendre_fichier(application, dossier, motif, delai=90):
 def rapport_bouton(executable, dossier):
     application = subprocess.Popen(
         [executable, "--taille", "320X180", "--fils", "1", "--moteur",
-         "margolus:etat=non+tuiles=oui+surface=non+niveau=flux",
+         "margolus:etat=non+tuiles=oui+surface=non+niveau=flux", "--scene", "personnages",
          "--donnees", dossier, "--temoin", dossier / "pret"],
         env=dict(os.environ, SDL_VIDEODRIVER="x11", SDL_RENDER_DRIVER="software"),
         stdout=subprocess.DEVNULL,
@@ -77,6 +80,14 @@ def rapport_bouton(executable, dossier):
 
 
 def verifier(build):
+    executable = build / "sandboxer"
+    for options, scene in (([], "confluence"), (["--scene", "besoin"], "besoin")):
+        fumee = subprocess.check_output(
+            [executable, "--smoke-test", "--taille", "320X180", "--fils", "1", *options],
+            env=dict(os.environ, SDL_VIDEODRIVER="dummy"), text=True,
+        )
+        assert f"scène {scene}," in fumee, fumee
+
     banc = build / "sandboxer-banc"
     protocole = ["--largeur", "320", "--hauteur", "180", "--fils", "1", "--graine", "1",
                  "--echauffement", "100", "--mesures", "300"]
@@ -84,9 +95,13 @@ def verifier(build):
     assert attendus
     cli = subprocess.check_output([banc, "--matrice", *protocole], text=True)
     with tempfile.TemporaryDirectory() as dossier:
-        copie = rapport_bouton(build / "sandboxer", Path(dossier))
+        copie = rapport_bouton(executable, Path(dossier))
     assert empreintes(cli, attendus) == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
     print(f"{len(attendus)} couples distincts et les mêmes empreintes dans le presse-papiers et la CLI")
+
+    scenes = ["chute", "nuage", "confluence-temoin"]
+    choix = subprocess.check_output([banc, "--moteurs", "cpp-pixels", "--scenes", ",".join(scenes), *protocole], text=True)
+    assert [ligne["scène"] for ligne in lignes(choix)] == scenes
 
     for options in (["--matrice", "--moteurs", "cpp-pixels"], ["--matrice", "--scenes", ","]):
         essai = subprocess.run([banc, *options, *protocole], capture_output=True)
@@ -94,7 +109,7 @@ def verifier(build):
     inconnu = subprocess.run([banc, "--moteurs", "inconnu", *protocole], capture_output=True, text=True)
     assert inconnu.returncode == 1
     erreurs = lignes(inconnu.stdout)
-    assert sorted(ligne["scène"] for ligne in erreurs) == ["chute", "nuage"], erreurs
+    assert [ligne["scène"] for ligne in erreurs] == ["confluence"], erreurs
     assert all("CONFIGURATION INCONNUE" in ligne["remarque"] for ligne in erreurs), erreurs
 
 

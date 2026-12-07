@@ -156,6 +156,9 @@ target_link_libraries(sandboxer-empreintes PRIVATE sbx_moteurs)
 # Essais physiques propres à chaque moteur enregistré.
 include(CTest)
 if(BUILD_TESTING AND NOT EMSCRIPTEN)
+  add_executable(essai-confluence essais/confluence.cpp)
+  target_link_libraries(essai-confluence PRIVATE sbx_moteurs)
+  add_test(NAME confluence COMMAND essai-confluence)
   add_executable(essai-volumes essais/volumes.cpp)
   target_link_libraries(essai-volumes PRIVATE sbx_moteurs)
   # Les configurations avec le réglage gpu en marche sont longues en rendu

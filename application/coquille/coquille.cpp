@@ -317,10 +317,6 @@ private:
         p.echauffement = 100; p.mesures = 300;
         // Toutes les combinaisons de réglages, quel que soit le moteur affiché (issue #33).
         p.matrice = true;
-        if (!personnages_.liste().empty()) {
-            p.scenes.push_back("personnages-temoin");
-            p.scenes.push_back("personnages");
-        }
         banc_ = std::make_unique<sbx::Banc>(p);
         message_ = "MESURE EN COURS";
     }
@@ -808,8 +804,8 @@ bool Coquille::image() {
 #endif
     if (quitter_) return false;
     if (fumee_ && ++images_ >= 4) {
-        std::printf("OK : %s (%s), %d x %d, %ld pas simules et affiches\n", config_.id().c_str(), config_.reglages().c_str(),
-                    largeur(), hauteur(), pas_);
+        std::printf("OK : %s (%s), scène %s, %d x %d, %ld pas simules et affiches\n",
+                    config_.id().c_str(), config_.reglages().c_str(), sbx::scenes()[scene_].id, largeur(), hauteur(), pas_);
         return false;
     }
 #ifndef __EMSCRIPTEN__

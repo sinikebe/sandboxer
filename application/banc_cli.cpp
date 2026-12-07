@@ -1,6 +1,6 @@
 // Banc de mesure en ligne de commande, sans fenêtre (utilisable en CI).
 //   sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000]
-//                  [--scenes chute,nuage] [--moteurs config,config | --matrice] [--fils N] [--graine 1] [--liste]
+//                  [--scenes confluence] [--moteurs config,config | --matrice] [--fils N] [--graine 1] [--liste]
 // Sans --moteurs : tous les préréglages (les anciens identifiants de moteurs).
 // --matrice : toutes les combinaisons de réglages de tous les moteurs. Une
 // configuration s'écrit comme un préréglage (claude-pression) ou
@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
             }
             for (const auto& c : sbx::matrice()) std::printf("combinaison %s\n", c.id().c_str());
             for (const auto& s : sbx::scenes()) std::printf("scene %s\n", s.id);
-            std::puts("scene personnages-temoin");
+            for (const auto& s : sbx::scenes()) if (s.temoin) std::printf("scene %s\n", s.temoin->id);
             return 0;
         }
         else if (!std::strcmp(a, "--largeur")) entier(p.largeur);

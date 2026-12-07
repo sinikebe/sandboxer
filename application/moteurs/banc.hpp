@@ -17,7 +17,7 @@ struct ProtocoleBanc {
     int largeur = 960, hauteur = 540;
     int echauffement = 200, mesures = 1000;
     std::uint32_t graine = 1;
-    std::vector<std::string> scenes{"chute", "nuage"};
+    std::vector<std::string> scenes{sbx::scenes().front().id};
     // Configurations à mesurer (voir configuration.hpp) ; vide : tous les
     // préréglages, ou toutes les combinaisons de réglages si `matrice`.
     std::vector<std::string> moteurs;
@@ -27,7 +27,7 @@ struct ProtocoleBanc {
 struct ResultatBanc {
     std::string moteur, reglages, scene, remarque;  // moteur : identifiant de la configuration
     bool ok = false;
-    // Vrai si la ligne n'a pas pu être mesurée sur cet appareil (GPU absent) :
+    // Vrai si l'appareil ou le moteur ne permet pas la mesure (GPU, corps) :
     // elle figure au rapport avec sa raison et ne compte pas comme un échec.
     bool indisponible = false;
     double mediane = 0, p95 = 0, moyenne = 0;  // ms par pas
