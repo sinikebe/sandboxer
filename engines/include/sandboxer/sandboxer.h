@@ -130,7 +130,7 @@ typedef struct sbx_engine {
     void (*read_materials)(sbx_world *world, uint8_t *out);
 
     /* ---- optional: NULL when the engine lacks them ---- */
-    int (*inspect)(sbx_world *world, int x, int y, sbx_pixel *pixel); /* 1 on success */
+    int (*inspect)(sbx_world *world, int x, int y, sbx_pixel *pixel); /* 1 on success; `pixel` is only written on success */
     void (*statistics)(sbx_world *world, char *text, int size);
     /* Setting `index`: value < 0 reads it, otherwise sets it when the setting
      * is hot. Returns the value in force. */

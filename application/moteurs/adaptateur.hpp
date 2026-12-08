@@ -13,9 +13,20 @@
 namespace sbx {
 
 template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
+    // Initialisé à la compilation : remplir() peut donc s'exécuter avant les
+    // constructeurs des objets statiques de l'application.
     static inline const sbx_engine* e = nullptr;
-    static inline std::vector<SbxReglage> reglages;
-    static inline std::vector<SbxPrereglage> prereglages;
+    // Les listes traduites sont construites à leur premier accès, avec la
+    // table qui pointe dessus, et non à un moment qui dépend de l'ordre
+    // d'initialisation entre fichiers.
+    struct Listes {
+        std::vector<SbxReglage> reglages;
+        std::vector<SbxPrereglage> prereglages;
+    };
+    static Listes& listes() {
+        static Listes l;
+        return l;
+    }
 
     static sbx_world* m(void* monde) { return static_cast<sbx_world*>(monde); }
     static void* creer(const SbxScene* s, const int* valeurs) {
@@ -28,10 +39,10 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
     static void deposer(void* monde, int x, int y, int rayon, int materiau) { e->deposit(m(monde), x, y, rayon, materiau); }
     static void materiaux(void* monde, std::uint8_t* sortie) { e->read_materials(m(monde), sortie); }
     static int inspecter(void* monde, int x, int y, SbxPixel* p) {
-        if (!p) return e->inspect(m(monde), x, y, nullptr);
-        sbx_pixel q{p->materiau, p->a_etat, p->temperature, p->humidite};
+        if (!p) return 0;
+        sbx_pixel q{};
         const int r = e->inspect(m(monde), x, y, &q);
-        *p = SbxPixel{q.material, q.has_state, q.temperature, q.humidity};
+        if (r) *p = SbxPixel{q.material, q.has_state, q.temperature, q.humidity};
         return r;
     }
     static void statistique(void* monde, char* texte, int taille) { e->statistics(m(monde), texte, taille); }
@@ -61,6 +72,9 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
     static bool remplir(SbxMoteur& t) {
         e = Obtenir();
         if (!e || e->abi_version != SBX_ABI_VERSION) return false;
+        auto& [reglages, prereglages] = listes();
+        reglages.clear();
+        prereglages.clear();
         for (int i = 0; i < e->setting_count; ++i) {
             const sbx_setting& r = e->settings[i];
             reglages.push_back(SbxReglage{r.id, r.name, r.value_count, r.values, r.labels, r.hot});

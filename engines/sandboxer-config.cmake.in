@@ -1,8 +1,26 @@
 # Paquet installé des moteurs de Sandboxer :
 #   find_package(sandboxer REQUIRED)
 #   target_link_libraries(mon_jeu PRIVATE sandboxer::principal)
+# Le projet hôte peut être en C seul, en C++ seul ou dans les deux langages.
 include(CMakeFindDependencyMacro)
-if(@SBX_PAQUET_OPENMP@)
+if(@SBX_PAQUET_STATIQUE@)
+  # Les archives statiques contiennent du C++ : l'édition de liens du projet
+  # hôte a besoin de l'éditeur de liens et de la bibliothèque standard du C++.
+  get_property(sbx_langages GLOBAL PROPERTY ENABLED_LANGUAGES)
+  if(NOT "CXX" IN_LIST sbx_langages)
+    enable_language(CXX)
+  endif()
+  unset(sbx_langages)
+endif()
+if(@SBX_PAQUET_OPENMP@ AND NOT TARGET sandboxer::openmp)
+  # Une seule bibliothèque OpenMP sert aux sources C et C++ des moteurs : on la
+  # prend avec le langage que le projet hôte a activé, sans options de compilation.
   find_dependency(OpenMP)
+  add_library(sandboxer::openmp INTERFACE IMPORTED)
+  if(TARGET OpenMP::OpenMP_CXX)
+    set_property(TARGET sandboxer::openmp PROPERTY INTERFACE_LINK_LIBRARIES "$<LINK_ONLY:OpenMP::OpenMP_CXX>")
+  elseif(TARGET OpenMP::OpenMP_C)
+    set_property(TARGET sandboxer::openmp PROPERTY INTERFACE_LINK_LIBRARIES "$<LINK_ONLY:OpenMP::OpenMP_C>")
+  endif()
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/sandboxer-targets.cmake")

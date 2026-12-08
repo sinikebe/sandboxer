@@ -42,10 +42,12 @@ template <const SbxMoteur& M> struct Export {
     static void deposit(sbx_world* w, int x, int y, int r, int m) { M.deposer(w, x, y, r, m); }
     static void readMaterials(sbx_world* w, std::uint8_t* out) { M.materiaux(w, out); }
     static int inspect(sbx_world* w, int x, int y, sbx_pixel* p) {
-        if (!p) return M.inspecter(w, x, y, nullptr);
-        SbxPixel f{p->material, p->has_state, p->temperature, p->humidity};
+        // La sortie n'est jamais lue (le jeu peut passer un pixel non
+        // initialisé) et n'est écrite qu'après une inspection réussie.
+        if (!p) return 0;
+        SbxPixel f{};
         const int r = M.inspecter(w, x, y, &f);
-        *p = sbx_pixel{f.materiau, f.a_etat, f.temperature, f.humidite};
+        if (r) *p = sbx_pixel{f.materiau, f.a_etat, f.temperature, f.humidite};
         return r;
     }
     static void statistics(sbx_world* w, char* text, int size) { M.statistique(w, text, size); }

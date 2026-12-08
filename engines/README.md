@@ -45,6 +45,8 @@ cmake --install build --prefix <dossier>                # en-têtes, bibliothèq
 
 Dans un projet CMake : `add_subdirectory(engines)` ou, après installation, `find_package(sandboxer)`, puis `target_link_libraries(mon_jeu PRIVATE sandboxer::principal)`.
 
+Le projet hôte peut être en C seul, en C++ seul ou dans les deux langages. Les archives statiques sont compilées en code indépendant de la position : elles se lient aussi dans un module partagé, par exemple une extension Godot. `engines/tests/sdk.sh` vérifie ces cas contre un paquet installé.
+
 Options : `SBX_OPENMP` (fils de calcul, activé), `SBX_SHARED` (bibliothèques partagées au lieu de statiques), `SBX_EXAMPLES`.
 
 ## Organisation

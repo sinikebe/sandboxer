@@ -103,6 +103,19 @@ jobs:
           cmake --install build-engines --prefix paquet-engines/sandboxer-engines
           cp engines/README.md paquet-engines/sandboxer-engines/
           tar -C paquet-engines -czf sandboxer-engines-linux-x86_64.tar.gz sandboxer-engines
+      - name: Le paquet des moteurs s'utilise depuis un jeu (issue 72)
+        # Hôtes extérieurs construits contre le paquet installé : C seul, C++ seul,
+        # module partagé (extension native) ; hôte C++ seul avec add_subdirectory.
+        # Paquet partagé : mêmes hôtes, et seuls les symboles du contrat sont exportés.
+        run: |
+          cmake -S application -B build-partage -DSBX_SHARED=ON -DSBX_COQUILLE=OFF
+          cmake --build build-partage -j --target sandboxer-banc
+          cmake --install build-partage --prefix paquet-partage
+          engines/tests/sdk.sh paquet-engines/sandboxer-engines paquet-partage
+          # En mode partagé, le banc lit le profil des passes du moteur GPU qu'il mesure.
+          ./build-partage/sandboxer-banc --scenes chute --moteurs grille:gpu=oui \
+            --largeur 160 --hauteur 90 --echauffement 2 --mesures 5 | tee profil-partage.txt
+          grep -q "passePression" profil-partage.txt
       - name: Matrice du bouton Mesurer et de la CLI (issue 33)
         run: xvfb-run -a -s '-screen 0 1280x800x24' python3 application/essais/banc_interface.py build
       - name: Tests des moteurs Pixels et LBM

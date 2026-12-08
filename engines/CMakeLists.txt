@@ -17,6 +17,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   endif()
 else()
   set(SBX_ENGINES_SEULS OFF)
+  # Projet hôte en C++ seul ou en C seul : les moteurs ont des sources dans
+  # les deux langages (common/threads.c, lbm/lbm.c).
+  enable_language(C)
+  enable_language(CXX)
 endif()
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -48,11 +52,29 @@ function(sbx_options cible)
     target_compile_options(${cible} PRIVATE -fexceptions)
     target_link_options(${cible} INTERFACE -fexceptions)
   endif()
+  # Code indépendant de la position, y compris dans les archives statiques :
+  # un jeu peut les lier dans un module partagé (extension Godot, greffon).
+  # -fno-semantic-interposition garde le code des moteurs tel qu'il est sans PIC.
+  set_target_properties(${cible} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  if(NOT MSVC AND NOT EMSCRIPTEN)
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag(-fno-semantic-interposition SBX_SANS_INTERPOSITION)
+    if(SBX_SANS_INTERPOSITION)
+      target_compile_options(${cible} PRIVATE -fno-semantic-interposition)
+    endif()
+  endif()
+  sbx_masquer(${cible})
   if(SBX_SHARED)
-    set_target_properties(${cible} PROPERTIES POSITION_INDEPENDENT_CODE ON
-                          C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
     target_compile_definitions(${cible} PRIVATE SBX_BUILDING_SHARED)
   endif()
+endfunction()
+# Seuls les symboles marqués SBX_API sortent d'une bibliothèque partagée, que
+# ce soit celle d'un moteur ou le module d'un jeu qui embarque une archive.
+# Avec le code indépendant de la position, cela garde aussi les appels et les
+# accès directs à l'intérieur d'un moteur.
+function(sbx_masquer cible)
+  set_target_properties(${cible} PROPERTIES
+                        C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 endfunction()
 
 # ---- Code partagé (toujours statique : chaque moteur l'embarque) ----
@@ -75,17 +97,34 @@ if(SBX_OPENMP AND NOT EMSCRIPTEN)
     target_compile_options(sandboxer_common PUBLIC -fopenmp)
     target_link_options(sandboxer_common INTERFACE -fopenmp)
   elseif(OpenMP_C_FOUND AND OpenMP_CXX_FOUND)
-    target_link_libraries(sandboxer_common PUBLIC OpenMP::OpenMP_C OpenMP::OpenMP_CXX)
+    # Dans le paquet installé, sandboxer::openmp (défini par
+    # sandboxer-config.cmake) apporte la seule bibliothèque OpenMP, trouvée
+    # avec le langage du projet hôte, qu'il soit en C, en C++ ou les deux.
+    target_link_libraries(sandboxer_common PUBLIC
+        $<BUILD_INTERFACE:OpenMP::OpenMP_C> $<BUILD_INTERFACE:OpenMP::OpenMP_CXX>
+        $<INSTALL_INTERFACE:sandboxer::openmp>)
+    set(SBX_PAQUET_OPENMP ON)
   endif()
 endif()
 
 # ---- Socle GPU : OpenGL chargé à l'exécution sur Linux, Android et Windows,
 # WebGL 2 sur le web. Sans carte ni pilote, les moteurs restent sur le CPU. ----
-add_library(sandboxer_gpu STATIC gpu/gpu.cpp)
+# En mode partagé le socle est lui aussi une bibliothèque partagée, pour que
+# les moteurs GPU et le programme hôte aient un seul contexte et un seul
+# profil des passes.
+if(SBX_SHARED)
+  add_library(sandboxer_gpu SHARED gpu/gpu.cpp)
+else()
+  add_library(sandboxer_gpu STATIC gpu/gpu.cpp)
+endif()
 add_library(sandboxer::gpu ALIAS sandboxer_gpu)
 target_link_libraries(sandboxer_gpu PUBLIC sandboxer_common)
 target_include_directories(sandboxer_gpu PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/gpu>)
 sbx_options(sandboxer_gpu)
+if(SBX_SHARED)
+  # Son interface C++ (gpu.hpp) est appelée par les moteurs : elle reste visible.
+  set_target_properties(sandboxer_gpu PROPERTIES CXX_VISIBILITY_PRESET default VISIBILITY_INLINES_HIDDEN OFF)
+endif()
 if(EMSCRIPTEN)
   target_link_options(sandboxer_gpu INTERFACE -sMAX_WEBGL_VERSION=2)
 elseif(WIN32)
@@ -99,6 +138,8 @@ set(SBX_LIQUIDFUN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/liquidfun")
 file(GLOB_RECURSE SBX_LIQUIDFUN_SOURCES CONFIGURE_DEPENDS "${SBX_LIQUIDFUN_DIR}/Box2D/*.cpp")
 add_library(sbx_liquidfun STATIC ${SBX_LIQUIDFUN_SOURCES})
 set_target_properties(sbx_liquidfun PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Box2D reste privé : un jeu qui embarque son propre Box2D ne doit pas voir celui-ci.
+sbx_masquer(sbx_liquidfun)
 target_include_directories(sbx_liquidfun SYSTEM PUBLIC $<BUILD_INTERFACE:${SBX_LIQUIDFUN_DIR}>)
 
 # ---- Un moteur = une bibliothèque ----
@@ -113,6 +154,10 @@ function(sbx_engine nom)
   add_library(sandboxer::${nom} ALIAS sandboxer_${nom})
   target_link_libraries(sandboxer_${nom} PUBLIC sandboxer_common ${M_LIBS})
   sbx_options(sandboxer_${nom})
+  if(SBX_SHARED AND UNIX AND NOT APPLE)
+    # Les moteurs GPU retrouvent libsandboxer_gpu.so à côté d'eux.
+    set_target_properties(sandboxer_${nom} PROPERTIES INSTALL_RPATH "\$ORIGIN")
+  endif()
 endfunction()
 
 sbx_engine(principal SOURCES principal/principal.cpp principal/contract.cpp)
@@ -172,9 +217,12 @@ install(TARGETS ${cibles} EXPORT sandboxer
 install(EXPORT sandboxer NAMESPACE sandboxer:: FILE sandboxer-targets.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/sandboxer)
 # find_package(sandboxer) : retrouve OpenMP quand les bibliothèques en dépendent.
-set(SBX_PAQUET_OPENMP OFF)
-if(TARGET OpenMP::OpenMP_CXX AND SBX_OPENMP AND NOT EMSCRIPTEN)
-  set(SBX_PAQUET_OPENMP ON)
+if(NOT SBX_PAQUET_OPENMP)
+  set(SBX_PAQUET_OPENMP OFF)
+endif()
+set(SBX_PAQUET_STATIQUE ON)
+if(SBX_SHARED)
+  set(SBX_PAQUET_STATIQUE OFF)
 endif()
 configure_file(sandboxer-config.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/sandboxer-config.cmake @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sandboxer-config.cmake
