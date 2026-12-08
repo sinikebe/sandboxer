@@ -67,3 +67,7 @@ Le code interne des moteurs garde ses noms français (`common/sbx_interne.h`) ; 
 - Lire la grille recopie l’image (`read_materials`) ; pas encore de vue sans copie ni de liste des zones modifiées.
 - Pas encore de sauvegarde d’un monde, ni de table de matériaux par propriétés.
 - Pas encore de liaison Godot ni de construction MSVC.
+
+## Licence
+
+Sandboxer est sous licence MIT ([`LICENSE`](../LICENSE)). LiquidFun, embarqué dans `third_party/liquidfun/` et lié seulement par `liquidfun`, `cfd_dem` et `gic`, garde sa propre licence (zlib, [`third_party/liquidfun/LICENSE.txt`](third_party/liquidfun/LICENSE.txt)) : un jeu qui lie l’un de ces trois moteurs la joint à ses mentions.

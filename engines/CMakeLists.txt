@@ -180,3 +180,7 @@ configure_file(sandboxer-config.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/sandboxer-c
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sandboxer-config.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/sandboxer)
 install(DIRECTORY examples DESTINATION ${CMAKE_INSTALL_DATADIR}/sandboxer)
+# Licences : celle de Sandboxer (MIT) et celle de LiquidFun (zlib).
+install(FILES ../LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/sandboxer)
+install(FILES third_party/liquidfun/LICENSE.txt third_party/liquidfun/NOTICE
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/sandboxer/third_party/liquidfun)
