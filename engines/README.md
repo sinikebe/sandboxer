@@ -64,7 +64,7 @@ Le code interne des moteurs garde ses noms français (`common/sbx_interne.h`) ; 
 
 ## Limites connues
 
-- Le nombre de fils est commun au processus (`sbx_set_thread_count`), pas encore propre à chaque monde.
+- Le nombre de fils est commun au processus (`sbx_set_thread_count`), pas encore propre à chaque monde. En bibliothèques partagées, chaque moteur exporte ces deux fonctions ; le réglage est commun tant que les moteurs partagent la même bibliothèque OpenMP (sous Windows, ne pas la lier en statique dans chaque DLL si le jeu charge plusieurs moteurs).
 - Le socle GPU crée son propre contexte OpenGL ; il ne sait pas encore recevoir celui du jeu.
 - Lire la grille recopie l’image (`read_materials`) ; pas encore de vue sans copie ni de liste des zones modifiées.
 - Pas encore de sauvegarde d’un monde, ni de table de matériaux par propriétés.

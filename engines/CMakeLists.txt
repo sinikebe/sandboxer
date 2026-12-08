@@ -172,7 +172,9 @@ target_include_directories(sbx_liquidfun SYSTEM PUBLIC $<BUILD_INTERFACE:${SBX_L
 function(sbx_engine nom)
   cmake_parse_arguments(M "" "" "SOURCES;LIBS" ${ARGN})
   if(SBX_SHARED)
-    add_library(sandboxer_${nom} SHARED ${M_SOURCES})
+    # sbx_thread_count() et sbx_set_thread_count() font partie du contrat :
+    # chaque bibliothèque partagée de moteur les exporte elle-même.
+    add_library(sandboxer_${nom} SHARED ${M_SOURCES} common/threads.c)
   else()
     add_library(sandboxer_${nom} STATIC ${M_SOURCES})
   endif()
@@ -252,6 +254,7 @@ set(SBX_PAQUET_STATIQUE ON)
 if(SBX_SHARED)
   set(SBX_PAQUET_STATIQUE OFF)
 endif()
+string(REPLACE ";" " " SBX_PAQUET_MOTEURS "${SBX_ENGINES}")
 configure_file(sandboxer-config.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/sandboxer-config.cmake @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sandboxer-config.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/sandboxer)

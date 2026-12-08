@@ -20,3 +20,5 @@ if(@SBX_PAQUET_OPENMP@ AND NOT TARGET sandboxer::openmp)
   set_property(TARGET sandboxer::openmp PROPERTY INTERFACE_LINK_LIBRARIES "@SBX_PAQUET_OPENMP_LIBS@")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/sandboxer-targets.cmake")
+# Moteurs du paquet : une cible sandboxer::<nom> pour chacun.
+set(sandboxer_ENGINES @SBX_PAQUET_MOTEURS@)

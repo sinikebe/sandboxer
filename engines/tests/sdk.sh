@@ -24,6 +24,7 @@ essai() { # <nom> <dossier source> [options cmake]
 essai c "$ici/c" -DCMAKE_PREFIX_PATH="$statique"
 essai cxx "$ici/cxx" -DCMAKE_PREFIX_PATH="$statique"
 essai module "$ici/module" -DCMAKE_PREFIX_PATH="$statique"
+essai threads "$ici/threads" -DCMAKE_PREFIX_PATH="$statique"
 essai box2d "$ici/box2d" -DCMAKE_PREFIX_PATH="$statique"
 essai subdirectory "$ici/subdirectory" -DSBX_EXAMPLES=OFF
 essai subdirectory-c "$ici/subdirectory-c"
@@ -49,6 +50,7 @@ if [ $# -ge 2 ]; then
     essai c-partage "$ici/c" -DCMAKE_PREFIX_PATH="$partage"
     essai cxx-partage "$ici/cxx" -DCMAKE_PREFIX_PATH="$partage"
     essai box2d-partage "$ici/box2d" -DCMAKE_PREFIX_PATH="$partage"
+    essai threads-partage "$ici/threads" -DCMAKE_PREFIX_PATH="$partage"
     echo "== exports du paquet partagé"
     code=0
     for so in "$partage"/lib*/libsandboxer_*.so; do

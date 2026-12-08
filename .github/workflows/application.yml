@@ -201,6 +201,13 @@ jobs:
             -DSBX_SHARED=ON -DSBX_EXAMPLES=ON -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_SHARED_LINKER_FLAGS=-static
           cmake --build build-dll -j
           mkdir moteurs-dll && cp build-dll/*.dll build-dll/example-*.exe moteurs-dll/
+          # Paquet installé : un client C extérieur par moteur, qui appelle aussi
+          # sbx_thread_count() et sbx_set_thread_count().
+          cmake --install build-dll --prefix paquet-dll
+          cmake -S engines/tests/threads -B build-clients-dll -DCMAKE_TOOLCHAIN_FILE="$PWD/application/cmake/mingw-w64.cmake" \
+            -Dsandboxer_DIR="$PWD/paquet-dll/lib/cmake/sandboxer" -DCMAKE_EXE_LINKER_FLAGS=-static
+          cmake --build build-clients-dll -j
+          cp build-clients-dll/threads-*.exe moteurs-dll/
       - uses: actions/upload-artifact@v4
         with:
           name: windows-dll
@@ -230,11 +237,11 @@ jobs:
         with:
           name: windows-dll
           path: moteurs-dll
-      - name: Un exemple par moteur en DLL
+      - name: Un exemple et un client du paquet installé par moteur en DLL
         shell: bash
         run: |
           cd moteurs-dll
-          for exemple in example-*.exe; do ./"$exemple"; done
+          for exemple in example-*.exe threads-*.exe; do ./"$exemple"; done
 
   web:
     needs: preparer
