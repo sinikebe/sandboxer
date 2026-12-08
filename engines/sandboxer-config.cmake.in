@@ -13,14 +13,10 @@ if(@SBX_PAQUET_STATIQUE@)
   unset(sbx_langages)
 endif()
 if(@SBX_PAQUET_OPENMP@ AND NOT TARGET sandboxer::openmp)
-  # Une seule bibliothèque OpenMP sert aux sources C et C++ des moteurs : on la
-  # prend avec le langage que le projet hôte a activé, sans options de compilation.
-  find_dependency(OpenMP)
+  # Bibliothèque d'exécution OpenMP avec laquelle les moteurs ont été construits,
+  # liée par son nom. Le compilateur du projet hôte peut être un autre que celui
+  # du paquet et n'a pas besoin de savoir compiler OpenMP.
   add_library(sandboxer::openmp INTERFACE IMPORTED)
-  if(TARGET OpenMP::OpenMP_CXX)
-    set_property(TARGET sandboxer::openmp PROPERTY INTERFACE_LINK_LIBRARIES "$<LINK_ONLY:OpenMP::OpenMP_CXX>")
-  elseif(TARGET OpenMP::OpenMP_C)
-    set_property(TARGET sandboxer::openmp PROPERTY INTERFACE_LINK_LIBRARIES "$<LINK_ONLY:OpenMP::OpenMP_C>")
-  endif()
+  set_property(TARGET sandboxer::openmp PROPERTY INTERFACE_LINK_LIBRARIES "@SBX_PAQUET_OPENMP_LIBS@")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/sandboxer-targets.cmake")

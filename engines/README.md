@@ -45,7 +45,7 @@ cmake --install build --prefix <dossier>                # en-têtes, bibliothèq
 
 Dans un projet CMake : `add_subdirectory(engines)` ou, après installation, `find_package(sandboxer)`, puis `target_link_libraries(mon_jeu PRIVATE sandboxer::principal)`.
 
-Le projet hôte peut être en C seul, en C++ seul ou dans les deux langages. Les archives statiques sont compilées en code indépendant de la position : elles se lient aussi dans un module partagé, par exemple une extension Godot. `engines/tests/sdk.sh` vérifie ces cas contre un paquet installé.
+Le projet hôte peut être en C seul, en C++ seul ou dans les deux langages. Les archives statiques sont compilées en code indépendant de la position : elles se lient aussi dans un module partagé, par exemple une extension Godot. Le compilateur du jeu peut différer de celui du paquet (Clang avec un paquet construit par GCC) : le paquet lie par son nom la bibliothèque OpenMP avec laquelle il a été construit. Le Box2D de LiquidFun embarqué par `liquidfun`, `cfd_dem` et `gic` porte le préfixe `sbx_` sur tous ses noms (`third_party/liquidfun/sbx_prefix.h`, généré par `prefix.py`) : un jeu peut lier son propre Box2D dans le même programme. `engines/tests/sdk.sh` vérifie ces cas contre un paquet installé.
 
 Options : `SBX_OPENMP` (fils de calcul, activé), `SBX_SHARED` (bibliothèques partagées au lieu de statiques), `SBX_EXAMPLES`.
 

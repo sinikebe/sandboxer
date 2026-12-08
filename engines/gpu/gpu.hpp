@@ -15,6 +15,18 @@
 #pragma once
 #include <string>
 
+// Socle en bibliothèque partagée (SBX_SHARED) : fonctions et données que les
+// moteurs GPU et le banc y prennent. Sans effet en bibliothèque statique.
+#if defined(_WIN32) && defined(SBX_GPU_BUILDING_SHARED)
+#define SBX_GPU_API __declspec(dllexport)
+#elif defined(_WIN32) && defined(SBX_GPU_USING_SHARED)
+#define SBX_GPU_API __declspec(dllimport)
+#elif defined(__GNUC__)
+#define SBX_GPU_API __attribute__((visibility("default")))
+#else
+#define SBX_GPU_API
+#endif
+
 #if defined(__EMSCRIPTEN__)
 #include <GLES3/gl3.h>
 #else
@@ -149,7 +161,7 @@ struct SbxGl {
     // Facultative (OpenGL ES 3.0 ; OpenGL 4.3 sur Windows) : nulle si absente.
     void (SBX_GL_APPEL *InvalidateFramebuffer)(GLenum, GLsizei, const GLenum*);
 };
-extern SbxGl sbx_gl;
+extern SBX_GPU_API SbxGl sbx_gl;
 #define glGetError sbx_gl.GetError
 #define glGetString sbx_gl.GetString
 #define glGetStringi sbx_gl.GetStringi
@@ -204,15 +216,15 @@ extern SbxGl sbx_gl;
 namespace sbx::gpu {
 
 // Vrai si le contexte des moteurs existe (créé à la première demande).
-bool disponible();
+SBX_GPU_API bool disponible();
 // Nom du GPU et version d'OpenGL, ou raison de l'indisponibilité (ASCII).
-const char* description();
+SBX_GPU_API const char* description();
 // Vrai si le GPU sait écrire dans des textures de nombres flottants (LBM).
-bool flottants();
+SBX_GPU_API bool flottants();
 
 // Rend le contexte des moteurs courant ; rétablit le précédent à la fin.
 // Imbrication permise. Sans effet si le GPU est indisponible.
-class Session {
+class SBX_GPU_API Session {
 public:
     Session();
     ~Session();
@@ -227,10 +239,10 @@ private:
 // Compile un programme à partir du corps d'un fragment shader (GLSL ES 3.0,
 // sans ligne #version ni precision : elles sont ajoutées selon la plateforme).
 // La sortie se déclare « out vec4 couleur; ». Renvoie 0 en cas d'échec.
-GLuint programme(const char* fragment, std::string* erreur = nullptr);
+SBX_GPU_API GLuint programme(const char* fragment, std::string* erreur = nullptr);
 // Même chose avec un « vertex shader » fourni (corps GLSL ES 3.0), pour les
 // passes qui dessinent des points (dessinerPoints).
-GLuint programmePoints(const char* sommet, const char* fragment, std::string* erreur = nullptr);
+SBX_GPU_API GLuint programmePoints(const char* sommet, const char* fragment, std::string* erreur = nullptr);
 
 // Texture sans filtrage (lue par texelFetch) et son cadre de rendu.
 struct Cible {
@@ -246,32 +258,32 @@ struct Cible {
 // ENTIERS4 (isampler2D, tableaux d'entiers de 32 bits côté CPU) : deux fois
 // moins de mémoire à écrire par passe, pour des valeurs entre -32768 et 32767.
 enum Format { OCTETS4, FLOTTANTS4, ENTIERS4, ENTIER1, ENTIERS4_COURTS, ENTIERS2 };
-bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* pixels = nullptr);
-void detruireCible(Cible& c);
+SBX_GPU_API bool creerCible(Cible& c, int largeur, int hauteur, Format format, const void* pixels = nullptr);
+SBX_GPU_API void detruireCible(Cible& c);
 // Lie `texture` à l'unité `unite` et au sampler `nom` du programme courant.
-void lier(GLuint prog, const char* nom, int unite, GLuint texture);
+SBX_GPU_API void lier(GLuint prog, const char* nom, int unite, GLuint texture);
 // Dessine un triangle plein cadre dans `c` avec le programme courant.
-void dessiner(const Cible& c);
+SBX_GPU_API void dessiner(const Cible& c);
 // Dessine `n` points dans `c` avec le programme courant (programmePoints) : le
 // « vertex shader » place chaque point d'après gl_VertexID.
-void dessinerPoints(const Cible& c, int n);
+SBX_GPU_API void dessinerPoints(const Cible& c, int n);
 // Relit `c` en entier (4 octets, 4 flottants ou 4 entiers par pixel selon son format).
-void relire(const Cible& c, void* pixels);
+SBX_GPU_API void relire(const Cible& c, void* pixels);
 // Remplace le contenu de `c`.
-void ecrire(const Cible& c, const void* pixels);
+SBX_GPU_API void ecrire(const Cible& c, const void* pixels);
 
 // Mesure du temps de chaque passe (banc) : tant que le profil est actif,
 // dessiner() et dessinerPoints() attendent la carte avant et après la passe
 // et rangent la durée sous le nom du programme et la largeur de la cible. Les
 // pas sont alors bien plus lents : à n'activer que pour quelques pas.
 // nommer() donne un nom lisible à un programme (sinon « p<numéro> »).
-void nommer(GLuint prog, const char* nom);
-void profiler(bool actif);
+SBX_GPU_API void nommer(GLuint prog, const char* nom);
+SBX_GPU_API void profiler(bool actif);
 // « nom largeur : ms par pas (passes par pas) ; ... », du plus long au plus court.
-std::string profil(int pas);
+SBX_GPU_API std::string profil(int pas);
 // Sonde (banc) : coût réel d'une passe sur cette carte, mesuré sur 64 passes
 // enchaînées et attendues une seule fois, selon la taille de la cible, son
 // format et le nombre de lectures de texture. Calculée une fois ; vide sans GPU.
-const std::string& sonde();
+SBX_GPU_API const std::string& sonde();
 
 } // namespace sbx::gpu

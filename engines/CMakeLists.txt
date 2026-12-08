@@ -19,6 +19,12 @@ else()
   set(SBX_ENGINES_SEULS OFF)
   # Projet hôte en C++ seul ou en C seul : les moteurs ont des sources dans
   # les deux langages (common/threads.c, lbm/lbm.c).
+  get_property(sbx_langages GLOBAL PROPERTY ENABLED_LANGUAGES)
+  if(NOT "CXX" IN_LIST sbx_langages)
+    # Hôte en C seul : ses programmes sont liés par le compilateur C, à qui il
+    # faut donner la bibliothèque standard du C++ (voir sandboxer_common).
+    set(SBX_HOTE_SANS_CXX ON)
+  endif()
   enable_language(C)
   enable_language(CXX)
 endif()
@@ -86,6 +92,13 @@ target_link_libraries(sandboxer_common PUBLIC sandboxer_api)
 target_include_directories(sandboxer_common PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/common>)
 sbx_options(sandboxer_common)
+if(SBX_HOTE_SANS_CXX)
+  foreach(lib ${CMAKE_CXX_IMPLICIT_LINK_LIBRARIES})
+    if(lib MATCHES "^(stdc\\+\\+|c\\+\\+|c\\+\\+abi|supc\\+\\+)$")
+      target_link_libraries(sandboxer_common INTERFACE $<BUILD_INTERFACE:${lib}>)
+    endif()
+  endforeach()
+endif()
 if(SBX_OPENMP AND NOT EMSCRIPTEN)
   find_package(OpenMP)
   if(ANDROID)
@@ -98,12 +111,14 @@ if(SBX_OPENMP AND NOT EMSCRIPTEN)
     target_link_options(sandboxer_common INTERFACE -fopenmp)
   elseif(OpenMP_C_FOUND AND OpenMP_CXX_FOUND)
     # Dans le paquet installé, sandboxer::openmp (défini par
-    # sandboxer-config.cmake) apporte la seule bibliothèque OpenMP, trouvée
-    # avec le langage du projet hôte, qu'il soit en C, en C++ ou les deux.
+    # sandboxer-config.cmake) apporte la bibliothèque d'exécution OpenMP avec
+    # laquelle ces archives sont construites, par son nom : le compilateur du
+    # jeu n'a pas à savoir compiler OpenMP, ni à être celui du paquet.
     target_link_libraries(sandboxer_common PUBLIC
         $<BUILD_INTERFACE:OpenMP::OpenMP_C> $<BUILD_INTERFACE:OpenMP::OpenMP_CXX>
         $<INSTALL_INTERFACE:sandboxer::openmp>)
     set(SBX_PAQUET_OPENMP ON)
+    set(SBX_PAQUET_OPENMP_LIBS "${OpenMP_CXX_LIB_NAMES}")
   endif()
 endif()
 
@@ -122,8 +137,9 @@ target_link_libraries(sandboxer_gpu PUBLIC sandboxer_common)
 target_include_directories(sandboxer_gpu PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/gpu>)
 sbx_options(sandboxer_gpu)
 if(SBX_SHARED)
-  # Son interface C++ (gpu.hpp) est appelée par les moteurs : elle reste visible.
-  set_target_properties(sandboxer_gpu PROPERTIES CXX_VISIBILITY_PRESET default VISIBILITY_INLINES_HIDDEN OFF)
+  # Son interface C++ (gpu.hpp) est appelée par les moteurs et par le banc :
+  # SBX_GPU_API l'exporte de la bibliothèque et l'importe chez eux (DLL Windows).
+  target_compile_definitions(sandboxer_gpu PRIVATE SBX_GPU_BUILDING_SHARED INTERFACE SBX_GPU_USING_SHARED)
 endif()
 if(EMSCRIPTEN)
   target_link_options(sandboxer_gpu INTERFACE -sMAX_WEBGL_VERSION=2)
@@ -140,6 +156,15 @@ add_library(sbx_liquidfun STATIC ${SBX_LIQUIDFUN_SOURCES})
 set_target_properties(sbx_liquidfun PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Box2D reste privé : un jeu qui embarque son propre Box2D ne doit pas voir celui-ci.
 sbx_masquer(sbx_liquidfun)
+# La visibilité cachée ne suffit pas pour une archive statique liée dans le même
+# programme qu'un autre Box2D : tous les noms globaux du fournisseur reçoivent le
+# préfixe sbx_ (sbx_prefix.h, généré par prefix.py), dans ses sources et dans
+# les moteurs qui l'utilisent.
+if(MSVC)
+  target_compile_options(sbx_liquidfun PUBLIC "$<BUILD_INTERFACE:/FI${SBX_LIQUIDFUN_DIR}/sbx_prefix.h>")
+else()
+  target_compile_options(sbx_liquidfun PUBLIC "$<BUILD_INTERFACE:SHELL:-include ${SBX_LIQUIDFUN_DIR}/sbx_prefix.h>")
+endif()
 target_include_directories(sbx_liquidfun SYSTEM PUBLIC $<BUILD_INTERFACE:${SBX_LIQUIDFUN_DIR}>)
 
 # ---- Un moteur = une bibliothèque ----
