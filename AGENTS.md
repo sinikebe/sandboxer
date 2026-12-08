@@ -6,6 +6,16 @@ Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Mar
 
 - [Ingénieur performance](agents/ingenieur-performance.md)
 - [Reviewer](agents/reviewer.md)
+- [Arbitre](agents/arbitre.md)
+
+## Revue adversariale des modifications
+
+L’agent qui pilote la tâche réunit ses modifications et celles des auteurs délégués. Toute modification du dépôt, y compris de configuration ou de documentation, est relue avant livraison et chaque constat est arbitré. Sur les branches où un push publie un build, ces étapes précèdent le premier push qui contient la modification ou sa correction.
+
+1. Confie le diff complet et l’objectif du changement à un reviewer distinct des auteurs. Il cherche les défauts susceptibles de bloquer la livraison ou l’usage prévu.
+2. Transmets tous ses constats et le même diff (patch ou paire de révisions) à un arbitre distinct des auteurs et du reviewer. Pour chaque constat, l’arbitre vérifie les faits et motive sa décision de **corriger**, d’**ignorer** ou de **remonter à l’utilisateur**.
+3. Consigne chaque constat, sa décision et sa justification, y compris pour les constats ignorés. Si le changement est lié à une pull request, utilise sa relecture et reprends le fil existant s’il y en a un. Si la pull request est prévue, conserve ces éléments et publie-les dès son ouverture, même si le constat a déjà été traité. Pour un travail hors pull request, cherche l’issue qui traite du sujet et complète-la, ou crée-la. Garde une référence au diff examiné pour chaque tour de revue.
+4. Pour **corriger**, applique la correction, fais relire le diff obtenu et consigne le résultat de la vérification. Tout constat nouveau ou persistant repasse par l’arbitre et reçoit une décision consignée. Pour **remonter à l’utilisateur**, pose-lui la question et suspends la livraison de la partie qui dépend de sa réponse. Reporte sa réponse et la suite donnée au même endroit.
 
 ## Branches
 
@@ -58,7 +68,7 @@ Pour donner un avis sur une pull request, utilise une relecture GitHub (review) 
 
 - les remarques qui portent sur une ligne se placent sur cette ligne, avec une suggestion de code quand la correction tient en quelques lignes ;
 - la relecture se termine par un verdict : approbation, demande de changements, ou « commentaire » avec la conclusion écrite dans son texte ;
-- on répond à une remarque dans son fil, et on marque le fil comme résolu une fois la correction poussée.
+- on répond à une remarque dans son fil. Résous-le après avoir vérifié et poussé la correction, ou justifié la décision de l’ignorer. Garde un fil remonté à l’utilisateur ouvert jusqu’à sa réponse et au traitement qu’elle entraîne.
 
 Quand la relecture n’est pas possible, reviens au simple commentaire. C’est le cas quand GitHub refuse le verdict (il n’accepte ni approbation ni demande de changements de la part de l’auteur de la pull request, et les agents écrivent sous le compte de `sinikebe` : essaie alors la relecture de type « commentaire », qui garde les remarques sur les lignes), quand la remarque ne porte sur aucune ligne du diff (par exemple un échec de l’intégration continue), et sur une issue, qui n’a pas de relecture.
 
