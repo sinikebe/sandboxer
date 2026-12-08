@@ -1,6 +1,0 @@
-/* Généré par CMake à partir de application/moteurs.cmake. Ne pas modifier. */
-#include "sbx_moteur.h"
-@SBX_DECLARATIONS@
-const SbxMoteur *const sbx_moteurs[] = {
-@SBX_TABLE@};
-const int sbx_nb_moteurs = (int)(sizeof sbx_moteurs / sizeof sbx_moteurs[0]);

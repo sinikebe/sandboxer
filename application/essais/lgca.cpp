@@ -1,5 +1,5 @@
-#include "../../implementations/lgca-thermique/world.hpp"
-#include "../../implementations/multiphase/verify.hpp"
+#include "../../engines/lgca/world.hpp"
+#include "../../engines/multiphase/verify.hpp"
 #include "configuration.hpp"
 #include "scenes.hpp"
 

@@ -1,0 +1,24 @@
+# Paquet installé des moteurs de Sandboxer :
+#   find_package(sandboxer REQUIRED)
+#   target_link_libraries(mon_jeu PRIVATE sandboxer::principal)
+# Le projet hôte peut être en C seul, en C++ seul ou dans les deux langages.
+include(CMakeFindDependencyMacro)
+if(@SBX_PAQUET_STATIQUE@)
+  # Les archives statiques contiennent du C++ : l'édition de liens du projet
+  # hôte a besoin de l'éditeur de liens et de la bibliothèque standard du C++.
+  get_property(sbx_langages GLOBAL PROPERTY ENABLED_LANGUAGES)
+  if(NOT "CXX" IN_LIST sbx_langages)
+    enable_language(CXX)
+  endif()
+  unset(sbx_langages)
+endif()
+if(@SBX_PAQUET_OPENMP@ AND NOT TARGET sandboxer::openmp)
+  # Bibliothèque d'exécution OpenMP avec laquelle les moteurs ont été construits,
+  # liée par son nom. Le compilateur du projet hôte peut être un autre que celui
+  # du paquet et n'a pas besoin de savoir compiler OpenMP.
+  add_library(sandboxer::openmp INTERFACE IMPORTED)
+  set_property(TARGET sandboxer::openmp PROPERTY INTERFACE_LINK_LIBRARIES "@SBX_PAQUET_OPENMP_LIBS@")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/sandboxer-targets.cmake")
+# Moteurs du paquet : une cible sandboxer::<nom> pour chacun.
+set(sandboxer_ENGINES @SBX_PAQUET_MOTEURS@)

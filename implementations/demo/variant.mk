@@ -6,7 +6,10 @@ SDL_CFLAGS ?= $(shell pkg-config --cflags sdl2)
 SDL_LIBS ?= $(shell pkg-config --libs sdl2)
 
 COMMON = scene.cpp world.cpp $(EXTRA_SOURCES)
-HEADERS = scene.hpp world.hpp ../cpp-sdl2/world.hpp ../cpp-sdl2/sand-scene.hpp $(EXTRA_HEADERS)
+# world.{hpp,cpp} of cpp-sdl2 and vases-communicants and sim.h/surface.h relay files of engines/ (issue #72):
+# targets depend on the relayed files too.
+RELAYED = $(wildcard ../../engines/pixels/*/world.* ../../engines/common/blocks/*.h)
+HEADERS = scene.hpp world.hpp ../cpp-sdl2/world.hpp ../cpp-sdl2/sand-scene.hpp $(EXTRA_HEADERS) $(RELAYED)
 UI_HEADERS = ../demo/app.hpp ../cpp-sdl2/playback.hpp
 BUILD_RULES = Makefile ../demo/variant.mk
 APP = main.cpp $(COMMON)

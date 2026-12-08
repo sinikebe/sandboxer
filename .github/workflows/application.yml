@@ -92,6 +92,31 @@ jobs:
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene personnages --taille 320X180 --fils 1
           done
           ./build/sandboxer-banc --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+      - name: Chaque moteur est une bibliothèque utilisable seule (issue 72)
+        # engines/ construit sans l'application ; un programme C par moteur, lié à ce
+        # seul moteur, crée un monde et l'avance par le contrat public.
+        run: |
+          cmake -S engines -B build-engines
+          cmake --build build-engines -j
+          ctest --test-dir build-engines --output-on-failure
+          # Paquet des bibliothèques : en-têtes publics, une bibliothèque par moteur.
+          cmake --install build-engines --prefix paquet-engines/sandboxer-engines
+          cp engines/README.md paquet-engines/sandboxer-engines/
+          tar -C paquet-engines -czf sandboxer-engines-linux-x86_64.tar.gz sandboxer-engines
+      - name: Le paquet des moteurs s'utilise depuis un jeu (issue 72)
+        # Hôtes extérieurs construits contre le paquet installé : C seul, C++ seul,
+        # module partagé (extension native), jeu qui a son propre Box2D, jeu compilé
+        # par Clang ; hôtes C++ seul et C seul avec add_subdirectory.
+        # Paquet partagé : mêmes hôtes, et seuls les symboles du contrat sont exportés.
+        run: |
+          cmake -S application -B build-partage -DSBX_SHARED=ON -DSBX_COQUILLE=OFF
+          cmake --build build-partage -j --target sandboxer-banc
+          cmake --install build-partage --prefix paquet-partage
+          SBX_EXIGER_CLANG=1 engines/tests/sdk.sh paquet-engines/sandboxer-engines paquet-partage
+          # En mode partagé, le banc lit le profil des passes du moteur GPU qu'il mesure.
+          ./build-partage/sandboxer-banc --scenes chute --moteurs grille:gpu=oui \
+            --largeur 160 --hauteur 90 --echauffement 2 --mesures 5 | tee profil-partage.txt
+          grep -q "passePression" profil-partage.txt
       - name: Matrice du bouton Mesurer et de la CLI (issue 33)
         run: xvfb-run -a -s '-screen 0 1280x800x24' python3 application/essais/banc_interface.py build
       - name: Tests des moteurs Pixels et LBM
@@ -140,6 +165,7 @@ jobs:
             sandboxer-linux-x86_64.tar.gz
             sandboxer-linux-x86_64
             sandboxer-lanceur-linux-x86_64
+            sandboxer-engines-linux-x86_64.tar.gz
             banc-linux.txt
 
   windows:
@@ -167,6 +193,25 @@ jobs:
           cp build/sandboxer.exe sandboxer-windows-x86_64.exe
           cp build/sandboxer-banc.exe sandboxer-banc-windows-x86_64.exe
           cp build/sandboxer-lanceur.exe sandboxer-lanceur-windows-x86_64.exe
+      - name: Chaque moteur en DLL, avec le socle GPU partagé (issue 72)
+        # Les trois moteurs GPU prennent leurs fonctions et leurs données dans
+        # libsandboxer_gpu.dll ; les exemples sont lancés par le job windows-essai.
+        run: |
+          cmake -S engines -B build-dll -DCMAKE_TOOLCHAIN_FILE="$PWD/application/cmake/mingw-w64.cmake" \
+            -DSBX_SHARED=ON -DSBX_EXAMPLES=ON -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_SHARED_LINKER_FLAGS=-static
+          cmake --build build-dll -j
+          mkdir moteurs-dll && cp build-dll/*.dll build-dll/example-*.exe moteurs-dll/
+          # Paquet installé : un client C extérieur par moteur, qui appelle aussi
+          # sbx_thread_count() et sbx_set_thread_count().
+          cmake --install build-dll --prefix paquet-dll
+          cmake -S engines/tests/threads -B build-clients-dll -DCMAKE_TOOLCHAIN_FILE="$PWD/application/cmake/mingw-w64.cmake" \
+            -Dsandboxer_DIR="$PWD/paquet-dll/lib/cmake/sandboxer" -DCMAKE_EXE_LINKER_FLAGS=-static
+          cmake --build build-clients-dll -j
+          cp build-clients-dll/threads-*.exe moteurs-dll/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dll
+          path: moteurs-dll
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -188,6 +233,15 @@ jobs:
           ./sandboxer-banc-windows-x86_64.exe --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
           ./sandboxer-banc-windows-x86_64.exe --scenes personnages-temoin,personnages --largeur 144 --hauteur 81 --echauffement 160 --mesures 10 --fils 1
           SDL_VIDEODRIVER=dummy ./sandboxer-windows-x86_64.exe --smoke-test --scene personnages --taille 320X180 --fils 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-dll
+          path: moteurs-dll
+      - name: Un exemple et un client du paquet installé par moteur en DLL
+        shell: bash
+        run: |
+          cd moteurs-dll
+          for exemple in example-*.exe threads-*.exe; do ./"$exemple"; done
 
   web:
     needs: preparer
@@ -294,7 +348,7 @@ jobs:
       FICHIERS_BASE: >-
         sandboxer-linux-x86_64.tar.gz sandboxer-linux-x86_64 sandboxer-lanceur-linux-x86_64
         sandboxer-windows-x86_64.exe sandboxer-banc-windows-x86_64.exe sandboxer-lanceur-windows-x86_64.exe
-        sandboxer-web.zip historique.json
+        sandboxer-web.zip sandboxer-engines-linux-x86_64.tar.gz historique.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

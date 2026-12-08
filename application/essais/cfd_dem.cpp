@@ -1,5 +1,5 @@
-#include "../../implementations/cfd-dem/world.hpp"
-#include "../../implementations/multiphase/verify.hpp"
+#include "../../engines/cfd-dem/world.hpp"
+#include "../../engines/multiphase/verify.hpp"
 #include "scenes.hpp"
 #include "configuration.hpp"
 

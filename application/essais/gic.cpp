@@ -1,5 +1,5 @@
-#include "../../implementations/granule-in-cell/world.hpp"
-#include "../../implementations/multiphase/verify.hpp"
+#include "../../engines/gic/world.hpp"
+#include "../../engines/multiphase/verify.hpp"
 #include "scenes.hpp"
 
 namespace {

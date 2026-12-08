@@ -1,0 +1,345 @@
+#include "world.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
+namespace sandboxer {
+namespace {
+
+int checkedArea(int width, int height) {
+    if (width <= 0 || height <= 0 ||
+        width > (std::numeric_limits<int>::max() - 2) / height) {
+        throw std::invalid_argument("invalid world dimensions");
+    }
+    return width * height;
+}
+
+// Repeatable left/right tie-breaker, independent of traversal direction.
+int preferredSide(int index, std::uint32_t tick) {
+    std::uint32_t bits = static_cast<std::uint32_t>(index) + tick * 0x9e3779b9u;
+    bits ^= bits >> 16;
+    bits *= 0x85ebca6bu;
+    return (bits >> 31) ? 1 : -1;
+}
+
+} // namespace
+
+World::World(int width, int height)
+    : width_(width), height_(height),
+      materials_(checkedArea(width, height), Material::Air),
+      temperatures_(materials_.size()), humidity_(materials_.size()),
+      moved_(materials_.size()), active_(height, Span{width, -1}),
+      pending_(active_), surfaceActivity_(height, SurfaceActivity::Resting) {}
+
+int World::index(int x, int y) const {
+    if (x < 0 || x >= width_ || y < 0 || y >= height_) {
+        throw std::out_of_range("cell outside world");
+    }
+    return y * width_ + x;
+}
+
+Material World::at(int x, int y) const {
+    return materials_[index(x, y)];
+}
+
+State World::state(int x, int y) const {
+    const auto cell = index(x, y);
+    return {temperatures_[cell], humidity_[cell]};
+}
+
+void World::set(int x, int y, Material material, State state) {
+    const auto cell = index(x, y);
+    materials_[cell] = material;
+    temperatures_[cell] = state.temperature;
+    humidity_[cell] = state.humidity;
+    wake(x, y, x, y);
+}
+
+void World::wake(int minX, int minY, int maxX, int maxY) {
+    // A change can enable a move at either endpoint or any immediate neighbour.
+    const int left = std::max(0, minX - 1);
+    const int right = std::min(width_ - 1, maxX + 1);
+    const int top = std::max(0, minY - 1);
+    const int bottom = std::min(height_ - 1, maxY + 1);
+    for (int row = top; row <= bottom; ++row) {
+        surfaceActivity_[row] = std::max(surfaceActivity_[row], SurfaceActivity::Changed);
+        auto& span = pending_[row];
+        span.first = std::min(span.first, left);
+        span.last = std::max(span.last, right);
+    }
+}
+
+void World::exchange(int x, int y, int source, int dx, int dy) {
+    const int target = source + dy * width_ + dx;
+    std::swap(materials_[source], materials_[target]);
+    std::swap(temperatures_[source], temperatures_[target]);
+    std::swap(humidity_[source], humidity_[target]);
+    // The particle that moved is done for this step. The cell it left stays
+    // free when it now holds air: the particle above may fall into it in the
+    // same step, so a body of water or sand falls as one piece instead of
+    // leaving one row of air out of two (issue #44).
+    moved_[target] = stamp_;
+    if (materials_[source] != Material::Air) moved_[source] = stamp_;
+    changed_ = true;
+    wake(std::min(x, x + dx), y, std::max(x, x + dx), y + dy);
+}
+
+// Water with no air on one side of its row within a few cells, skipping sand
+// and water: a sealed column or a hole in a pile, not a stream in the air.
+bool World::confined(int cell) const {
+    const int x = cell % width_;
+    for (int s : {-1, 1}) {
+        bool air = false;
+        for (int d = 1; d <= 8; ++d) {
+            const int nx = x + s * d;
+            if (nx < 0 || nx >= width_) break;
+            const auto m = materials_[cell + s * d];
+            if (m == Material::Air) { air = true; break; }
+            if (m == Material::Rock) break;
+        }
+        if (!air) return true;
+    }
+    return false;
+}
+
+// Lowest free cell on the surface of the water body around column tx, where
+// the water a grain displaces at (tx, ty) goes (issue #14). Real water spreads
+// the displaced volume over its whole surface at once; here it lands on the
+// lowest point of the surface within kSurfaceReach columns, the nearest one on
+// a tie, so a steady stream raises the pool layer by layer instead of piling
+// a cone around the stream. The walk follows the top water row column by
+// column and crosses at most three columns of sand (the stream itself).
+// Returns -1 when the water has no surface nearby (enclosed water).
+int World::surfaceSpot(int tx, int ty, int first) const {
+    constexpr int kSurfaceReach = 512, kStreamSand = 16;
+    if (surfaceBudget_ <= 0) return -1;
+    const auto at = [&](int c, int r) { return materials_[r * width_ + c]; };
+    int top = ty;
+    while (top > 0 && at(tx, top - 1) == Material::Water) --top;
+    int best = -1, bestRow = -1;
+    int row[2] = {top, top}, sand[2] = {0, 0};
+    bool open[2] = {true, true};
+    for (int d = 1; d <= kSurfaceReach && (open[0] || open[1]); ++d) {
+        for (int k = 0; k < 2; ++k) {
+            if (!open[k]) continue;
+            if (--surfaceBudget_ < 0) return -1;
+            const int s = k == 0 ? first : -first;
+            const int c = tx + s * d;
+            if (c < 0 || c >= width_) { open[k] = false; continue; }
+            int r = row[k];
+            const auto m = at(c, r);
+            if (m == Material::Sand) {
+                // Stream or grain inside the water: cross it, keep the row.
+                if (++sand[k] > kStreamSand) open[k] = false;
+                continue;
+            }
+            sand[k] = 0;
+            if (m == Material::Water) {
+                while (r > 0 && at(c, r - 1) == Material::Water) --r;
+            } else if (m == Material::Air) {
+                // Down to the water, through the rows of a stream that falls
+                // in bands (at most kStreamSand cells of sand); else the shore.
+                int crossed = 0;
+                while (r + 1 < height_ && (at(c, r + 1) == Material::Air ||
+                                           (at(c, r + 1) == Material::Sand && ++crossed <= kStreamSand))) ++r;
+                if (r + 1 >= height_ || at(c, r + 1) != Material::Water) { open[k] = false; continue; }  // shore
+                ++r;
+            } else {
+                open[k] = false;  // rock
+                continue;
+            }
+            row[k] = r;
+            if (r > 0 && at(c, r - 1) == Material::Air && moved_[(r - 1) * width_ + c] != stamp_ && r > bestRow) {
+                bestRow = r;
+                best = (r - 1) * width_ + c;
+            }
+        }
+    }
+    return best;
+}
+
+// Sand entering water (issue #14). When the cell the grain leaves still touches
+// the water body, the water rises into it. Otherwise that cell is in the air,
+// for instance inside a falling stream: lifting the water there would let the
+// next grain lift it again, step after step, up the whole stream. The water
+// goes instead to the lowest point of its surface nearby (surfaceSpot), or else
+// to a free cell beside the one it leaves or beside the grain. With no free cell, confined water rises as before; water caught in a
+// stream waits for this step.
+void World::sink(int x, int y, int source, int dx) {
+    const int target = source + width_ + dx;
+    const auto water = [&](int cell) { return materials_[cell] == Material::Water; };
+    // Under water the grain's column above it reaches water before air (sand
+    // pile, stream inside the pool): there the freed cell must refill with
+    // water, not leave an air bubble. A wide brush pours a dense stream, many
+    // cells of sand above the surface: 64 cells of sand count as a stream
+    // (the scan stops there, each cell being on another row of memory).
+    bool underWater = false;
+    for (int r = y - 1; r >= 0 && r >= y - 64; --r) {
+        const auto m = materials_[r * width_ + x];
+        if (m == Material::Air) break;
+        if (m != Material::Sand) { underWater = true; break; }
+    }
+    if (underWater) {
+        exchange(x, y, source, dx, 1);
+        return;
+    }
+    // The lowest point of the surface first, if it is not above the grain:
+    // even with water beside the grain (a wide stream lets water into its
+    // gaps), raising that water would let the next grains carry it up.
+    const int tx = x + dx;
+    const int side = preferredSide(target, tick_);
+    int aside = surfaceSpot(tx, y + 1, side);
+    if (aside >= 0 && aside / width_ < y) aside = -1;
+    if (aside < 0 && ((x > 0 && water(source - 1)) || (x + 1 < width_ && water(source + 1)))) {
+        exchange(x, y, source, dx, 1);
+        return;
+    }
+    if (aside < 0) for (int cell : {target, source}) {
+        const int cx = cell == target ? tx : x;
+        for (int s : {side, -side}) {
+            if (cx + s < 0 || cx + s >= width_ || cell + s == source || cell + s == target) continue;
+            if (materials_[cell + s] == Material::Air && moved_[cell + s] != stamp_) {
+                aside = cell + s;
+                break;
+            }
+        }
+        if (aside >= 0) break;
+    }
+    if (aside < 0) {
+        if (confined(target)) {
+            // A sealed column or a hole in a sand pile: the water can only
+            // rise into the freed cell.
+            exchange(x, y, source, dx, 1);
+        } else {
+            wake(x, y, x, y);  // inside a stream: try again next step
+        }
+        return;
+    }
+    // Rotate the three cells; each keeps its temperature and humidity.
+    const int ax = aside % width_, ay = aside / width_;
+    materials_[aside] = Material::Water;
+    std::swap(temperatures_[aside], temperatures_[target]);
+    std::swap(humidity_[aside], humidity_[target]);
+    materials_[target] = Material::Sand;
+    std::swap(temperatures_[target], temperatures_[source]);
+    std::swap(humidity_[target], humidity_[source]);
+    materials_[source] = Material::Air;
+    moved_[aside] = moved_[target] = moved_[source] = stamp_;
+    changed_ = true;
+    wake(std::min(x, tx) - 1, y, std::max(x, tx) + 1, y + 1);
+    wake(ax, ay, ax, ay);
+    surfaceActivity_[ay] = SurfaceActivity::Flowing;
+}
+
+void World::update(int x, int y, int source) {
+    const auto material = materials_[source];
+    if (material == Material::Air || material == Material::Rock || moved_[source] == stamp_) {
+        return;
+    }
+    if (y + 1 < height_) {
+        const int below = source + width_;
+        if (materials_[below] < material && moved_[below] != stamp_) {
+            if (material == Material::Sand && materials_[below] == Material::Water) sink(x, y, source, 0);
+            else exchange(x, y, source, 0, 1);
+            return;
+        }
+        const int side = preferredSide(source, tick_);
+        for (int dx : {side, -side}) {
+            if (x + dx < 0 || x + dx >= width_) {
+                continue;
+            }
+            // Two touching wall corners seal a diagonal gap.
+            if (materials_[below] == Material::Rock && materials_[source + dx] == Material::Rock) continue;
+            if (materials_[below + dx] < material && moved_[below + dx] != stamp_) {
+                if (material == Material::Sand && materials_[below + dx] == Material::Water) sink(x, y, source, dx);
+                else exchange(x, y, source, dx, 1);
+                return;
+            }
+        }
+    }
+}
+
+// Follow a free surface horizontally only when it leads to a lower cell.
+// Walk one pixel toward the nearest drop. Flat water remains at rest.
+void World::levelRow(int y) {
+    const int row = y * width_;
+    for (int x = 0; x < width_; ++x) {
+        const int source = row + x;
+        if (materials_[source] != Material::Water || moved_[source] == stamp_) continue;
+        if (materials_[source + width_] == Material::Air) continue;
+        if (y > 0 && materials_[source - width_] != Material::Air) continue;
+
+        const int first = preferredSide(source, tick_);
+        int bestDirection = 0;
+        int bestDistance = width_;
+        for (int direction : {first, -first}) {
+            for (int distance = 1; distance < bestDistance; ++distance) {
+                const int next = x + distance * direction;
+                if (next < 0 || next >= width_) break;
+                const int terrace = row + next;
+                if (materials_[terrace] != Material::Air || moved_[terrace] == stamp_) break;
+                const int drop = terrace + width_;
+                if (materials_[drop] == Material::Air && moved_[drop] != stamp_) {
+                    bestDirection = direction;
+                    bestDistance = distance;
+                    break;
+                }
+            }
+        }
+        if (bestDirection != 0) {
+            exchange(x, y, source, bestDirection, bestDistance == 1 ? 1 : 0);
+            surfaceActivity_[y] = SurfaceActivity::Flowing;
+        }
+    }
+}
+
+bool World::copyLastMoveMask(std::vector<std::uint8_t>& mask) const {
+    mask.resize(moved_.size());
+    bool any = false;
+    for (std::size_t i = 0; i < mask.size(); ++i) {
+        mask[i] = stamp_ != 0 && moved_[i] == stamp_;
+        any |= mask[i] != 0;
+    }
+    return any;
+}
+
+void World::step() {
+    ++tick_;
+    changed_ = false;
+    surfaceBudget_ = 16L * width_;
+    if (++stamp_ == 0) {
+        std::fill(moved_.begin(), moved_.end(), 0);
+        ++stamp_;
+    }
+    active_.swap(pending_);
+    std::fill(pending_.begin(), pending_.end(), Span{width_, -1});
+    // Recheck flowing terraces each tick. Stagger newly disturbed rows across
+    // four ticks to amortise scans, and leave stable rows asleep.
+    for (int y = 0; y < height_ - 1; ++y) {
+        const auto activity = surfaceActivity_[y];
+        if (activity == SurfaceActivity::Flowing ||
+            (activity == SurfaceActivity::Changed && y % 4 == static_cast<int>(tick_ % 4))) {
+            surfaceActivity_[y] = SurfaceActivity::Resting;
+            levelRow(y);
+        }
+    }
+    for (int y = height_ - 1; y >= 0; --y) {
+        const auto span = active_[y];
+        if (span.first > span.last) {
+            continue;
+        }
+        const int row = y * width_;
+        if ((tick_ + y) % 2 == 0) {
+            for (int x = span.first; x <= span.last; ++x) {
+                update(x, y, row + x);
+            }
+        } else {
+            for (int x = span.last; x >= span.first; --x) {
+                update(x, y, row + x);
+            }
+        }
+    }
+}
+
+} // namespace sandboxer
