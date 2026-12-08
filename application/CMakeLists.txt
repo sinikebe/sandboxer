@@ -138,12 +138,17 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
   target_link_libraries(essai-impermeabilite PRIVATE sbx_moteurs)
   add_test(NAME impermeabilite COMMAND essai-impermeabilite)
   add_executable(essai-lf-u essais/lf-u.cpp)
-  target_link_libraries(essai-lf-u PRIVATE sbx_moteurs)
+  # Ces essais construisent le monde LiquidFun lui-même : ils prennent le Box2D
+  # embarqué (en-têtes et préfixage des noms), que les moteurs gardent privé.
+  target_link_libraries(essai-lf-u PRIVATE sbx_moteurs sbx_liquidfun)
   add_test(NAME lf-u COMMAND essai-lf-u)
   # Essais propres à un moteur (ils construisent directement son monde).
   foreach(id principal mpm lf cfd_dem gic lgca)
     add_executable(essai-${id} essais/${id}.cpp)
     target_link_libraries(essai-${id} PRIVATE sbx_moteurs)
+    if(id MATCHES "^(lf|cfd_dem|gic)$")
+      target_link_libraries(essai-${id} PRIVATE sbx_liquidfun)
+    endif()
     add_test(NAME ${id} COMMAND essai-${id})
   endforeach()
 endif()

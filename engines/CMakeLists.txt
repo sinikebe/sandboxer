@@ -94,7 +94,7 @@ target_include_directories(sandboxer_common PUBLIC
 sbx_options(sandboxer_common)
 if(SBX_HOTE_SANS_CXX)
   foreach(lib ${CMAKE_CXX_IMPLICIT_LINK_LIBRARIES})
-    if(lib MATCHES "^(stdc\\+\\+|c\\+\\+|c\\+\\+abi|supc\\+\\+)$")
+    if(lib MATCHES "^(stdc\\+\\+|c\\+\\+|c\\+\\+abi|supc\\+\\+|m)$")
       target_link_libraries(sandboxer_common INTERFACE $<BUILD_INTERFACE:${lib}>)
     endif()
   endforeach()
@@ -163,7 +163,7 @@ sbx_masquer(sbx_liquidfun)
 if(MSVC)
   target_compile_options(sbx_liquidfun PUBLIC "$<BUILD_INTERFACE:/FI${SBX_LIQUIDFUN_DIR}/sbx_prefix.h>")
 else()
-  target_compile_options(sbx_liquidfun PUBLIC "$<BUILD_INTERFACE:SHELL:-include ${SBX_LIQUIDFUN_DIR}/sbx_prefix.h>")
+  target_compile_options(sbx_liquidfun PUBLIC "$<BUILD_INTERFACE:SHELL:-include \"${SBX_LIQUIDFUN_DIR}/sbx_prefix.h\">")
 endif()
 target_include_directories(sbx_liquidfun SYSTEM PUBLIC $<BUILD_INTERFACE:${SBX_LIQUIDFUN_DIR}>)
 
@@ -177,7 +177,10 @@ function(sbx_engine nom)
     add_library(sandboxer_${nom} STATIC ${M_SOURCES})
   endif()
   add_library(sandboxer::${nom} ALIAS sandboxer_${nom})
-  target_link_libraries(sandboxer_${nom} PUBLIC sandboxer_common ${M_LIBS})
+  # Les bibliothèques propres au moteur (Box2D embarqué, socle GPU) restent
+  # privées : leurs options de compilation, dont le préfixage des noms de
+  # Box2D, ne doivent pas atteindre les sources du jeu.
+  target_link_libraries(sandboxer_${nom} PUBLIC sandboxer_common PRIVATE ${M_LIBS})
   sbx_options(sandboxer_${nom})
   if(SBX_SHARED AND UNIX AND NOT APPLE)
     # Les moteurs GPU retrouvent libsandboxer_gpu.so à côté d'eux.

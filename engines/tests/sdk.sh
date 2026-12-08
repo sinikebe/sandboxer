@@ -2,7 +2,8 @@
 # Vérifie le paquet des moteurs comme un jeu l'utilise (issue 72) :
 #   - hôte en C seul, hôte en C++ seul et module partagé, contre le paquet installé ;
 #   - jeu qui a son propre Box2D, jeu compilé par Clang ;
-#   - hôtes en C++ seul et en C seul qui ajoutent engines/ par add_subdirectory ;
+#   - hôtes en C++ seul et en C seul (les 12 moteurs) qui ajoutent engines/ par
+#     add_subdirectory, et jeu avec son propre Box2D depuis un chemin avec une espace ;
 #   - paquet partagé : seuls les symboles du contrat (sbx_*) sont exportés.
 # Usage : engines/tests/sdk.sh <paquet statique installé> [<paquet partagé installé>]
 set -eu
@@ -26,6 +27,11 @@ essai module "$ici/module" -DCMAKE_PREFIX_PATH="$statique"
 essai box2d "$ici/box2d" -DCMAKE_PREFIX_PATH="$statique"
 essai subdirectory "$ici/subdirectory" -DSBX_EXAMPLES=OFF
 essai subdirectory-c "$ici/subdirectory-c"
+# Même intégration par les sources depuis un chemin qui contient une espace,
+# avec un jeu qui a son propre Box2D.
+mkdir "$travail/avec espace"
+cp -r "$ici/.." "$travail/avec espace/engines"
+essai subdirectory-box2d "$travail/avec espace/engines/tests/subdirectory-box2d"
 # Jeu compilé par un autre compilateur que celui du paquet (Clang, sans son OpenMP).
 if command -v clang++ > /dev/null && command -v clang > /dev/null; then
     essai cxx-clang "$ici/cxx" -DCMAKE_PREFIX_PATH="$statique" -DCMAKE_CXX_COMPILER=clang++
