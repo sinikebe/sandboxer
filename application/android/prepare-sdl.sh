@@ -7,7 +7,14 @@ mkdir -p vendor
 if [ -f "vendor/SDL2-$version/CMakeLists.txt" ]; then exit 0; fi
 temp=$(mktemp -d vendor/.sdl.XXXXXX)
 trap 'rm -rf "$temp"' EXIT
-curl --fail --location --retry 3 "https://www.libsdl.org/release/SDL2-$version.tar.gz" -o "$temp/sdl.tar.gz"
+# Both official release hosts serve the same archive, verified below.
+archive="SDL2-$version.tar.gz"
+download() {
+    curl --fail --location --silent --show-error --connect-timeout 10 --max-time 120 \
+        --retry 1 "$1" -o "$temp/sdl.tar.gz"
+}
+download "https://github.com/libsdl-org/SDL/releases/download/release-$version/$archive" ||
+    download "https://www.libsdl.org/release/$archive"
 if command -v sha256sum >/dev/null; then
     actual=$(sha256sum "$temp/sdl.tar.gz" | cut -d' ' -f1)
 else

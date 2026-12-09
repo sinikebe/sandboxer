@@ -58,55 +58,40 @@ if(fichier_historique AND EXISTS "${fichier_historique}")
 endif()
 configure_file(moteurs/historique.c.in ${CMAKE_BINARY_DIR}/genere/historique.c @ONLY)
 
-# ---- Registre des moteurs (moteurs.cmake) ----
+# ---- Moteurs : une bibliothèque par moteur, dans engines/ (issue #72) ----
+add_subdirectory(../engines ${CMAKE_BINARY_DIR}/engines)
+
+# ---- Registre des moteurs livrés (moteurs.cmake) ----
 include(moteurs.cmake)
-set(SBX_SOURCES_MOTEURS "")
-set(SBX_DECLARATIONS "")
+set(SBX_INCLUSIONS "")
+set(SBX_REMPLISSAGE "")
 set(SBX_TABLE "")
-list(LENGTH SBX_MOTEURS n)
-math(EXPR dernier "${n} - 1")
-foreach(i RANGE 0 ${dernier} 2)
-  math(EXPR j "${i} + 1")
-  list(GET SBX_MOTEURS ${i} id)
-  list(GET SBX_MOTEURS ${j} src)
-  list(APPEND SBX_SOURCES_MOTEURS ${src})
-  string(APPEND SBX_DECLARATIONS "extern const SbxMoteur sbx_moteur_${id};\n")
-  string(APPEND SBX_TABLE "    &sbx_moteur_${id},\n")
+set(SBX_BIBLIOTHEQUES "")
+list(LENGTH SBX_MOTEURS SBX_NOMBRE)
+set(i 0)
+foreach(nom ${SBX_MOTEURS})
+  list(APPEND SBX_BIBLIOTHEQUES sandboxer::${nom})
+  string(APPEND SBX_INCLUSIONS "#include <sandboxer/${nom}.h>\n")
+  string(APPEND SBX_REMPLISSAGE "        ok &= sbx::Adaptateur<&sbx_${nom}_engine>::remplir(tables[i++]);\n")
+  string(APPEND SBX_TABLE "    &tables[${i}],\n")
+  math(EXPR i "${i} + 1")
 endforeach()
-configure_file(moteurs/registre.c.in ${CMAKE_BINARY_DIR}/genere/registre.c @ONLY)
+configure_file(moteurs/registre.cpp.in ${CMAKE_BINARY_DIR}/genere/registre.cpp @ONLY)
 
-set(SBX_SOURCES_IMPLEMENTATIONS
-    ../implementations/cpp-sdl2/world.cpp
-    ../implementations/margolus-etat/world.cpp
-    ../implementations/vases-communicants/world.cpp)
-list(APPEND SBX_SOURCES_IMPLEMENTATIONS
-    ../implementations/flux-tuile/world.cpp
-    ../implementations/flux-tuile/packed_world.cpp)
-
+# Ce qui appartient à l'application : registre, scènes, personnages,
+# configurations et banc de mesure. Les moteurs viennent de engines/.
 add_library(sbx_moteurs STATIC
-    ${SBX_SOURCES_MOTEURS} ${SBX_SOURCES_IMPLEMENTATIONS}
-    moteurs/scenes.cpp moteurs/banc.cpp moteurs/fils.c
-    ${CMAKE_BINARY_DIR}/genere/registre.c ${CMAKE_BINARY_DIR}/genere/historique.c)
+    moteurs/personnages.cpp moteurs/scenes.cpp moteurs/configuration.cpp moteurs/banc.cpp
+    ${CMAKE_BINARY_DIR}/genere/registre.cpp ${CMAKE_BINARY_DIR}/genere/historique.c)
+target_link_libraries(sbx_moteurs PUBLIC ${SBX_BIBLIOTHEQUES} sandboxer::gpu)
 target_include_directories(sbx_moteurs PUBLIC moteurs ${CMAKE_BINARY_DIR}/genere)
 if(MSVC)
   target_compile_options(sbx_moteurs PRIVATE /O2)
 else()
   target_compile_options(sbx_moteurs PRIVATE -O3 -Wall -Wno-unknown-pragmas -Wno-unused-function)
 endif()
-
-if(SBX_OPENMP AND NOT EMSCRIPTEN)
-  find_package(OpenMP)
-  if(ANDROID)
-    # NDK : libomp liée en statique dans libmain.so, rien à embarquer à côté.
-    target_compile_options(sbx_moteurs PUBLIC -fopenmp)
-    target_link_options(sbx_moteurs INTERFACE -fopenmp -static-openmp)
-  elseif(WIN32 AND NOT MSVC AND OpenMP_CXX_FOUND)
-    # FindOpenMP désigne libgomp.dll.a ; -fopenmp au lien avec -static prend libgomp.a.
-    target_compile_options(sbx_moteurs PUBLIC -fopenmp)
-    target_link_options(sbx_moteurs INTERFACE -fopenmp)
-  elseif(OpenMP_C_FOUND AND OpenMP_CXX_FOUND)
-    target_link_libraries(sbx_moteurs PUBLIC OpenMP::OpenMP_C OpenMP::OpenMP_CXX)
-  endif()
+if(EMSCRIPTEN)
+  target_compile_options(sbx_moteurs PRIVATE -fexceptions)
 endif()
 
 # Windows : un seul exécutable, sans DLL de MinGW ni de libgomp à côté.
@@ -131,6 +116,42 @@ add_executable(sandboxer-banc banc_cli.cpp)
 target_link_libraries(sandboxer-banc PRIVATE sbx_moteurs)
 add_executable(sandboxer-regression regression_cli.cpp)
 target_link_libraries(sandboxer-regression PRIVATE sbx_moteurs)
+add_executable(sandboxer-empreintes empreintes_cli.cpp)
+target_link_libraries(sandboxer-empreintes PRIVATE sbx_moteurs)
+
+# Essais physiques propres à chaque moteur enregistré.
+include(CTest)
+if(BUILD_TESTING AND NOT EMSCRIPTEN)
+  add_executable(essai-confluence essais/confluence.cpp)
+  target_link_libraries(essai-confluence PRIVATE sbx_moteurs)
+  add_test(NAME confluence COMMAND essai-confluence)
+  add_executable(essai-volumes essais/volumes.cpp)
+  target_link_libraries(essai-volumes PRIVATE sbx_moteurs)
+  # Les configurations avec le réglage gpu en marche sont longues en rendu
+  # logiciel : l'intégration continue les lance à part (essai-volumes --exiger-gpu).
+  add_test(NAME volumes COMMAND essai-volumes --sans-gpu)
+  add_executable(essai-personnages essais/personnages.cpp)
+  target_link_libraries(essai-personnages PRIVATE sbx_moteurs)
+  add_test(NAME personnages COMMAND essai-personnages)
+  add_test(NAME personnages-progression COMMAND essai-personnages --progression)
+  add_executable(essai-impermeabilite essais/impermeabilite.cpp)
+  target_link_libraries(essai-impermeabilite PRIVATE sbx_moteurs)
+  add_test(NAME impermeabilite COMMAND essai-impermeabilite)
+  add_executable(essai-lf-u essais/lf-u.cpp)
+  # Ces essais construisent le monde LiquidFun lui-même : ils prennent le Box2D
+  # embarqué (en-têtes et préfixage des noms), que les moteurs gardent privé.
+  target_link_libraries(essai-lf-u PRIVATE sbx_moteurs sbx_liquidfun)
+  add_test(NAME lf-u COMMAND essai-lf-u)
+  # Essais propres à un moteur (ils construisent directement son monde).
+  foreach(id principal mpm lf cfd_dem gic lgca)
+    add_executable(essai-${id} essais/${id}.cpp)
+    target_link_libraries(essai-${id} PRIVATE sbx_moteurs)
+    if(id MATCHES "^(lf|cfd_dem|gic)$")
+      target_link_libraries(essai-${id} PRIVATE sbx_liquidfun)
+    endif()
+    add_test(NAME ${id} COMMAND essai-${id})
+  endforeach()
+endif()
 
 # ---- Coquille SDL2 ----
 if(SBX_COQUILLE)

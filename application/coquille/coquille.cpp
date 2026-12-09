@@ -12,8 +12,11 @@
 
 #include "interface.hpp"
 #include "banc.hpp"
+#include "configuration.hpp"
+#include "gpu.hpp"
 #include "version.h"
 #include "scenes.hpp"
+#include "silhouettes.hpp"
 #include "../../implementations/cpp-sdl2/playback.hpp"
 #ifndef __EMSCRIPTEN__
 #include "../lanceur/systeme.hpp"
@@ -125,7 +128,26 @@ struct Palette {
     }
 };
 
-void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w, int h, const Palette& pal) {
+// Vue de dessus : la nuance du moteur assombrit la couleur du matériau (eau
+// profonde plus sombre, terrain haut plus clair).
+void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& nuances, int w, int h) {
+    static const int base[4][3] = {{150, 140, 120}, {70, 170, 215}, {226, 184, 120}, {110, 118, 114}};
+    void* pixels = nullptr;
+    int pitch = 0;
+    if (SDL_LockTexture(tex, nullptr, &pixels, &pitch) < 0) throw erreurSdl("Texture");
+    for (int y = 0; y < h; ++y) {
+        auto* out = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(pixels) + y * pitch);
+        for (int x = 0; x < w; ++x) {
+            const std::size_t i = std::size_t(y) * w + x;
+            const int* c = base[m[i] & 3];
+            const int n = nuances[i];
+            out[x] = rgb(c[0] * n / 255, c[1] * n / 255, c[2] * n / 255);
+        }
+    }
+    SDL_UnlockTexture(tex);
+}
+
+void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w, int h, const Palette& pal, const sbx::Personnages& personnages) {
     void* pixels = nullptr;
     int pitch = 0;
     if (SDL_LockTexture(tex, nullptr, &pixels, &pitch) < 0) throw erreurSdl("Texture");
@@ -138,6 +160,7 @@ void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w,
             switch (c[x]) {
             case SBX_AIR: out[x] = tons.air; break;
             case SBX_EAU: out[x] = y > 0 && c[x - w] == SBX_AIR ? 0xffa9e1d7 : tons.eau; break;
+            case SBX_CORPS: out[x] = 0xff545d63; break;
             case SBX_ROCHE: out[x] = (y == 0 || c[x - w] != SBX_ROCHE) ? 0xff84918b : 0xff4f5c58; break;
             default: {
                 std::uint32_t bruit = graineLigne ^ (std::uint32_t(x) * 2246822519u);
@@ -147,6 +170,7 @@ void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w,
             }
         }
     }
+    dessinerPersonnages(pixels, pitch, w, h, personnages);
     SDL_UnlockTexture(tex);
 }
 
@@ -171,16 +195,11 @@ struct Tailles { int w, h; const char* libelle; };
 constexpr Tailles tailles[] = {
     {320, 180, "320X180"}, {640, 360, "640X360"}, {960, 540, "960X540"}, {1920, 1080, "1920X1080"}};
 
-const SbxMoteur* trouverMoteur(const std::string& id) {
-    for (int i = 0; i < sbx_nb_moteurs; ++i) if (id == sbx_moteurs[i]->id) return sbx_moteurs[i];
-    return nullptr;
-}
-
 // ---- Application ----
 class Coquille {
 public:
-    Coquille(int moteur, int scene, int taille, bool fumee, bool aPropos = false)
-        : moteur_(moteur), scene_(scene), taille_(taille), fumee_(fumee), camera_(1, 1) {
+    Coquille(sbx::Configuration config, int scene, int taille, bool fumee, bool aPropos = false)
+        : config_(std::move(config)), scene_(scene), taille_(taille), fumee_(fumee), camera_(1, 1) {
         aPropos_ = aPropos;
         deplie_ = aPropos ? 0 : -1;
         fenetre_.reset(SDL_CreateWindow("Sandboxer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 760,
@@ -194,7 +213,7 @@ public:
         chargerScene();
         precedent_ = SDL_GetPerformanceCounter();
     }
-    ~Coquille() { if (monde_) moteur().detruire(monde_); }
+    ~Coquille() { if (monde_) moteurMonde_->detruire(monde_); }
 
     // Une image. Renvoie faux pour quitter.
     bool image();
@@ -206,22 +225,41 @@ private:
         void operator()(SDL_Texture* t) const { SDL_DestroyTexture(t); }
     };
 
-    const SbxMoteur& moteur() const { return *sbx_moteurs[moteur_]; }
+    const SbxMoteur& moteur() const { return *config_.moteur; }
     int largeur() const { return tailles[taille_].w; }
     int hauteur() const { return tailles[taille_].h; }
 
     void chargerScene() {
-        int modePrecedent = monde_ && moteur().mode ? moteur().mode(monde_, -1) : -1;
-        if (monde_) { sbx_moteurs[ancienMoteur_]->detruire(monde_); monde_ = nullptr; }
+        // Le monde est recréé avec les réglages courants : ceux fixés à la
+        // création prennent effet ici, ceux modifiés à chaud sont conservés.
+        if (monde_) { moteurMonde_->detruire(monde_); monde_ = nullptr; }
         const auto& def = sbx::scenes()[std::size_t(scene_)];
         const sbx::Scene s = sbx::construireScene(def, largeur(), hauteur(), graine_);
         const SbxScene contrat = s.contrat();
-        monde_ = moteur().creer(&contrat);
-        ancienMoteur_ = moteur_;
+        personnages_.charger(contrat);
+        monde_ = config_.creer(contrat);
+        moteurMonde_ = config_.moteur;
         avertissement_ = sbx::decrireIncompatibilites(moteur(), sbx::incompatibilites(s, moteur()));
-        if (!monde_) avertissement_ = std::string(moteur().nom) + " : CREATION IMPOSSIBLE";
-        if (monde_ && moteur().mode && modePrecedent >= 0 && memeMoteurQueMode_ == moteur_) moteur().mode(monde_, modePrecedent);
-        memeMoteurQueMode_ = moteur_;
+        auto avertir = [&](const std::string& texte) {
+            if (!avertissement_.empty()) avertissement_ += '\n';
+            avertissement_ += texte;
+        };
+        if (monde_ && !personnages_.placer(moteur(), monde_))
+            avertir("VOLUME INDISPONIBLE POUR LES CORPS");
+        if (!s.parcours.empty() && !moteur().remuer_eau)
+            avertir("SILLAGE DES PERSONNAGES INDISPONIBLE SUR CE MOTEUR");
+        if (!monde_) avertir(config_.nom() + " : CREATION IMPOSSIBLE A CETTE TAILLE");
+        // Un réglage à chaud que le monde n'a pas pu prendre (GPU absent) revient
+        // à sa valeur en vigueur : le bouton montre ce qui tourne vraiment.
+        if (monde_ && moteur().reglage)
+            for (int i = 0; i < moteur().nb_reglages; ++i) {
+                const SbxReglage& r = moteur().reglages[i];
+                if (!r.a_chaud) continue;
+                const int voulu = config_.valeurs[std::size_t(i)], obtenu = moteur().reglage(monde_, i, -1);
+                if (obtenu == voulu || obtenu < 0 || obtenu >= r.nb_valeurs) continue;
+                config_.valeurs[std::size_t(i)] = obtenu;
+                signalerRefus(r, voulu);
+            }
         materiaux_.assign(std::size_t(largeur()) * hauteur(), SBX_AIR);
         if (!texture_ || texW_ != largeur() || texH_ != hauteur()) {
             texture_.reset(SDL_CreateTexture(rendu_.get(), SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
@@ -241,6 +279,35 @@ private:
         peinture_ = false;
     }
 
+    void signalerRefus(const SbxReglage& r, int v) {
+        const bool gpu = !std::strcmp(r.id, "gpu");
+        message_ = gpu ? std::string(sbx::gpu::description())
+                       : std::string(r.nom) + " " + r.libelles[v] + " : INDISPONIBLE A CETTE TAILLE";
+        messageFin_ = SDL_GetTicks() + 5000;
+    }
+
+    // Passe le réglage `i` du moteur à la valeur `v` : à chaud si le moteur le
+    // permet, sinon en rechargeant la scène.
+    void fixerReglage(int i, int v) {
+        const SbxReglage& r = moteur().reglages[i];
+        if (r.a_chaud && monde_ && moteur().reglage) {
+            const int obtenu = moteur().reglage(monde_, i, v);
+            config_.valeurs[std::size_t(i)] = obtenu;
+            if (obtenu != v) signalerRefus(r, v);
+        } else {
+            config_.valeurs[std::size_t(i)] = v;
+            chargerScene();
+        }
+    }
+    // Touche M : valeur suivante du dernier réglage modifiable à chaud (la mise à niveau).
+    void reglageSuivant() {
+        for (int i = moteur().nb_reglages - 1; i >= 0; --i)
+            if (moteur().reglages[i].a_chaud) {
+                fixerReglage(i, (config_.valeurs[std::size_t(i)] + 1) % moteur().reglages[i].nb_valeurs);
+                return;
+            }
+    }
+
     void disposer(int w, int h);
     void dessiner(int sx, int sy);
     void cliquer(int x, int y);
@@ -248,6 +315,8 @@ private:
         sbx::ProtocoleBanc p;
         p.largeur = largeur(); p.hauteur = hauteur(); p.graine = graine_;
         p.echauffement = 100; p.mesures = 300;
+        // Toutes les combinaisons de réglages, quel que soit le moteur affiché (issue #33).
+        p.matrice = true;
         banc_ = std::make_unique<sbx::Banc>(p);
         message_ = "MESURE EN COURS";
     }
@@ -256,7 +325,8 @@ private:
         std::fputs(r.c_str(), stdout);
         std::fflush(stdout);
         const bool copie = SDL_SetClipboardText(r.c_str()) == 0;
-        message_ = copie ? "MESURE TERMINEE : RAPPORT COPIE DANS LE PRESSE-PAPIERS" : "MESURE TERMINEE : RAPPORT DANS LA CONSOLE";
+        message_ = banc_->reussi() ? "MESURE TERMINEE" : "MESURE INCOMPLETE";
+        message_ += copie ? " : RAPPORT COPIE DANS LE PRESSE-PAPIERS" : " : RAPPORT DANS LA CONSOLE";
 #ifndef __EMSCRIPTEN__
         if (!lien.donnees.empty()) {
             std::error_code e;
@@ -278,11 +348,14 @@ private:
     std::unique_ptr<Palette> palette_;
     int texW_ = 0, texH_ = 0;
 
-    int moteur_, scene_, taille_, ancienMoteur_ = 0, memeMoteurQueMode_ = -1;
+    sbx::Configuration config_;             // moteur et réglages choisis
+    const SbxMoteur* moteurMonde_ = nullptr; // moteur qui a créé monde_
+    int scene_, taille_;
     bool fumee_;
     std::uint32_t graine_ = 1;
     void* monde_ = nullptr;
-    std::vector<std::uint8_t> materiaux_;
+    std::vector<std::uint8_t> materiaux_, nuances_;
+    sbx::Personnages personnages_;
     Camera camera_;
     int pinceau_ = SBX_SABLE, pinceauRayon_ = 2;
     bool enPause_ = false, peinture_ = false, sale_ = true;
@@ -312,9 +385,12 @@ private:
     // Disposition courante
     int echelle_ = 1, largeurFenetre_ = 0, hauteurFenetre_ = 0;
     SDL_Rect vue_{};
-    Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, taille_b_, mode_, versions_;
+    Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, taille_b_, versions_, replier_;
+    // Rangées des préréglages et des réglages : -1 selon la place (repliées dans
+    // une petite fenêtre, issue #36), 0 repliées, 1 dépliées par l'utilisateur.
+    int reglagesVisibles_ = -1;
     bool temoinEcrit_ = false, quitter_ = false;
-    std::vector<Bouton> moteurs_, scenes_;
+    std::vector<Bouton> moteurs_, prereglages_, reglages_, scenes_;
     int ligneStatut_ = 0;
 };
 
@@ -358,27 +434,51 @@ void Coquille::disposer(int w, int h) {
     ralentir_.actif = lecture_.canSlowDown(); accelerer_.actif = lecture_.canSpeedUp();
     aLaLigne();
 
-    // Rangée 2 : moteurs
+    // Rangée 2 : moteurs (un par modèle physique)
     moteurs_.resize(std::size_t(sbx_nb_moteurs));
     for (int i = 0; i < sbx_nb_moteurs; ++i) {
         bouton(moteurs_[i], sbx_moteurs[i]->nom);
-        moteurs_[i].choisi = i == moteur_;
+        moteurs_[i].choisi = sbx_moteurs[i] == config_.moteur;
         placer(moteurs_[i]);
     }
+    // Rangées 3 et 4 : préréglages du moteur, puis un bouton par réglage (clic : valeur suivante).
+    // Dans une petite fenêtre, elles se replient derrière le bouton « REGLAGES »
+    // pour laisser la place à la scène.
+    const SbxMoteur& m = moteur();
+    const bool aDesReglages = m.nb_prereglages > 1 || m.nb_reglages > 0;
+    const bool deplie = aDesReglages && (reglagesVisibles_ < 0 ? w >= 900 && h >= 560 : reglagesVisibles_ == 1);
+    replier_.r.w = 0;
+    if (aDesReglages) {
+        // Repliées, le bouton rappelle le préréglage en cours.
+        const int p = config_.prereglage();
+        bouton(replier_, deplie ? "REGLAGES -" : std::string("REGLAGES + : ") + (p >= 0 ? m.prereglages[p].nom : "PERSONNALISE"));
+        replier_.choisi = deplie;
+        placer(replier_);
+    }
     aLaLigne();
+    prereglages_.resize(deplie && m.nb_prereglages > 1 ? std::size_t(m.nb_prereglages) : 0);
+    const int prereglage = config_.prereglage();
+    for (std::size_t i = 0; i < prereglages_.size(); ++i) {
+        bouton(prereglages_[i], m.prereglages[i].nom);
+        prereglages_[i].choisi = int(i) == prereglage;
+        placer(prereglages_[i]);
+    }
+    if (!prereglages_.empty()) aLaLigne();
+    reglages_.resize(deplie ? std::size_t(m.nb_reglages) : 0);
+    for (int i = 0; i < int(reglages_.size()); ++i) {
+        const SbxReglage& r = m.reglages[i];
+        bouton(reglages_[std::size_t(i)], std::string(r.nom) + " : " + r.libelles[config_.valeurs[std::size_t(i)]]);
+        placer(reglages_[std::size_t(i)]);
+    }
+    if (!reglages_.empty()) aLaLigne();
 
-    // Rangée 3 : scènes communes et mode du moteur
+    // Rangée 5 : scènes communes
     const auto& defs = sbx::scenes();
     scenes_.resize(defs.size());
     for (std::size_t i = 0; i < defs.size(); ++i) {
         bouton(scenes_[i], defs[i].bouton);
         scenes_[i].choisi = int(i) == scene_;
         placer(scenes_[i]);
-    }
-    mode_.r.w = 0;
-    if (moteur().mode && monde_) {
-        bouton(mode_, moteur().mode(monde_, -1) ? moteur().mode_actif : moteur().mode_inactif);
-        placer(mode_);
     }
     aLaLigne();
     ligneStatut_ = y;
@@ -428,19 +528,27 @@ void Coquille::cliquer(int x, int y) {
     if (aPropos_) { cliquerAPropos(x, y); return; }
     auto touche = [&](const Bouton& b) { return b.r.w > 0 && dans(b.r, x, y); };
     if (touche(pause_)) { enPause_ = !enPause_; lecture_.clearFraction(); }
-    else if (touche(pasAPas_)) { enPause_ = true; if (monde_) { moteur().avancer(monde_, 1); ++pas_; sale_ = true; } }
+    else if (touche(pasAPas_)) { enPause_ = true; if (monde_) { personnages_.avancer(moteur(), monde_); ++pas_; sale_ = true; } }
     else if (touche(ralentir_)) lecture_.adjustSpeed(-1);
     else if (touche(accelerer_)) lecture_.adjustSpeed(1);
     else if (touche(sable_) && sable_.actif) pinceau_ = SBX_SABLE;
     else if (touche(eau_) && eau_.actif) pinceau_ = SBX_EAU;
     else if (touche(taille_b_)) { taille_ = (taille_ + 1) % int(std::size(tailles)); chargerScene(); }
     else if (touche(mesurer_)) lancerBanc();
-    else if (touche(mode_) && monde_) moteur().mode(monde_, !moteur().mode(monde_, -1));
+    else if (touche(replier_)) reglagesVisibles_ = replier_.choisi ? 0 : 1;
     else if (dans(vue_, x, y)) {
         peinture_ = true;
         if (monde_) { const auto p = camera_.pixel(vue_, x, y); moteur().deposer(monde_, p.x, p.y, pinceauRayon_, pinceau_); sale_ = true; }
     } else {
-        for (int i = 0; i < int(moteurs_.size()); ++i) if (touche(moteurs_[i])) { moteur_ = i; chargerScene(); return; }
+        for (int i = 0; i < int(moteurs_.size()); ++i)
+            if (touche(moteurs_[i])) {
+                if (sbx_moteurs[i] != config_.moteur) { config_ = sbx::configurationDuPrereglage(*sbx_moteurs[i], 0); chargerScene(); }
+                return;
+            }
+        for (int i = 0; i < int(prereglages_.size()); ++i)
+            if (touche(prereglages_[i])) { config_ = sbx::configurationDuPrereglage(moteur(), i); chargerScene(); return; }
+        for (int i = 0; i < int(reglages_.size()); ++i)
+            if (touche(reglages_[i])) { fixerReglage(i, (config_.valeurs[std::size_t(i)] + 1) % moteur().reglages[i].nb_valeurs); return; }
         for (int i = 0; i < int(scenes_.size()); ++i) if (touche(scenes_[i])) { scene_ = i; chargerScene(); return; }
     }
 }
@@ -452,7 +560,11 @@ void Coquille::dessiner(int sx, int sy) {
     SDL_RenderClear(r);
     if (sale_ && monde_) {
         moteur().materiaux(monde_, materiaux_.data());
-        dessinerGrille(texture_.get(), materiaux_, largeur(), hauteur(), *palette_);
+        if (moteur().nuances) {
+            nuances_.resize(materiaux_.size());
+            moteur().nuances(monde_, nuances_.data());
+            dessinerCarte(texture_.get(), materiaux_, nuances_, largeur(), hauteur());
+        } else dessinerGrille(texture_.get(), materiaux_, largeur(), hauteur(), *palette_, personnages_);
         sale_ = false;
     }
     if (aPropos_) dessinerAPropos();
@@ -461,8 +573,10 @@ void Coquille::dessiner(int sx, int sy) {
     for (auto* b : {&pause_, &pasAPas_, &ralentir_, &accelerer_, &sable_, &eau_, &taille_b_, &mesurer_, &aProposB_})
         dessinerBouton(r, *b, e, b == &sable_ ? 0xe3b77a : b == &eau_ ? 0x71c6cc : 0x8ea89d);
     for (auto& b : moteurs_) dessinerBouton(r, b, e, 0xe5bc80);
+    if (replier_.r.w) dessinerBouton(r, replier_, e, 0xc9b2e0);
+    for (auto& b : prereglages_) dessinerBouton(r, b, e, 0xe5bc80);
+    for (auto& b : reglages_) dessinerBouton(r, b, e, 0xc9b2e0);
     for (auto& b : scenes_) dessinerBouton(r, b, e);
-    if (mode_.r.w) dessinerBouton(r, mode_, e);
     if (versions_.r.w) dessinerBouton(r, versions_, e, 0x8ea89d);
 
     // Ligne d'état : vitesse, pas, temps par pas, statistique du moteur, avertissement
@@ -471,27 +585,47 @@ void Coquille::dessiner(int sx, int sy) {
                   lecture_.label(), pas_, msParPas_, sbx_fils());
     std::string etat = ligne;
     if (monde_ && moteur().statistique) {
-        char stat[96];
+        char stat[96] = {0};
         moteur().statistique(monde_, stat, sizeof stat);
-        etat += "  ";
-        etat += stat;
+        if (stat[0]) { etat += "  "; etat += stat; }
     }
     texte(r, 12, ligneStatut_, etat, 0xa6b9b3, e);
-    if (!avertissement_.empty()) texte(r, 12, vue_.y + 4, avertissement_, 0xe58a6f, e);
+    int yLegende = vue_.y + 4;
+    if (!avertissement_.empty()) {
+        const int colonnes = std::max(1, (vue_.w - 8) / (6 * e));
+        for (const auto& avis : couper(avertissement_, colonnes)) {
+            texte(r, vue_.x + 4, yLegende, avis, 0xe58a6f, e);
+            yLegende += 8 * e + 2;
+        }
+    }
+
+    if (!aPropos_ && monde_ && !personnages_.liste().empty()) {
+        int y = yLegende;
+        for (const auto& a : personnages_.liste()) {
+            const auto& style = silhouette(a, personnages_.pas());
+            const std::string libelle = std::string(style.nom) + "  " + a.etat();
+            SDL_Rect fond{vue_.x + 4, y, largeurTexte(libelle, e) + 6, 8 * e + 2};
+            encre(r, 0x22302f);
+            SDL_RenderFillRect(r, &fond);
+            texte(r, fond.x + 3, y + 1, libelle, style.accent & 0xffffff, e);
+            y += fond.h;
+        }
+    }
 
     // Inspection du pixel sous le curseur
     const int hl = 7 * e + 8;
-    std::string inspection = "DEPOSER : CLIC   PAUSE : ESPACE   UN PAS : N   SCENE : R   ZOOM : MOLETTE   VUE : 0";
+    std::string inspection = "DEPOSER : CLIC   PAUSE : ESPACE   UN PAS : N   SCENE : R   NIVEAU : M   ZOOM : MOLETTE   VUE : 0";
     if (monde_ && !aPropos_ && dans(vue_, sx, sy) && moteur().inspecter) {
         const auto p = camera_.pixel(vue_, sx, sy);
         SbxPixel px{};
         if (moteur().inspecter(monde_, p.x, p.y, &px)) {
-            static const char* noms[] = {"AIR", "EAU", "SABLE", "ROCHE"};
+            static constexpr std::array<const char*, 5> noms{"AIR", "EAU", "SABLE", "ROCHE", "CORPS"};
+            const char* nom = px.materiau < noms.size() ? noms[px.materiau] : "?";
             if (px.a_etat)
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  TEMPERATURE %d  HUMIDITE %u", noms[px.materiau & 3], p.x, p.y,
+                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  TEMPERATURE %d  HUMIDITE %u", nom, p.x, p.y,
                               int(px.temperature), unsigned(px.humidite));
             else
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  PAS D'ETAT LOCAL DANS CE MOTEUR", noms[px.materiau & 3], p.x, p.y);
+                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  PAS D'ETAT LOCAL DANS CE MOTEUR", nom, p.x, p.y);
             inspection = ligne;
         }
     }
@@ -608,11 +742,15 @@ bool Coquille::image() {
             case SDLK_ESCAPE: continuer = false; break;
             case SDLK_AC_BACK: continuer = false; break;
             case SDLK_SPACE: enPause_ = !enPause_; lecture_.clearFraction(); pasDus = 0; break;
-            case SDLK_n: enPause_ = true; pasDus = 0; if (monde_) { moteur().avancer(monde_, 1); ++pas_; sale_ = true; } break;
+            case SDLK_n: enPause_ = true; pasDus = 0; if (monde_) { personnages_.avancer(moteur(), monde_); ++pas_; sale_ = true; } break;
             case SDLK_MINUS: case SDLK_KP_MINUS: lecture_.adjustSpeed(-1); break;
             case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS: lecture_.adjustSpeed(1); break;
             case SDLK_r: chargerScene(); pasDus = 0; break;
-            case SDLK_m: if (monde_ && moteur().mode) moteur().mode(monde_, !moteur().mode(monde_, -1)); break;
+            case SDLK_m: if (monde_) reglageSuivant(); break;
+            case SDLK_g:
+                for (int i = 0; monde_ && i < moteur().nb_reglages; ++i)
+                    if (!std::strcmp(moteur().reglages[i].id, "gpu")) { fixerReglage(i, 1 - config_.valeurs[std::size_t(i)]); break; }
+                break;
             case SDLK_0: case SDLK_KP_0: camera_ = Camera(largeur(), hauteur()); break;
             case SDLK_1: case SDLK_KP_1: if (moteur().materiaux_pinceau & SBX_BIT(SBX_SABLE)) pinceau_ = SBX_SABLE; break;
             case SDLK_2: case SDLK_KP_2: if (moteur().materiaux_pinceau & SBX_BIT(SBX_EAU)) pinceau_ = SBX_EAU; break;
@@ -649,7 +787,7 @@ bool Coquille::image() {
     } else if (monde_) {
         for (int i = 0; i < pasDus; ++i) {
             const auto a = SDL_GetPerformanceCounter();
-            moteur().avancer(monde_, 1);
+            personnages_.avancer(moteur(), monde_);
             const double ms = (SDL_GetPerformanceCounter() - a) / frequence * 1000;
             msParPas_ = msParPas_ == 0 ? ms : msParPas_ * 0.9 + ms * 0.1;
             ++pas_;
@@ -666,7 +804,8 @@ bool Coquille::image() {
 #endif
     if (quitter_) return false;
     if (fumee_ && ++images_ >= 4) {
-        std::printf("OK : %s, %d x %d, %ld pas simules et affiches\n", moteur().id, largeur(), hauteur(), pas_);
+        std::printf("OK : %s (%s), scène %s, %d x %d, %ld pas simules et affiches\n",
+                    config_.id().c_str(), config_.reglages().c_str(), sbx::scenes()[scene_].id, largeur(), hauteur(), pas_);
         return false;
     }
 #ifndef __EMSCRIPTEN__
@@ -685,7 +824,8 @@ void imageWeb(void* c) {
 } // namespace
 
 int main(int argc, char** argv) {
-    int moteur = 0, scene = 0, taille = 2;
+    sbx::Configuration config = sbx::prereglages().front();
+    int scene = 0, taille = 2;
     bool fumee = false, aPropos = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -693,8 +833,9 @@ int main(int argc, char** argv) {
         if (a == "--smoke-test" || a == "--fumee") fumee = true;
         else if (a == "--a-propos") aPropos = true;
         else if (a == "--moteur" && v) {
-            if (!trouverMoteur(v)) { std::fprintf(stderr, "Moteur inconnu : %s\n", v); return 2; }
-            for (int k = 0; k < sbx_nb_moteurs; ++k) if (!std::strcmp(sbx_moteurs[k]->id, v)) moteur = k;
+            // Un préréglage (cpp-vases), un moteur (margolus) ou moteur:reglage=valeur+reglage=valeur.
+            std::string erreur;
+            if (!sbx::lireConfiguration(v, config, &erreur)) { std::fprintf(stderr, "Moteur : %s\n", erreur.c_str()); return 2; }
             ++i;
         } else if (a == "--scene" && v) {
             const auto& d = sbx::scenes();
@@ -714,21 +855,26 @@ int main(int argc, char** argv) {
             std::printf("%s %s %s %s\n", ver.branche.c_str(), ver.build.c_str(), ver.commit.c_str(), ver.plateforme.c_str());
             return 0;
         } else {
-            std::fprintf(stderr, "Usage : %s [--moteur id] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--smoke-test] [--version]\n", argv[0]);
+            std::fprintf(stderr, "Usage : %s [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--smoke-test] [--version]\n", argv[0]);
             return 2;
         }
     }
     SDL_SetMainReady();
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Le GPU des moteurs passe par EGL (moteurs/gpu.cpp). Sous X11, SDL prend
+    // GLX par défaut, et un fil ne peut pas mêler GLX et EGL : demander EGL.
+    SDL_SetHint("SDL_VIDEO_X11_FORCE_EGL", "1");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         std::fprintf(stderr, "SDL2 : %s\n", SDL_GetError());
         return 1;
     }
     try {
 #ifdef __EMSCRIPTEN__
-        auto* c = new Coquille(moteur, scene, taille, fumee, aPropos);
+        auto* c = new Coquille(config, scene, taille, fumee, aPropos);
         emscripten_set_main_loop_arg(imageWeb, c, 0, 1);
 #else
-        Coquille c(moteur, scene, taille, fumee, aPropos);
+        Coquille c(config, scene, taille, fumee, aPropos);
         while (c.image()) {}
 #endif
     } catch (const std::exception& e) {

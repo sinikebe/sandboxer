@@ -106,6 +106,64 @@ static void grain() {
     check(std::count(w.cells().begin(), w.cells().end(), Material::Water) == 9, "volume lost");
 }
 
+// A block of water against a wall must spread flat over the floor, in both
+// modes, and every particle must keep its own temperature and humidity.
+static void dam(World::Levelling mode) {
+    World w(96, 48);
+    std::vector<int> before;
+    for (int y = 12; y < 48; ++y)
+        for (int x = 0; x < 24; ++x) {
+            const auto id = static_cast<std::int16_t>(y * 96 + x);
+            w.set(x, y, Material::Water, {id, static_cast<std::uint8_t>(x + 1)});
+            before.push_back(id * 256 + x + 1);
+        }
+    w.setLevelling(mode);
+    for (int t = 0; t < 1200; ++t) w.step();
+    std::vector<int> after;
+    for (int y = 0; y < 48; ++y)
+        for (int x = 0; x < 96; ++x) {
+            check((w.at(x, y) == Material::Water) == (y >= 39), "dam did not level");
+            if (w.at(x, y) == Material::Water) after.push_back(w.state(x, y).temperature * 256 + w.state(x, y).humidity);
+            else check(w.state(x, y).temperature == 0 && w.state(x, y).humidity == 0, "air took the state of water");
+        }
+    std::sort(after.begin(), after.end());
+    check(after == before, "a water particle lost its state");
+    const auto resting = w.cells();
+    const auto transfers = w.transfers();
+    for (int t = 0; t < 40; ++t) w.step();
+    check(w.cells() == resting && w.transfers() == transfers, "level water did not stay at rest");
+}
+
+// A falling block keeps its shape: no row of air appears inside it (issue #44).
+static void fallingBlock() {
+    World w(8, 40);
+    for (int y = 2; y < 12; ++y)
+        for (int x = 0; x < 8; ++x) w.set(x, y, Material::Water);
+    for (int t = 0; t < 10; ++t) {
+        w.step();
+        for (int x = 0; x < 8; ++x) {
+            const int top = surface(w, x);
+            for (int y = top; y < top + 10; ++y) check(w.at(x, y) == Material::Water, "air inside a falling block");
+        }
+    }
+}
+
+// Two bodies of water share one free cell: the low one cannot pour into it,
+// the high one can. The low body is visited first and must not reserve the
+// cell for the whole pass (review of pull request #54).
+static void sharedOutlet(World::Levelling mode) {
+    static const char* const rows[] = {"#.##.#.#", "#~##.#.#", "#~##.#.#", "#~~~.~~#", "#####~~#", "########"};
+    World w(8, 6);
+    for (int y = 0; y < 6; ++y)
+        for (int x = 0; x < 8; ++x)
+            w.set(x, y, rows[y][x] == '#' ? Material::Rock : rows[y][x] == '~' ? Material::Water : Material::Air);
+    w.setLevelling(mode);
+    for (int t = 0; t < 400; ++t) w.step();
+    check(w.transfers() > 0, "the high body never poured into the shared free cell");
+    check(w.at(4, 3) == Material::Water && w.at(1, 1) == Material::Air, "shared outlet not filled from the high body");
+    check(std::count(w.cells().begin(), w.cells().end(), Material::Water) == 9, "volume lost");
+}
+
 int main() {
     try {
         checkTube(false, true);
@@ -113,7 +171,12 @@ int main() {
         checkTube(false, false);
         reopen();
         grain();
-        std::cout << "PASS: open/closed tube, gravity control, individual state transport, reopening, sand column\n";
+        dam(World::Levelling::Chain);
+        dam(World::Levelling::Sheets);
+        fallingBlock();
+        sharedOutlet(World::Levelling::Sheets);
+        sharedOutlet(World::Levelling::Chain);
+        std::cout << "PASS: open/closed tube, gravity control, individual state transport, reopening, sand column, dam in both modes, falling block, shared outlet in both modes\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

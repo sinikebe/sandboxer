@@ -1,0 +1,10 @@
+# Extension native (module partagé) qui embarque un moteur du paquet installé.
+cmake_minimum_required(VERSION 3.16)
+project(sandboxer_host_module LANGUAGES C CXX)
+find_package(sandboxer CONFIG REQUIRED)
+add_library(game MODULE module.cpp)
+target_link_libraries(game PRIVATE sandboxer::principal)
+add_executable(loader loader.c)
+target_link_libraries(loader PRIVATE ${CMAKE_DL_LIBS})
+enable_testing()
+add_test(NAME module COMMAND loader $<TARGET_FILE:game>)

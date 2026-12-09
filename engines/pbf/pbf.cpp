@@ -1,0 +1,613 @@
+// Moteur « pbf » : eau en particules (Position Based Fluids), sable en blocs de Margolus.
+//
+// L'eau de la scène devient des particules (une par pixel, ou par carré de
+// quelques pixels dans un grand monde). À chaque pas, les
+// particules avancent sous la gravité, puis quelques itérations les écartent
+// les unes des autres jusqu'à retrouver la densité de l'eau au repos (Macklin
+// et Müller, 2013). L'eau garde son élan : elle éclabousse, déferle et se met
+// à niveau. Le sable et la roche sont des parois ; le sable suit la règle par
+// blocs du moteur « grille » et chasse les particules du pixel où il arrive.
+//
+// Pour la carte graphique, tout est fait de passes qui lisent des textures :
+// les particules sont rangées dans une texture, et une grille de recherche
+// (une case par pixel, deux particules connues par case) dit quelle particule se trouve où ; elle est remplie
+// en dessinant un point par particule. Le même texte (pbf.inc) sert au CPU.
+// Le calcul est en entiers (positions en 65 536es de particule) : le CPU et la
+// carte donnent le même résultat au bit près, quel que soit le nombre de fils.
+// La pression de chaque particule est gardée d'un pas au suivant ; sans cela
+// quatre itérations ne portent pas une colonne d'eau, qui se tasse.
+// Le nombre de particules, lui, ne change jamais sans le pinceau.
+//
+// Réglages :
+//   gpu          non / oui     à chaud   passes calculées par la carte graphique
+//   particule    grosse / fine   à la création   environ 320 ou 640 particules dans la largeur du
+//                                              monde (jamais plus d'une par pixel)
+#include "noyau.hpp"
+#include "volumes_cellules.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <vector>
+
+namespace {
+
+using namespace sbx::noyau;
+
+enum { R_GPU, R_TAILLE, NB_REGLAGES };
+const int FINESSES[] = {320, 640};  // particules dans la largeur du monde (au plus une par pixel)
+const int ITERATIONS = 4;          // corrections de densité par pas
+const int RANGEE = 512;            // particules par ligne de texture
+const int UN = 65536;              // une particule, en unités de position
+const int GRAVITE = 1311;          // 0,02 pixel par pas² (divisée par la taille des particules)
+
+struct NoyauP {
+    isampler2D X, Q;
+    isampler2D2 G;
+    isampler2D S;
+    ivec2 taille, cases;
+    int rangee = RANGEE, echelle = 1, fins = 2, gravite = GRAVITE;
+#define SBX_NOYAU(...) __VA_ARGS__
+#include "pbf.inc"
+#undef SBX_NOYAU
+};
+struct NoyauG {
+    isampler2D X;
+    isampler2D2 G;
+    isampler2D S;
+    ivec2 taille, cases, centre;
+    int phase = 0, rayon = 0, echelle = 1, rangee = RANGEE;
+    uint sel = 0;
+#define SBX_NOYAU(...) __VA_ARGS__
+#include "pbf_grille.inc"
+#undef SBX_NOYAU
+};
+
+const char* const TEXTE_P =
+#define SBX_NOYAU(...) #__VA_ARGS__
+#include "pbf.inc"
+#undef SBX_NOYAU
+    ;
+const char* const TEXTE_G =
+#define SBX_NOYAU(...) #__VA_ARGS__
+#include "pbf_grille.inc"
+#undef SBX_NOYAU
+    ;
+const char* const DECLARATIONS =
+    "uniform isampler2D X; uniform isampler2D Q; uniform isampler2D G; uniform isampler2D S; uniform ivec2 taille; uniform ivec2 cases; uniform ivec2 centre; uniform int echelle; uniform int fins;"
+    "uniform int rangee; uniform int phase; uniform int rayon; uniform uint sel; uniform int gravite;";
+// Grille de recherche : un point par particule, au pixel où elle se trouve.
+// Quand plusieurs particules partagent un pixel, la dernière dessinée y reste.
+// La grille est dessinée deux fois, dans l'ordre des numéros (le premier
+// canal garde la plus grande) puis dans l'ordre inverse (le second garde la
+// plus petite) : on connaît ainsi jusqu'à deux particules par case, comme sur le CPU.
+const char* const SOMMET_GRILLE =
+    "uniform isampler2D Q; uniform ivec2 cases; uniform int rangee; uniform int dernier;\n"
+    "flat out int numero;\n"
+    "void main() {\n"
+    "    int i = dernier < 0 ? gl_VertexID : dernier - gl_VertexID;\n"
+    "    ivec4 q = texelFetch(Q, ivec2(i % rangee, i / rangee), 0);\n"
+    "    numero = i + 1;\n"
+    "    gl_PointSize = 1.0;\n"
+    "    if (q.x < 0) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); return; }\n"
+    "    vec2 c = vec2(q.xy >> 16) + 0.5;\n"
+    "    gl_Position = vec4(c / vec2(cases) * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n";
+const char* const FRAGMENT_GRILLE = "flat in int numero;\nout ivec4 couleur;\nvoid main() { couleur = ivec4(numero, numero, 0, 0); }\n";
+
+enum { P_PREDICTION, P_LAMBDA, P_CORRECTION, P_VITESSE, P_SABLE, P_DEPOT, P_VIDE, P_IMAGE, P_POINTS, NB_PASSES };
+struct Programmes {
+    bool essaye = false, ok = false;
+    GLuint p[NB_PASSES] = {};
+} programmes;
+
+bool preparerProgrammes() {
+    auto& g = programmes;
+    if (g.essaye) return g.ok;
+    g.essaye = true;
+    g.p[P_PREDICTION] = compilerPasse(DECLARATIONS, TEXTE_P, "passePrediction");
+    g.p[P_LAMBDA] = compilerPasse(DECLARATIONS, TEXTE_P, "passeLambda");
+    g.p[P_CORRECTION] = compilerPasse(DECLARATIONS, TEXTE_P, "passeCorrection");
+    g.p[P_VITESSE] = compilerPasse(DECLARATIONS, TEXTE_P, "passeVitesse");
+    g.p[P_SABLE] = compilerPasse(DECLARATIONS, TEXTE_G, "passeSable");
+    g.p[P_DEPOT] = compilerPasse(DECLARATIONS, TEXTE_G, "passeDepot");
+    g.p[P_VIDE] = compilerPasse(DECLARATIONS, TEXTE_G, "passeVide");
+    g.p[P_IMAGE] = compilerPasse(DECLARATIONS, TEXTE_G, "passeImage", OCTETS);
+    g.p[P_POINTS] = sbx::gpu::programmePoints(SOMMET_GRILLE, FRAGMENT_GRILLE);
+    g.ok = true;
+    for (GLuint p : g.p) g.ok &= p != 0;
+    return g.ok;
+}
+
+std::uint32_t hacher(std::uint32_t x) {
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= ~0x7b935974u;
+    x ^= x >> 16;
+    return x;
+}
+
+class Monde {
+public:
+    ~Monde() { couperGpu(false); sbx_liberer_volumes(volumes_); }
+
+    bool initialiser(const SbxScene& sc, const int* v) {
+        static const int defaut[NB_REGLAGES] = {0, 0};
+        if (!v) v = defaut;
+        if (v[R_GPU] < 0 || v[R_GPU] > 1 || v[R_TAILLE] < 0 || v[R_TAILLE] > 1) return false;
+        w_ = sc.largeur; h_ = sc.hauteur;
+        graine_ = sc.graine;
+        const std::size_t n = std::size_t(w_) * h_;
+        taille_ = v[R_TAILLE];
+        e_ = std::max(1, (w_ + FINESSES[taille_] - 1) / FINESSES[taille_]);
+        gw_ = (w_ + e_ - 1) / e_; gh_ = (h_ + e_ - 1) / e_;
+        // Une particule par case dont le pixel central est de l'eau.
+        auto centre = [&](int cx, int cy) { return std::size_t(std::min(h_ - 1, cy * e_ + e_ / 2)) * w_ + std::min(w_ - 1, cx * e_ + e_ / 2); };
+        std::size_t eau = 0;
+        for (int cy = 0; cy < gh_; ++cy)
+            for (int cx = 0; cx < gw_; ++cx) eau += (sc.materiaux[centre(cx, cy)] & 3) == SBX_EAU;
+        // Place pour l'eau de la scène et pour celle du pinceau.
+        capacite_ = int(eau + std::max<std::size_t>(16384, std::size_t(gw_) * gh_ / 8));
+        const int lignes = (capacite_ + RANGEE - 1) / RANGEE;
+        capacite_ = lignes * RANGEE;
+        x_.creer(RANGEE, lignes);
+        q_.creer(RANGEE, lignes);
+        g_.creer(gw_, gh_);
+        s_.creer(w_, h_);
+        // Places libres dans les deux exemplaires : sur CPU, les passes ne
+        // parcourent que les lignes qui portent des particules.
+        for (auto* t : {&x_.lu, &x_.ecrit, &q_.lu, &q_.ecrit})
+            for (auto& p : *t) p = ivec4(-1, -1, 0, 0);
+        nombre_ = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const int m = sc.materiaux[i] & 3;
+            s_.lu[i] = ivec4(m >= SBX_SABLE ? m : 0, 0, 0, 0);
+        }
+        for (int cy = 0; cy < gh_; ++cy)
+            for (int cx = 0; cx < gw_; ++cx)
+                if ((sc.materiaux[centre(cx, cy)] & 3) == SBX_EAU)
+                    x_.lu[std::size_t(nombre_++)] = ivec4(cx * UN + UN / 2, cy * UN + UN / 2, 0, 0);
+        image_.resize(n * 4);
+        demande_ = v[R_GPU] != 0;
+        if (demande_) activerGpu();
+        return true;
+    }
+
+    void avancer(int n) {
+        sbx::gpu::Session session;
+        for (int i = 0; i < n; ++i, ++pas_) {
+            passeP(P_PREDICTION, q_);
+            ranger(q_);
+            passeP(P_CORRECTION, q_);  // pression reprise du pas précédent
+            for (int k = 0; k < ITERATIONS; ++k) {
+                passeP(P_LAMBDA, q_);
+                passeP(P_CORRECTION, q_);
+            }
+            passeP(P_VITESSE, x_);
+            phase_ = int(pas_ & 1);
+            sel_ = hacher(std::uint32_t(pas_) * 2654435761u ^ graine_);
+            passeG(P_SABLE, s_);
+        }
+        if (gpu_) glFinish();
+        grilleAJour_ = imageAJour_ = false;
+        cpuAJour_ = !gpu_;
+    }
+
+    void deposer(int cx, int cy, int r, int m) {
+        if (m != SBX_EAU && m != SBX_SABLE) return;
+        sbx::gpu::Session session;
+        if (m == SBX_SABLE) {
+            grilleFinale();
+            centre_ = ivec2(cx, cy);
+            rayon_ = r;
+            passeG(P_DEPOT, s_);
+            cpuAJour_ = !gpu_;
+        } else {
+            // Une particule au centre de chaque case dont le pixel central est de l'air du disque.
+            image();
+            if (gpu_) x_.versCpu();
+            for (int gy = std::max(0, (cy - r) / e_); gy <= std::min(gh_ - 1, (cy + r) / e_); ++gy)
+                for (int gx = std::max(0, (cx - r) / e_); gx <= std::min(gw_ - 1, (cx + r) / e_); ++gx) {
+                    const int x = std::min(w_ - 1, gx * e_ + e_ / 2), y = std::min(h_ - 1, gy * e_ + e_ / 2);
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r + e_ * e_ || image_[4 * (std::size_t(y) * w_ + x)] != SBX_AIR) continue;
+                    if (nombre_ >= capacite_) break;
+                    x_.lu[std::size_t(nombre_++)] = ivec4(gx * UN + UN / 2, gy * UN + UN / 2, 0, 0);
+                }
+            if (gpu_) x_.versGpu();
+        }
+        grilleAJour_ = imageAJour_ = false;
+    }
+
+    void materiaux(std::uint8_t* sortie) {
+        image();
+        const std::size_t n = std::size_t(w_) * h_;
+        for (std::size_t i = 0; i < n; ++i) sortie[i] = image_[4 * i];
+    }
+
+    int inspecter(int x, int y, SbxPixel* px) {
+        if (x < 0 || y < 0 || x >= w_ || y >= h_) return 0;
+        image();
+        px->materiau = image_[4 * (std::size_t(y) * w_ + x)];
+        px->a_etat = 0; px->temperature = 0; px->humidite = 0;
+        return 1;
+    }
+
+    // Nombre de particules vivantes, recompté dans la texture.
+    std::int64_t eau() {
+        if (gpu_ && !cpuAJour_) {
+            sbx::gpu::Session session;
+            x_.versCpu();
+            cpuAJour_ = true;
+        }
+        std::int64_t n = 0;
+        for (const ivec4& p : x_.lu) n += p.x >= 0;
+        n *= e_ * e_;  // en pixels d'eau
+        return n;
+    }
+
+    SbxGrille grille() const { return {gw_, gh_}; }
+
+    // Corps des personnages et des objets : leurs pixels deviennent des parois
+    // (valeur SBX_CORPS dans la texture des solides). Le sable recouvert est
+    // reposé à côté par le code commun aux moteurs à mailles ; les particules
+    // recouvertes sont reposées dans les cases libres les plus proches, en
+    // passant par l'eau : derrière un corps qui avance, sinon à la surface. Le
+    // niveau monte donc du volume du corps. S'il n'y a pas assez de cases
+    // libres dans le bassin, le placement est refusé et rien ne change.
+    int occuper(const SbxBande* b, int n) {
+        if (n < 0 || (n > 0 && !b)) return 0;
+        if (!volumes_ && n == 0) return 1;
+        sbx::gpu::Session session;
+        versCpu();
+        const std::size_t pixels = std::size_t(w_) * h_;
+        prevu_.assign(pixels, 0);
+        bool change = false;
+        for (int k = 0; k < n; ++k) {
+            if (b[k].y < 0 || b[k].y >= h_) continue;
+            for (int x = std::max(0, b[k].x0); x < std::min(w_, b[k].x1); ++x) {
+                const std::size_t i = std::size_t(b[k].y) * w_ + x;
+                const bool deja = sbx_case_occupee(volumes_, int(i)) != 0;
+                if (!deja && s_.lu[i].x == SBX_ROCHE) continue;
+                prevu_[i] = 1;
+                change |= !deja;
+            }
+        }
+        // Particules recouvertes par les pixels qui entrent dans un corps.
+        chassees_.clear();
+        if (change) {
+            for (int i = 0; i < nombre_; ++i) {
+                const ivec4& p = x_.lu[std::size_t(i)];
+                if (p.x < 0) continue;
+                const int px = std::min(w_ - 1, (p.x * e_) >> 16), py = std::min(h_ - 1, (p.y * e_) >> 16);
+                const std::size_t c = std::size_t(py) * w_ + px;
+                if (prevu_[c] && !sbx_case_occupee(volumes_, int(c))) chassees_.push_back(i);
+            }
+        }
+        if (!chassees_.empty() && !trouverPlaces()) return 0;
+        static const SbxAccesCellules acces{
+            [](void* p, int i) { const int m = static_cast<Monde*>(p)->s_.lu[std::size_t(i)].x; return m == SBX_SABLE || m == SBX_ROCHE ? m : int(SBX_AIR); },
+            [](void* p, int de, int vers) { auto& t = static_cast<Monde*>(p)->s_.lu; std::swap(t[std::size_t(de)], t[std::size_t(vers)]); },
+            [](void* p, int i, int bloque) { static_cast<Monde*>(p)->s_.lu[std::size_t(i)] = ivec4(bloque ? int(SBX_CORPS) : 0, 0, 0, 0); }};
+        if (!sbx_volumes_cellules(&volumes_, w_, h_, b, n, &acces, this)) return 0;
+        for (std::size_t k = 0; k < chassees_.size(); ++k) {
+            const int c = places_[k];
+            x_.lu[std::size_t(chassees_[k])] = ivec4((c % gw_) * UN + UN / 2, (c / gw_) * UN + UN / 2, 0, 0);
+        }
+        versGpu();
+        return 1;
+    }
+
+    // Sillage : les particules proches du point de contact reçoivent un peu
+    // de la vitesse du personnage, vers l'avant et vers le haut.
+    void remuer(const SbxContactEau* contacts, int n) {
+        if (n <= 0) return;
+        sbx::gpu::Session session;
+        versCpu();
+        bool touche = false;
+        for (int k = 0; k < n; ++k) {
+            const SbxContactEau& c = contacts[k];
+            const std::int64_t cx = (std::int64_t(c.x) * UN + UN / 2) / e_, cy = (std::int64_t(c.y) * UN + UN / 2) / e_;
+            const std::int64_t r = std::max<std::int64_t>(UN + UN / 2, std::int64_t(c.rayon) * UN / e_);
+            for (int i = 0; i < nombre_; ++i) {
+                ivec4& p = x_.lu[std::size_t(i)];
+                if (p.x < 0) continue;
+                const std::int64_t dx = p.x - cx, dy = p.y - cy;
+                if (dx * dx + dy * dy > r * r) continue;
+                p.z += UN / 4 * c.sens;
+                p.w -= 9830;
+                touche = true;
+            }
+        }
+        if (touche) versGpu();
+    }
+
+    void statistique(char* t, int n) {
+        if (demande_) std::snprintf(t, std::size_t(n), "PARTICULES %d  %s", nombre_, gpu_ ? sbx::gpu::description() : sbx::gpu::disponible() ? "GPU REFUSE" : sbx::gpu::description());
+        else std::snprintf(t, std::size_t(n), "PARTICULES %d", nombre_);
+    }
+
+    int reglage(int i, int v) {
+        switch (i) {
+        case R_GPU:
+            if (v == 1 && !gpu_) { demande_ = true; activerGpu(); }
+            else if (v == 0) { demande_ = false; couperGpu(true); }
+            return gpu_;
+        case R_TAILLE: return taille_;
+        }
+        return -1;
+    }
+
+private:
+    // Copies du CPU à jour avant de toucher aux particules ou aux solides.
+    void versCpu() {
+        if (!gpu_) return;
+        x_.versCpu();
+        s_.versCpu();
+        cpuAJour_ = true;
+    }
+    void versGpu() {
+        if (gpu_) { x_.versGpu(); s_.versGpu(); }
+        grilleAJour_ = imageAJour_ = false;
+    }
+    // Une case libre par particule chassée : parcours en largeur depuis les
+    // cases des particules chassées, à travers l'eau, sans traverser une paroi
+    // ni le corps prévu. Faux s'il n'y en a pas assez.
+    bool trouverPlaces() {
+        const std::size_t cases = std::size_t(gw_) * gh_;
+        occupees_.assign(cases, 0);
+        for (int i = 0; i < nombre_; ++i) {
+            const ivec4& p = x_.lu[std::size_t(i)];
+            if (p.x < 0) continue;
+            occupees_[std::size_t(std::min(gh_ - 1, p.y >> 16)) * gw_ + std::min(gw_ - 1, p.x >> 16)] = 1;
+        }
+        auto bouchee = [&](int c) {
+            const std::size_t i = std::size_t(std::min(h_ - 1, (c / gw_) * e_ + e_ / 2)) * w_ + std::min(w_ - 1, (c % gw_) * e_ + e_ / 2);
+            // 2 : paroi, sable ou corps déjà en place ; 1 : pixel qui entre dans le corps ; 0 : libre.
+            if (s_.lu[i].x == SBX_ROCHE || s_.lu[i].x == SBX_SABLE) return 2;
+            if (!prevu_[i]) return 0;
+            return sbx_case_occupee(volumes_, int(i)) ? 2 : 1;
+        };
+        vues_.assign(cases, 0);
+        file_.clear();
+        places_.clear();
+        for (int i : chassees_) {
+            const ivec4& p = x_.lu[std::size_t(i)];
+            const int c = std::min(gh_ - 1, p.y >> 16) * gw_ + std::min(gw_ - 1, p.x >> 16);
+            if (!vues_[std::size_t(c)]) { vues_[std::size_t(c)] = 1; file_.push_back(c); }
+        }
+        for (std::size_t j = 0; j < file_.size() && places_.size() < chassees_.size(); ++j) {
+            const int c = file_[j], cx = c % gw_, cy = c / gw_;
+            const int voisines[4] = {cy > 0 ? c - gw_ : -1, cx > 0 ? c - 1 : -1, cx + 1 < gw_ ? c + 1 : -1, cy + 1 < gh_ ? c + gw_ : -1};
+            // Vers le bas d'abord : une place sous la surface plutôt qu'au-dessus.
+            for (int k = 3; k >= 0; --k) {
+                const int v = voisines[k];
+                if (v < 0 || vues_[std::size_t(v)]) continue;
+                const int etat = bouchee(v);
+                if (etat == 2) continue;
+                vues_[std::size_t(v)] = 1;
+                // À travers l'eau et à travers les pixels qui entrent dans le corps.
+                // Le corps qui entre ne se traverse que sous l'eau : sinon l'eau chassée
+                // remonterait par l'intérieur du corps et finirait posée sur lui.
+                if (etat == 1 && !occupees_[std::size_t(v)]) continue;
+                // L'air se traverse aussi : les places se prennent de proche en proche au-dessus de la surface.
+                file_.push_back(v);
+                if (etat == 0 && !occupees_[std::size_t(v)] && places_.size() < chassees_.size()) places_.push_back(v);
+            }
+        }
+        return places_.size() >= chassees_.size();
+    }
+
+    void uniformes(GLuint p, GLuint q) {
+        sbx::gpu::lier(p, "X", 0, x_.texture());
+        sbx::gpu::lier(p, "Q", 1, q);
+        sbx::gpu::lier(p, "G", 2, g_.texture());
+        sbx::gpu::lier(p, "S", 3, s_.texture());
+        glUniform2i(glGetUniformLocation(p, "taille"), w_, h_);
+        glUniform2i(glGetUniformLocation(p, "centre"), centre_.x, centre_.y);
+        glUniform2i(glGetUniformLocation(p, "cases"), gw_, gh_);
+        glUniform1i(glGetUniformLocation(p, "echelle"), e_);
+        glUniform1i(glGetUniformLocation(p, "fins"), 2 * e_);
+        glUniform1i(glGetUniformLocation(p, "rangee"), RANGEE);
+        glUniform1i(glGetUniformLocation(p, "phase"), phase_);
+        glUniform1i(glGetUniformLocation(p, "rayon"), rayon_);
+        glUniform1ui(glGetUniformLocation(p, "sel"), sel_);
+        glUniform1i(glGetUniformLocation(p, "gravite"), GRAVITE / e_);
+    }
+    // Passe sur les particules.
+    void passeP(int laquelle, Champ& sortie) {
+        if (gpu_) {
+            const GLuint p = programmes.p[laquelle];
+            glUseProgram(p);
+            uniformes(p, q_.texture());
+            sbx::gpu::dessiner(sortie.cibles[1 - sortie.courante]);
+            sortie.echanger(true);
+            return;
+        }
+        NoyauP k;
+        k.X = x_.cpu(); k.Q = q_.cpu(); k.G = g_.cpu(); k.S = s_.cpu();
+        k.taille = ivec2(w_, h_); k.cases = ivec2(gw_, gh_);
+        k.echelle = e_; k.fins = 2 * e_; k.gravite = GRAVITE / e_;
+        const int lignes = (nombre_ + RANGEE - 1) / RANGEE;
+        switch (laquelle) {
+        case P_PREDICTION: passerLignes(sortie, lignes, [&](ivec2 p) { return k.passePrediction(p); }); break;
+        case P_LAMBDA: passerLignes(sortie, lignes, [&](ivec2 p) { return k.passeLambda(p); }); break;
+        case P_CORRECTION: passerLignes(sortie, lignes, [&](ivec2 p) { return k.passeCorrection(p); }); break;
+        case P_VITESSE: passerLignes(sortie, lignes, [&](ivec2 p) { return k.passeVitesse(p); }); break;
+        }
+        sortie.echanger(false);
+    }
+    // Passe sur une grille (entiers).
+    void passeG(int laquelle, Champ& sortie) {
+        if (gpu_) {
+            const GLuint p = programmes.p[laquelle];
+            glUseProgram(p);
+            uniformes(p, q_.texture());
+            sbx::gpu::dessiner(sortie.cibles[1 - sortie.courante]);
+            sortie.echanger(true);
+            return;
+        }
+        NoyauG k;
+        k.G = g_.cpu(); k.S = s_.cpu();
+        k.taille = ivec2(w_, h_); k.cases = ivec2(gw_, gh_); k.echelle = e_;
+        k.centre = centre_; k.rayon = rayon_; k.phase = phase_; k.sel = sel_;
+        ivec4* a = s_.lu.data();
+        if (laquelle == P_DEPOT) {
+            // Sur place : la passe ne lit que la maille qu'elle écrit (et la grille de recherche).
+            for (int y = std::max(centre_.y - rayon_, 0); y <= std::min(centre_.y + rayon_, h_ - 1); ++y)
+                for (int x = std::max(centre_.x - rayon_, 0); x <= std::min(centre_.x + rayon_, w_ - 1); ++x)
+                    a[std::size_t(y) * w_ + x] = k.passeDepot(ivec2(x, y));
+            return;
+        }
+        // Sable sur place, bloc par bloc : les blocs sont disjoints, et rien ne
+        // bouge sans un grain en haut du bloc et une place libre.
+#pragma omp parallel for schedule(static)
+        for (int y = phase_; y < h_ - 1; y += 2)
+            for (int x = phase_; x < w_ - 1; x += 2) {
+                const std::size_t c = std::size_t(y) * w_ + x;
+                if (a[c].x != 2 && a[c + 1].x != 2) continue;
+                if (a[c].x != 0 && a[c + 1].x != 0 && a[c + w_].x != 0 && a[c + w_ + 1].x != 0) continue;
+                const ivec4 hg = k.passeSable(ivec2(x, y)), hd = k.passeSable(ivec2(x + 1, y));
+                const ivec4 bg = k.passeSable(ivec2(x, y + 1)), bd = k.passeSable(ivec2(x + 1, y + 1));
+                a[c] = hg; a[c + 1] = hd; a[c + w_] = bg; a[c + w_ + 1] = bd;
+            }
+        (void)sortie;
+    }
+    // Remplit la grille de recherche d'après les positions de `positions`.
+    void ranger(Champ& positions) {
+        if (gpu_) {
+            glUseProgram(programmes.p[P_VIDE]);
+            uniformes(programmes.p[P_VIDE], q_.texture());
+            sbx::gpu::dessiner(g_.cibles[g_.courante]);
+            const GLuint p = programmes.p[P_POINTS];
+            glUseProgram(p);
+            sbx::gpu::lier(p, "Q", 1, positions.texture());
+            glUniform2i(glGetUniformLocation(p, "cases"), gw_, gh_);
+            glUniform1i(glGetUniformLocation(p, "rangee"), RANGEE);
+            for (int sens = 0; sens < 2; ++sens) {
+                // Chaque sens n'écrit que son canal.
+                glColorMask(sens == 0, sens == 1, 0, 0);
+                glUniform1i(glGetUniformLocation(p, "dernier"), sens ? nombre_ - 1 : -1);
+                sbx::gpu::dessinerPoints(g_.cibles[g_.courante], nombre_);
+            }
+            glColorMask(1, 1, 1, 1);
+            return;
+        }
+        NoyauG k;
+        k.S = s_.cpu(); k.taille = ivec2(w_, h_); k.echelle = e_;
+#pragma omp parallel for schedule(static)
+        for (int y = 0; y < gh_; ++y)
+            for (int x = 0; x < gw_; ++x)
+                g_.lu[std::size_t(y) * gw_ + x] = ivec2(k.passeVide(ivec2(x, y)).x);
+        for (int i = 0; i < nombre_; ++i) {
+            const ivec4& q = positions.lu[std::size_t(i)];
+            if (q.x < 0) continue;
+            const int cx = q.x >> 16, cy = q.y >> 16;
+            if (cx < 0 || cy < 0 || cx >= gw_ || cy >= gh_) continue;
+            const std::size_t c = std::size_t(cy) * gw_ + cx;
+            g_.lu[c].x = i + 1;
+            if (g_.lu[c].y <= 0) g_.lu[c].y = i + 1;
+        }
+    }
+    void grilleFinale() {
+        if (grilleAJour_) return;
+        ranger(x_);
+        grilleAJour_ = true;
+    }
+    void image() {
+        if (imageAJour_) return;
+        sbx::gpu::Session session;
+        grilleFinale();
+        if (gpu_) {
+            const GLuint p = programmes.p[P_IMAGE];
+            glUseProgram(p);
+            uniformes(p, q_.texture());
+            sbx::gpu::dessiner(image8_);
+            sbx::gpu::relire(image8_, image_.data());
+        } else {
+            NoyauG k;
+            k.X = x_.cpu(); k.G = g_.cpu(); k.S = s_.cpu();
+            k.taille = ivec2(w_, h_); k.cases = ivec2(gw_, gh_); k.echelle = e_;
+#pragma omp parallel for schedule(static)
+            for (int y = 0; y < h_; ++y)
+                for (int x = 0; x < w_; ++x) image_[4 * (std::size_t(y) * w_ + x)] = std::uint8_t(k.passeImage(ivec2(x, y)).x);
+        }
+        imageAJour_ = true;
+    }
+    void activerGpu() {
+        if (gpu_ || !sbx::gpu::disponible()) return;
+        sbx::gpu::Session session;
+        if (!preparerProgrammes()) return;
+        if (!x_.creerGpu() || !q_.creerGpu() || !g_.creerGpu() || !s_.creerGpu() || !sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4)) {
+            x_.detruireGpu(); q_.detruireGpu(); g_.detruireGpu(); s_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+            return;
+        }
+        x_.versGpu(); q_.versGpu(); s_.versGpu();
+        gpu_ = true;
+        grilleAJour_ = imageAJour_ = false;
+    }
+    void couperGpu(bool garder) {
+        if (!gpu_) return;
+        sbx::gpu::Session session;
+        if (garder) { x_.versCpu(); q_.versCpu(); s_.versCpu(); }
+        x_.detruireGpu(); q_.detruireGpu(); g_.detruireGpu(); s_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+        gpu_ = false;
+        cpuAJour_ = true;
+        grilleAJour_ = imageAJour_ = false;
+    }
+
+    int w_ = 0, h_ = 0, e_ = 1, gw_ = 0, gh_ = 0, taille_ = 0, capacite_ = 0, nombre_ = 0, rayon_ = 0, phase_ = 0;
+    std::uint32_t graine_ = 1, sel_ = 0;
+    long pas_ = 0;
+    ivec2 centre_;
+    Champ x_, q_;
+    Champ2 g_;
+    Champ s_;
+    bool gpu_ = false, demande_ = false, cpuAJour_ = true, grilleAJour_ = false, imageAJour_ = false;
+    sbx::gpu::Cible image8_;
+    std::vector<std::uint8_t> image_;
+    SbxVolumesCellules* volumes_ = nullptr;
+    std::vector<std::uint8_t> prevu_, occupees_, vues_;
+    std::vector<int> chassees_, places_, file_;
+};
+
+Monde* monde(void* p) { return static_cast<Monde*>(p); }
+void* creer(const SbxScene* s, const int* v) {
+    Monde* m = nullptr;
+    try {
+        m = new Monde;
+        if (!m->initialiser(*s, v)) { delete m; return nullptr; }
+    } catch (const std::bad_alloc&) { delete m; return nullptr; }
+    return m;
+}
+void detruire(void* p) { delete monde(p); }
+void avancer(void* p, int n) { monde(p)->avancer(n); }
+void deposer(void* p, int x, int y, int r, int m) { monde(p)->deposer(x, y, r, m); }
+void materiaux(void* p, std::uint8_t* s) { monde(p)->materiaux(s); }
+int inspecter(void* p, int x, int y, SbxPixel* px) { return monde(p)->inspecter(x, y, px); }
+void statistique(void* p, char* t, int n) { monde(p)->statistique(t, n); }
+int reglage(void* p, int i, int v) { return monde(p)->reglage(i, v); }
+std::int64_t masseEau(void* p) { return monde(p)->eau(); }
+SbxGrille grillePhysique(void* p) { return monde(p)->grille(); }
+void remuer(void* p, const SbxContactEau* c, int n) { monde(p)->remuer(c, n); }
+int occuper(void* p, const SbxBande* b, int n) { return monde(p)->occuper(b, n); }
+
+const char* const NON_OUI[] = {"non", "oui"};
+const char* const L_NON_OUI[] = {"NON", "OUI"};
+const char* const V_TAILLE[] = {"grosse", "fine"};
+const char* const L_TAILLE[] = {"GROSSES", "FINES"};
+const SbxReglage REGLAGES[] = {
+    {"gpu", "GPU", 2, NON_OUI, L_NON_OUI, 1},
+    {"particule", "PARTICULES", 2, V_TAILLE, L_TAILLE, 0},
+};
+const int V_DEFAUT[] = {0, 0};
+const SbxPrereglage PREREGLAGES[] = {{"pbf-particules", "PARTICULES PBF", V_DEFAUT}};
+
+} // namespace
+
+extern "C" const SbxMoteur sbx_moteur_pbf = {
+    "pbf", "PBF", SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
+    SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
+    "calcul entier ; noyau de rayon 2 particules ; gravite 0.02 px ; vitesse max 0.8 particule par pas ; 4 iterations de densite, pression gardee d'un pas au suivant ; 320 ou 640 particules dans la largeur",
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, grillePhysique, nullptr,
+    remuer, occuper
+};

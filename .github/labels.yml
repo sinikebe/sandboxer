@@ -1,0 +1,43 @@
+# Labels du dépôt : liste de référence.
+# Un label = nom, couleur, description. Les familles portent un préfixe « famille/ ».
+# Quand cette liste change, applique le même changement au dépôt dans la même pull request :
+#   gh api -X POST  repos/sinikebe/sandboxer/labels -f name=… -f color=… -f description=…
+#   gh api -X PATCH repos/sinikebe/sandboxer/labels/<ancien nom> -f new_name=…
+
+# type/ : la nature du travail. Un seul par issue ou pull request.
+- { name: type/bug,           color: "d73a4a", description: "Comportement faux ou plantage" }
+- { name: type/évolution,     color: "a2eeef", description: "Nouvelle fonction ou amélioration visible" }
+- { name: type/performance,   color: "ff7b00", description: "Rendre la simulation ou l'application plus rapide" }
+- { name: type/conception,    color: "c5def5", description: "Choix de conception à définir ou valider" }
+- { name: type/suivi,         color: "bfdadc", description: "Issue de suivi d'un ensemble de travaux" }
+- { name: type/sécurité,      color: "5319e7", description: "Secrets, permissions, exécution de code non fiable" }
+- { name: type/documentation, color: "0075ca", description: "Documents, règles de travail, fiches des agents" }
+- { name: type/maintenance,   color: "6e7781", description: "Rangement du code, outillage, sans effet visible" }
+
+# priorité/ : une seule, obligatoire sur les bugs.
+- { name: priorité/haute,   color: "b60205", description: "À traiter en premier : plantage ou risque de sécurité" }
+- { name: priorité/moyenne, color: "fbca04", description: "Comportement faux dans un cas réaliste" }
+- { name: priorité/basse,   color: "c2e0c6", description: "Cas lointain ou peu probable aujourd'hui" }
+
+# zone/ : la partie du projet touchée. Au moins une.
+- { name: zone/moteurs,     color: "1f6feb", description: "Physique des moteurs de simulation" }
+- { name: zone/coquille,    color: "7057ff", description: "Coquille SDL2 et adaptateurs des moteurs" }
+- { name: zone/banc,        color: "8a6d3b", description: "Banc de mesure des performances" }
+- { name: zone/publication, color: "5a5a5a", description: "Intégration continue, releases, historique, site" }
+- { name: zone/dépôt,       color: "24292f", description: "Organisation du dépôt, règles et agents" }
+
+# plateforme/ : seulement quand le sujet est propre à une plateforme.
+- { name: plateforme/android, color: "3ddc84", description: "Android" }
+- { name: plateforme/linux,   color: "f9d0c4", description: "Linux" }
+- { name: plateforme/web,     color: "006b75", description: "Version web et GitHub Pages" }
+- { name: plateforme/windows, color: "0078d4", description: "Windows" }
+
+# État : ce que l'issue attend.
+- { name: confirmé,         color: "1d76db", description: "Constat vérifié (reproduit ou relu dans le code)" }
+- { name: attente/décision, color: "d93f0b", description: "Attend une décision de Rodrigue" }
+- { name: attente/appareil, color: "0052cc", description: "Attend un essai sur un vrai appareil" }
+
+# clos/ : pourquoi une issue est fermée sans correction.
+- { name: clos/doublon,   color: "cfd3d7", description: "Déjà couvert par une autre issue" }
+- { name: clos/abandonné, color: "ffffff", description: "Ne sera pas traité" }
+- { name: clos/invalide,  color: "e4e669", description: "Constat non reproduit ou erroné" }

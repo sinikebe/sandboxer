@@ -1,0 +1,165 @@
+/* Sandboxer: common contract of the simulation engines (issue #72).
+ *
+ * Every engine is its own library (sandboxer::principal, sandboxer::lbm...)
+ * and exposes one function, declared in <sandboxer/NAME.h>:
+ *
+ *     const sbx_engine *sbx_NAME_engine(void);
+ *
+ * The table it returns is the whole interface: a game creates a world from a
+ * scene, steps it, reads the materials back and moves its bodies through the
+ * callbacks below. Optional callbacks are NULL when the engine lacks them.
+ *
+ * Plain C, so that C, C++ and game-engine bindings can all use it. A world is
+ * used from one thread at a time; two worlds can live side by side. */
+#ifndef SANDBOXER_H
+#define SANDBOXER_H
+#include <stdint.h>
+
+#if defined(_WIN32) && defined(SBX_BUILDING_SHARED)
+#define SBX_API __declspec(dllexport)
+#elif defined(_WIN32) && defined(SBX_USING_SHARED)
+#define SBX_API __declspec(dllimport)
+#elif defined(__GNUC__)
+#define SBX_API __attribute__((visibility("default")))
+#else
+#define SBX_API
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Version of this contract. An engine built against another version must not
+ * be used: check sbx_engine.abi_version before anything else. */
+#define SBX_ABI_VERSION 1
+
+/* Materials shared by all engines. */
+enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUNT = 4 };
+/* Value read back for a pixel reserved by a body of the host (see occupy). */
+#define SBX_BODY 4
+#define SBX_BIT(m) (1u << (m))
+#define SBX_ALL_MATERIALS (SBX_BIT(SBX_AIR) | SBX_BIT(SBX_WATER) | SBX_BIT(SBX_SAND) | SBX_BIT(SBX_ROCK))
+
+/* Initial content of a world. Arrays hold width * height values, row by row,
+ * origin at the top left. temperature and humidity may be NULL. */
+typedef struct sbx_scene {
+    int width, height;
+    const uint8_t *materials;
+    const int16_t *temperature;
+    const uint8_t *humidity;
+    uint32_t seed; /* seed of the engine's randomness */
+} sbx_scene;
+
+typedef struct sbx_pixel {
+    uint8_t material;
+    int has_state; /* 1 when the engine carries a local state (temperature, humidity) */
+    int16_t temperature;
+    uint8_t humidity;
+} sbx_pixel;
+
+/* One row of the footprint of the host's bodies: x0 included, x1 excluded.
+ * Only the union of the spans takes up room. */
+enum { SBX_SPAN_FIXED, SBX_SPAN_MOVING, SBX_SPAN_OTHER_ACTOR };
+typedef struct sbx_span {
+    int y, x0, x1, role;
+} sbx_span;
+
+/* A body moving through water: wet centre, radius in pixels, horizontal
+ * direction (-1 or +1). */
+typedef struct sbx_water_contact {
+    int x, y, radius, direction;
+} sbx_water_contact;
+
+/* Size of the physical grid, in cells, when it differs from the pixels. */
+typedef struct sbx_grid_size {
+    int width, height;
+} sbx_grid_size;
+
+/* Capabilities (sbx_engine.capabilities). */
+enum {
+    SBX_LOCAL_STATE = 1,   /* can carry temperature and humidity per pixel */
+    SBX_DETERMINISTIC = 2, /* same scene, seed and step count: same grid, whatever the thread count */
+    SBX_POROUS_MEDIUM = 4, /* sand is a porous medium that water goes through */
+    SBX_TOP_VIEW = 8       /* height field seen from above: each pixel is a column and
+                              gravity is perpendicular to the image */
+};
+
+/* A setting has a list of values; the current value is an index in it. */
+typedef struct sbx_setting {
+    const char *id;            /* stable identifier */
+    const char *name;          /* display name */
+    int value_count;
+    const char *const *values; /* stable identifiers of the values */
+    const char *const *labels; /* display names of the values */
+    int hot;                   /* 1: can change while the world runs; 0: fixed at creation */
+} sbx_setting;
+
+/* A named set of setting values. */
+typedef struct sbx_preset {
+    const char *id;
+    const char *name;
+    const int *values; /* setting_count value indices, or NULL for the defaults */
+} sbx_preset;
+
+/* A world is opaque: only the engine that created it can use it. */
+typedef struct sbx_world sbx_world;
+
+typedef struct sbx_engine {
+    uint32_t abi_version;   /* SBX_ABI_VERSION the engine was built with */
+    uint32_t rules_version; /* grows whenever the engine's physical rule changes: worlds
+                               and replays are only comparable for the same value */
+    const char *id;         /* stable identifier ("principal", "lbm"...) */
+    const char *name;       /* display name */
+    unsigned capabilities;
+    unsigned scene_materials; /* materials the scene loader understands (SBX_BIT) */
+    unsigned brush_materials; /* materials deposit() accepts (SBX_BIT) */
+    int setting_count;
+    const sbx_setting *settings;
+    int preset_count; /* at least 1; the first one is the default */
+    const sbx_preset *presets;
+    const char *parameters; /* fixed numeric parameters, for reports, or NULL */
+
+    /* setting_values: setting_count value indices, or NULL for the default
+     * preset. Returns NULL on failure (memory, impossible combination). */
+    sbx_world *(*world_create)(const sbx_scene *scene, const int *setting_values);
+    void (*world_destroy)(sbx_world *world);
+    void (*step)(sbx_world *world, int steps);
+    /* Puts `material` in the air pixels of the disc (x, y, radius). */
+    void (*deposit)(sbx_world *world, int x, int y, int radius, int material);
+    /* Writes the visible material of each pixel (width * height bytes). */
+    void (*read_materials)(sbx_world *world, uint8_t *out);
+
+    /* ---- optional: NULL when the engine lacks them ---- */
+    int (*inspect)(sbx_world *world, int x, int y, sbx_pixel *pixel); /* 1 on success; `pixel` is only written on success */
+    void (*statistics)(sbx_world *world, char *text, int size);
+    /* Setting `index`: value < 0 reads it, otherwise sets it when the setting
+     * is hot. Returns the value in force. */
+    int (*setting)(sbx_world *world, int index, int value);
+    /* Exact amount of water, in the engine's own integer unit, when counting
+     * water pixels does not give it. Never changes without a deposit. */
+    int64_t (*water_mass)(sbx_world *world);
+    sbx_grid_size (*physical_grid)(sbx_world *world);
+    int64_t (*sand_mass)(sbx_world *world);
+    /* Bodies stirring the water before a step: mechanical work only, no
+     * matter is added or removed. */
+    void (*stir_water)(sbx_world *world, const sbx_water_contact *contacts, int count);
+    /* Replaces the union of the host's bodies. An empty list frees the room.
+     * Returns 0 on refusal (no room left): the previous footprint and all the
+     * matter are then kept. */
+    int (*occupy)(sbx_world *world, const sbx_span *spans, int count);
+    /* Top view: gap between the highest and lowest water surface; -1 without water. */
+    int (*water_relief)(sbx_world *world);
+    /* Shade of each pixel (width * height bytes, 255 = plain material colour,
+     * less = darker), to show a height or a depth. */
+    void (*read_shades)(sbx_world *world, uint8_t *out);
+} sbx_engine;
+
+/* Worker threads used by the engines of this process (OpenMP when available,
+ * otherwise always 1). */
+SBX_API int sbx_thread_count(void);
+SBX_API void sbx_set_thread_count(int count);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

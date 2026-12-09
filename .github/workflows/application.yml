@@ -11,6 +11,12 @@ on:
 permissions:
   contents: write
 
+# « shell: bash » lance bash avec -eo pipefail : dans « commande | tee fichier »,
+# l'échec de la commande fait échouer l'étape (issue #35).
+defaults:
+  run:
+    shell: bash
+
 env:
   SDL2_VERSION: 2.30.9
   SDL2_MINGW_SHA256: b188d165dc4a0372042bff3d0c18e9bb90772581e92a7b8b47b521b47714f75c
@@ -67,7 +73,8 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - run: sudo apt-get update -q && sudo apt-get install -y -q libsdl2-dev
+      # libegl1 et libgles2 : OpenGL ES logiciel de Mesa, pour essayer le réglage « gpu » sans carte graphique.
+      - run: application/outils/paquets-ci.sh libsdl2-dev xvfb xauth xdotool xclip libegl1 libgles2
       - name: Compiler
         run: |
           cmake -S application -B build -DSBX_BUILD=${{ needs.preparer.outputs.build }} \
@@ -75,17 +82,74 @@ jobs:
           cmake --build build -j
       - name: Essais
         run: |
+          ctest --test-dir build --output-on-failure
+          if ./build/sandboxer-banc --liste | awk '$1=="reglage" && $3=="gpu"{gpu=1} END{exit !gpu}'; then
+            ./build/essai-personnages --exiger-gpu
+            ./build/essai-volumes --exiger-gpu
+          fi
           for m in $(./build/sandboxer-banc --liste | awk '$1=="moteur"{print $2}'); do
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene u-ferme
+            SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene personnages --taille 320X180 --fils 1
           done
           ./build/sandboxer-banc --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+      - name: Chaque moteur est une bibliothèque utilisable seule (issue 72)
+        # engines/ construit sans l'application ; un programme C par moteur, lié à ce
+        # seul moteur, crée un monde et l'avance par le contrat public.
+        run: |
+          cmake -S engines -B build-engines
+          cmake --build build-engines -j
+          ctest --test-dir build-engines --output-on-failure
+          # Paquet des bibliothèques : en-têtes publics, une bibliothèque par moteur.
+          cmake --install build-engines --prefix paquet-engines/sandboxer-engines
+          cp engines/README.md paquet-engines/sandboxer-engines/
+          tar -C paquet-engines -czf sandboxer-engines-linux-x86_64.tar.gz sandboxer-engines
+      - name: Le paquet des moteurs s'utilise depuis un jeu (issue 72)
+        # Hôtes extérieurs construits contre le paquet installé : C seul, C++ seul,
+        # module partagé (extension native), jeu qui a son propre Box2D, jeu compilé
+        # par Clang ; hôtes C++ seul et C seul avec add_subdirectory.
+        # Paquet partagé : mêmes hôtes, et seuls les symboles du contrat sont exportés.
+        run: |
+          cmake -S application -B build-partage -DSBX_SHARED=ON -DSBX_COQUILLE=OFF
+          cmake --build build-partage -j --target sandboxer-banc
+          cmake --install build-partage --prefix paquet-partage
+          SBX_EXIGER_CLANG=1 engines/tests/sdk.sh paquet-engines/sandboxer-engines paquet-partage
+          # En mode partagé, le banc lit le profil des passes du moteur GPU qu'il mesure.
+          ./build-partage/sandboxer-banc --scenes chute --moteurs grille:gpu=oui \
+            --largeur 160 --hauteur 90 --echauffement 2 --mesures 5 | tee profil-partage.txt
+          grep -q "passePression" profil-partage.txt
+      - name: Matrice du bouton Mesurer et de la CLI (issue 33)
+        run: xvfb-run -a -s '-screen 0 1280x800x24' python3 application/essais/banc_interface.py build
+      - name: Tests des moteurs Pixels et LBM
+        # Sortie d'eau commune à deux nappes, bassins séparés par un mur, grain posé sur une eau au repos.
+        run: |
+          make -C implementations/vases-communicants test
+          make -C prototypes/claude-lbm tests && ./prototypes/claude-lbm/tests
+      - name: Empreintes des préréglages (issue 33)
+        run: ./build/sandboxer-empreintes --verifier application/essais/empreintes-reference.tsv
+      - name: Le réglage « gpu » donne les mêmes empreintes que le CPU
+        # Rendu logiciel de Mesa : vérifie le résultat, pas la vitesse. Échoue aussi si aucun contexte n'est créé.
+        run: ./build/sandboxer-empreintes --verifier application/essais/empreintes-reference.tsv --gpu
       - name: Régression eau et sable (issue 14)
         run: |
           ./build/sandboxer-regression
           ./build/sandboxer-regression --largeur 320 --hauteur 180 --pas 565
           ./build/sandboxer-regression --largeur 1920 --hauteur 1080 --pas 1500
+      - name: Le contrôle de masse de LBM détecte une fuite (issue 18)
+        run: |
+          # Une fuite volontaire de 4 096 unités par pas (environ 5 cellules en tout) doit faire échouer le scénario.
+          # L'échec attendu est celui du contrôle de masse (code 1 et « ECHEC masse ») :
+          # une autre erreur, par exemple un préréglage inconnu, fait échouer l'étape.
+          code=0
+          SBX_LBM_FUITE=4096 ./build/sandboxer-regression --moteurs claude-lbm | tee fuite-lbm.txt || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "::error::Code $code au lieu de 1 : la fuite de masse n'a pas été détectée, ou la régression n'a pas tourné"; exit 1
+          fi
+          if ! grep -q "ECHEC masse" fuite-lbm.txt || ! grep -q "masse exacte de claude-lbm" fuite-lbm.txt; then
+            echo "::error::La régression a échoué pour une autre raison qu'une perte de masse"; exit 1
+          fi
       - name: Banc de la version
-        run: ./build/sandboxer-banc | tee banc-linux.txt
+        # Toutes les combinaisons de réglages ; échoue si une ligne attendue manque.
+        run: ./build/sandboxer-banc --matrice | tee banc-linux.txt
       - name: Paquet
         run: |
           mkdir -p paquet/sandboxer
@@ -101,6 +165,7 @@ jobs:
             sandboxer-linux-x86_64.tar.gz
             sandboxer-linux-x86_64
             sandboxer-lanceur-linux-x86_64
+            sandboxer-engines-linux-x86_64.tar.gz
             banc-linux.txt
 
   windows:
@@ -111,7 +176,7 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - run: sudo apt-get update -q && sudo apt-get install -y -q mingw-w64
+      - run: application/outils/paquets-ci.sh g++-mingw-w64-x86-64-posix
       - name: SDL2 pour MinGW
         run: |
           curl -fsSL -o sdl2.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-devel-${SDL2_VERSION}-mingw.tar.gz"
@@ -128,6 +193,25 @@ jobs:
           cp build/sandboxer.exe sandboxer-windows-x86_64.exe
           cp build/sandboxer-banc.exe sandboxer-banc-windows-x86_64.exe
           cp build/sandboxer-lanceur.exe sandboxer-lanceur-windows-x86_64.exe
+      - name: Chaque moteur en DLL, avec le socle GPU partagé (issue 72)
+        # Les trois moteurs GPU prennent leurs fonctions et leurs données dans
+        # libsandboxer_gpu.dll ; les exemples sont lancés par le job windows-essai.
+        run: |
+          cmake -S engines -B build-dll -DCMAKE_TOOLCHAIN_FILE="$PWD/application/cmake/mingw-w64.cmake" \
+            -DSBX_SHARED=ON -DSBX_EXAMPLES=ON -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_SHARED_LINKER_FLAGS=-static
+          cmake --build build-dll -j
+          mkdir moteurs-dll && cp build-dll/*.dll build-dll/example-*.exe moteurs-dll/
+          # Paquet installé : un client C extérieur par moteur, qui appelle aussi
+          # sbx_thread_count() et sbx_set_thread_count().
+          cmake --install build-dll --prefix paquet-dll
+          cmake -S engines/tests/threads -B build-clients-dll -DCMAKE_TOOLCHAIN_FILE="$PWD/application/cmake/mingw-w64.cmake" \
+            -Dsandboxer_DIR="$PWD/paquet-dll/lib/cmake/sandboxer" -DCMAKE_EXE_LINKER_FLAGS=-static
+          cmake --build build-clients-dll -j
+          cp build-clients-dll/threads-*.exe moteurs-dll/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dll
+          path: moteurs-dll
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -145,7 +229,19 @@ jobs:
           name: windows
       - name: Banc court sous Windows
         shell: bash
-        run: ./sandboxer-banc-windows-x86_64.exe --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+        run: |
+          ./sandboxer-banc-windows-x86_64.exe --largeur 320 --hauteur 180 --echauffement 10 --mesures 50
+          ./sandboxer-banc-windows-x86_64.exe --scenes personnages-temoin,personnages --largeur 144 --hauteur 81 --echauffement 160 --mesures 10 --fils 1
+          SDL_VIDEODRIVER=dummy ./sandboxer-windows-x86_64.exe --smoke-test --scene personnages --taille 320X180 --fils 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-dll
+          path: moteurs-dll
+      - name: Un exemple et un client du paquet installé par moteur en DLL
+        shell: bash
+        run: |
+          cd moteurs-dll
+          for exemple in example-*.exe threads-*.exe; do ./"$exemple"; done
 
   web:
     needs: preparer
@@ -186,6 +282,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          # Dépendances Gradle gardées d'un build à l'autre : moins de téléchargements
+          # depuis Maven Central, qui limite parfois le débit (réponse 429).
+          cache: gradle
+          cache-dependency-path: |
+            application/android/**/*.gradle
+            application/android/gradle/wrapper/gradle-wrapper.properties
       - name: SDL2 pour Android
         run: application/android/prepare-sdl.sh
       - name: Clé de signature
@@ -202,9 +304,15 @@ jobs:
         working-directory: application/android
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:assembleRelease -PsbxBuild=${{ needs.preparer.outputs.build }} \
-            -PsbxBranche="${{ needs.preparer.outputs.branche }}" -PsbxIdent="${{ needs.preparer.outputs.identifiant }}" \
-            -PsbxCommit=${{ needs.preparer.outputs.commit }}
+          # Jusqu'à 4 essais espacés : un téléchargement refusé (429) n'est pas une erreur du code.
+          for essai in 1 2 3 4; do
+            if ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease -PsbxBuild=${{ needs.preparer.outputs.build }} \
+              -PsbxBranche="${{ needs.preparer.outputs.branche }}" -PsbxIdent="${{ needs.preparer.outputs.identifiant }}" \
+              -PsbxCommit=${{ needs.preparer.outputs.commit }}; then break; fi
+            if [ "$essai" = 4 ]; then exit 1; fi
+            echo "::warning::Essai $essai du build Android en échec, nouvel essai dans $((essai * 60)) s"
+            sleep $((essai * 60))
+          done
           apk=app/build/outputs/apk/release/app-release.apk
           ls -la "$apk"
           if [ -n "$SBX_KEYSTORE" ]; then
@@ -219,7 +327,16 @@ jobs:
 
   publier:
     needs: [preparer, linux, windows, windows-essai, web, android]
-    if: needs.preparer.outputs.deja_publiee != 'true'
+    # Sur une branche de travail, un échec du seul job Android ne bloque pas la
+    # release : elle sort sans APK, pour que la version reste testable sur les
+    # autres plateformes. Sur main et dev, toutes les plateformes sont exigées.
+    if: >-
+      always() && needs.preparer.outputs.deja_publiee != 'true' &&
+      needs.preparer.result == 'success' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.windows-essai.result == 'success' &&
+      needs.web.result == 'success' &&
+      (needs.android.result == 'success' ||
+       (needs.preparer.outputs.identifiant != 'main' && needs.preparer.outputs.identifiant != 'dev'))
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
@@ -231,7 +348,7 @@ jobs:
       FICHIERS_BASE: >-
         sandboxer-linux-x86_64.tar.gz sandboxer-linux-x86_64 sandboxer-lanceur-linux-x86_64
         sandboxer-windows-x86_64.exe sandboxer-banc-windows-x86_64.exe sandboxer-lanceur-windows-x86_64.exe
-        sandboxer-web.zip historique.json
+        sandboxer-web.zip sandboxer-engines-linux-x86_64.tar.gz historique.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
