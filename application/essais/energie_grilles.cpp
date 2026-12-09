@@ -172,7 +172,7 @@ void transportHumide() {
         for (ivec4 c : capture) if (c.z != 1) {
             verifier(c.w>=0 && c.z/2>=0 && c.z/2<=c.x/4-c.x/8 &&
                      c.w-c.z/2>=0 && c.w-c.z/2<=c.x/8,"sites occupés hors capacité");
-            s.eau+=c.w+c.y; s.potentiel+=Entier(c.w)*c.x;
+            s.eau+=c.w+c.y; s.potentiel+=Entier(c.w)*c.x+Entier(c.y)*(2LL*c.x+c.y);
             s.surface-=1024LL*(c.w-c.z/2)+128LL*(c.z/2);
         }
         return s;
@@ -195,11 +195,11 @@ void transportHumide() {
                 const ivec4 a=k.terrain(p), b=k.terrain(q);
                 if (a.x<=b.x) continue;
                 auto g=k.glissementPore(a,b);
-                const Entier delta=Entier(g.source.w)*g.source.x+Entier(g.cible.w)*g.cible.x-
-                                   Entier(a.w)*a.x-Entier(b.w)*b.x;
+                auto gravite=[](ivec4 c) { return Entier(c.w)*c.x+Entier(c.y)*(2LL*c.x+c.y); };
+                const Entier delta=gravite(g.source)+gravite(g.cible)-gravite(a)-gravite(b);
                 const double disponible=2.5*(double(a.x)*a.x+double(b.x)*b.x-
                                     double(g.source.x)*g.source.x-double(g.cible.x)*g.cible.x);
-                verifier(g.variationLiee==delta && g.travailSolide==std::max<Entier>(0,delta) &&
+                verifier(g.variationEau==delta && g.travailSolide==std::max<Entier>(0,delta) &&
                          g.travailSolide<=disponible,"travail du squelette sec");
                 travail+=g.travailSolide;
                 transporte|=g.source.w!=a.w;
@@ -215,9 +215,71 @@ void transportHumide() {
     }
     const auto ponctuel=k.glissementPore(ivec4(1000,0,250,250),ivec4(0));
     verifier(ponctuel.source.x==920 && ponctuel.source.w==230 && ponctuel.cible.w==20 &&
-             ponctuel.source.y==0 && ponctuel.cible.y==0 && ponctuel.variationLiee==-36800,
+             ponctuel.source.y==0 && ponctuel.cible.y==0 && ponctuel.variationEau==-36800,
              "transport de la colonne saturée de 1000 dans une colonne vide");
 }
+// Compare les mêmes paires de colonnes à la passe du pilote, y compris les
+// hautes colonnes. Les stocks sont reconstruits en entiers de 64 bits, sans
+// appeler les formules de la passe sous test.
+void hydrostatique(bool gpu) {
+    constexpr const char* texte =
+#define SBX_NOYAU(...) #__VA_ARGS__
+#include "../../engines/gpu/pores.inc"
+#include "../../engines/pipes/tuyaux.inc"
+#undef SBX_NOYAU
+        "ivec4 couple(ivec2 p) { GlissementPore r=glissementPore(texelFetch(T,ivec2(0,0),0),texelFetch(T,ivec2(1,0),0));"
+        "MouillagePore m=effetPores(ivec2(0,0));"
+        "return p.x==0 ? r.source : (p.x==1 ? r.cible : (p.x==2 ? ivec4(r.variationEau,r.travailSolide,0,0)"
+        " : (p.x==3 ? m.matiere : m.energie))); }";
+    constexpr const char* declarations = "uniform isampler2D T,F,N; uniform ivec2 taille,centre;"
+        "uniform int phasePores,absorption,frottement,talus,seuil,rayon,mince; uniform ivec4 quantite;";
+    sbx::gpu::Session session;
+    Champ entree, sortie;
+    GLuint shader=0;
+    if (gpu) {
+        shader=compilerPasse(declarations,texte,"couple");
+        entree.creer(2,1); sortie.creer(5,1);
+        verifier(shader && entree.creerGpu() && sortie.creerGpu(),"compilation de la passe hydrostatique");
+        glUseProgram(shader); glUniform1i(glGetUniformLocation(shader,"talus"),160);
+        glUniform2i(glGetUniformLocation(shader,"taille"),2,1);
+    }
+    auto gravite=[](ivec4 c) { return Entier(c.w)*c.x+Entier(c.y)*(2LL*c.x+c.y); };
+    for (auto eaux : {ivec2(0,10000),ivec2(0,1000),ivec2(1000,0),ivec2(10000,10000),
+                      ivec2(40000000,40001000),ivec2(0,100000000)}) {
+        const ivec4 a(1000,eaux.x,250,250),b(0,eaux.y,0,0);
+        Tuyaux k; auto r=k.glissementPore(a,b);
+        if (gpu) {
+            entree.lu={a,b}; entree.versGpu(); sbx::gpu::lier(shader,"T",0,entree.texture());
+            sbx::gpu::dessiner(sortie.cibles[0]); sortie.versCpu();
+            verifier(sortie.lu[0]==r.source && sortie.lu[1]==r.cible &&
+                     sortie.lu[2]==ivec4(r.variationEau,r.travailSolide,0,0),"colonnes divergentes sur GPU");
+        }
+        const Entier delta=gravite(r.source)+gravite(r.cible)-gravite(a)-gravite(b);
+        const double sec=2.5*(double(a.x)*a.x+double(b.x)*b.x-
+                              double(r.source.x)*r.source.x-double(r.cible.x)*r.cible.x);
+        verifier(delta==r.variationEau && std::max<Entier>(0,delta)==r.travailSolide && r.travailSolide<=sec,
+                 "travail hydrostatique sur l'eau liée et la couche libre");
+        verifier(((eaux.y-eaux.x)>=10000) == (r.source.x==a.x),"glissement admissible ou interdit");
+    }
+    for (int libre : {40000000,100000000}) {
+        const ivec4 a(1024,libre,0,0),b(0,0,1,0);
+        const ivec4 colonnes[2]={a,b};
+        Tuyaux k; k.taille=ivec2(2,1); k.T={colonnes,2};
+        const auto resultat=k.effetPores(ivec2(0));
+        if (gpu) {
+            entree.lu={a,b}; entree.versGpu(); sbx::gpu::lier(shader,"T",0,entree.texture());
+            sbx::gpu::dessiner(sortie.cibles[0]); sortie.versCpu();
+            verifier(sortie.lu[3]==resultat.matiere && sortie.lu[4]==resultat.energie,"sorption sous forte charge, GPU");
+        }
+        const auto c=resultat.matiere;
+        const Entier dp=gravite(c)-gravite(a);
+        verifier(c.w>0 && c.y+c.w==libre && resultat.energie.x==dp &&
+                 resultat.energie.z==surface(c.w,256) && Entier(resultat.energie.w)==-dp-resultat.energie.z,
+                 "premier moment et chaleur sous forte charge");
+    }
+    if (gpu) { entree.detruireGpu(); sortie.detruireGpu(); glDeleteProgram(shader); }
+}
+
 // Comparaison des passes effectivement exécutées par OpenGL ES, avec
 // relecture des quatre compteurs et bascule entre les deux implémentations.
 void verifierGpu(const sbx_engine& moteur) {
@@ -254,7 +316,9 @@ void verifierGpu(const sbx_engine& moteur) {
 }
 int main(int argc, char** argv) {
     try {
-        if (argc==2 && std::string(argv[1])=="--exiger-gpu") {
+        const bool gpu=argc==2 && std::string(argv[1])=="--exiger-gpu";
+        hydrostatique(gpu);
+        if (gpu) {
             sbx_set_thread_count(1);
             for (const auto* e : {sbx_grid_engine(),sbx_pbf_engine(),sbx_pipes_engine()}) verifierGpu(*e);
         }

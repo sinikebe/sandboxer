@@ -132,18 +132,25 @@ ReservePore reserveColonne(ivec4 t) {
 }
 struct GlissementPore {
     ivec4 source, cible;
-    int variationLiee, travailSolide;
+    int variationEau, travailSolide;
 };
 GlissementPore glissementPore(ivec4 a, ivec4 b) {
-    GlissementPore r; r.source=a; r.cible=b; r.variationLiee=0; r.travailSolide=0;
+    GlissementPore r; r.source=a; r.cible=b; r.variationEau=0; r.travailSolide=0;
     if ((a.w == 0 && b.w == 0) || a.x <= b.x) return r;
-    int q = min(glisser(a,b), min(1024, (2147483647 / max(1,a.x)) / 8)) / 8 * 8;
+    // La tête de liquide intervient par sa différence. La borne garantit
+    // les produits entiers même sous deux lacs hauts presque au même niveau.
+    int ecartLiquide = b.y - a.y;
+    int amplitude = max(max(1,a.x),max(ecartLiquide,-ecartLiquide));
+    int q = min(glisser(a,b), min(1024, (2147483647 / amplitude) / 8)) / 8 * 8;
     for (; q >= 8; q = (q / 16) * 8) {
         ivec2 pores = poresEmportes(a,0,q);
         int eau = pores.x + pores.y;
         // P_liee = R H, en demi-unités de hauteur. L'eau déjà dans les
         // colonnes change aussi d'altitude lorsque le lit change d'épaisseur.
-        int dp = q * ((b.w + eau) - (a.w - eau)) + eau * (b.x - a.x);
+        // Les tranches libres gardent leur épaisseur pendant le glissement.
+        // Leur base descend de q à la source, et monte d'autant à l'arrivée.
+        int dp = q * ((b.w + eau) - (a.w - eau)) + eau * (b.x - a.x)
+               + 2 * q * ecartLiquide;
         // Le poids sec est 2,5 fois celui de l'eau. La baisse effective de
         // 2,5 (Ha² + Hb²) peut lever la part liée ; son surplus appartient
         // à l'éboulement sec et ne chauffe pas le bilan du mouillage.
@@ -151,7 +158,7 @@ GlissementPore glissementPore(ivec4 a, ivec4 b) {
         if (dp > disponible) continue;
         r.source = ivec4(a.x-q,a.y,a.z-2*pores.y,a.w-eau);
         r.cible = ivec4(b.x+q,b.y,b.z+2*pores.y,b.w+eau);
-        r.variationLiee = dp; r.travailSolide = max(0,dp);
+        r.variationEau = dp; r.travailSolide = max(0,dp);
         break;
     }
     return r;
@@ -169,7 +176,7 @@ MouillagePore effetPores(ivec2 p) {
     v = recoitSable ? glisse.source : glisse.cible;
     MouillagePore r = echangePores(reserveColonne(m), reserveColonne(v),32);
     if (recoitSable) {
-        int dp = glisse.variationLiee - glisse.travailSolide;
+        int dp = glisse.variationEau - glisse.travailSolide;
         r.energie = r.energie + ivec4(dp,0,0,-dp);
     }
     // Avant l'échange, un site faible peut céder son eau à un site fort

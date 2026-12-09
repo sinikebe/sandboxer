@@ -50,6 +50,15 @@ VersementPore versementPore(ReservePore source, ReservePore cible, bool liee, in
     VersementPore t;
     t.q = 0; t.energie = ivec4(0);
     int haut = min(demande, min(liee ? source.liee : source.libre, cible.capacite - cible.liee));
+    if (haut <= 0) return t;
+    // Un prélèvement réunit jusqu'à trois transactions par colonne ; ses
+    // contributions sont ajoutées au travail du glissement. Fractionner les
+    // grands transferts en hauteur avant tout produit conserve ces sommes
+    // signées sur 32 bits sans réduire le débit aux hauteurs ordinaires.
+    int altitude0 = liee ? source.centreSable : source.baseLiquide + source.colonne * (2 * source.libre);
+    int ecart0 = cible.centreSable - altitude0;
+    int ecartMax = max(max(ecart0,-ecart0),max(source.cinetique,LIAISON_FORTE));
+    haut = min(haut, (2147483647 / 8) / (ecartMax + haut));
     // Le travail moyen croît avec le volume : une recherche décroissante
     // n'est nécessaire que si le transfert proposé dépasse sa réserve.
     for (int q = haut; q > 0; --q) {
