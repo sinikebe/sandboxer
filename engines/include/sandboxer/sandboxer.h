@@ -63,11 +63,20 @@ typedef struct sbx_pixel {
     uint8_t sand_saturation; /* fraction of sand pore capacity filled, 0..255 */
 } sbx_pixel;
 
-/* Quantities share the engine's integer water unit. In a closed world the
- * sum is constant. Retained water travels with sand and occupies its pores. */
+/* Quantities share an integer storage unit. Where water_mass is available,
+ * free_water + retained_water == units_per_water_mass * water_mass(world).
+ * In a closed world the sum is constant. Retained water travels with sand. */
 typedef struct sbx_water_storage {
     int64_t free_water, retained_water;
+    uint32_t units_per_water_mass;
 } sbx_water_storage;
+
+/* Signed energy changes due to wetting since world creation, in one native
+ * energy unit per engine. Negative surface energy is released by filling dry
+ * pores. Excludes exchanges caused by other solver steps and external work. */
+typedef struct sbx_wetting_energy {
+    double potential, kinetic, surface, thermal;
+} sbx_wetting_energy;
 
 /* One row of the footprint of the host's bodies: x0 included, x1 excluded.
  * Only the union of the spans takes up room. */
@@ -167,6 +176,7 @@ typedef struct sbx_engine {
     int (*water_storage)(sbx_world *world, sbx_water_storage *out);
     /* One saturation byte per visible pixel, zero outside sand. */
     void (*read_sand_saturation)(sbx_world *world, uint8_t *out);
+    int (*wetting_energy)(sbx_world *world, sbx_wetting_energy *out);
 } sbx_engine;
 
 /* Worker threads used by the engines of this process (OpenMP when available,

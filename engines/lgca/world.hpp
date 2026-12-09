@@ -16,6 +16,7 @@ struct Site {
     int nw = 0, ns = 0;
 };
 class World {
+    friend struct CapillaryTrial;
   public:
     multi::Domain domain;
 
@@ -51,8 +52,9 @@ class World {
     };
     using PoreChannels = std::array<Pores, 5>;
     bool wetting;
+    SbxEnergieMouillage exchanges{};
     std::vector<PoreChannels> pores, nextPores;
-    std::vector<int> seen, capillaryQueue;
+    std::vector<int> seen, capillaryQueue, mobilePores;
     unsigned injectedSand = 0;
     static constexpr int bindingEnergy = 8; // gravitational cost of four native links
     static int64_t shareHeat(int64_t heat, int64_t mass, int64_t total) {
@@ -108,6 +110,10 @@ class World {
                 if (!fromPore) grid[src].nw -= n;
                 grid[dst].sand[b].heat += heat + int64_t(n) * release;
                 receiver.filled += n;
+                exchanges.potential += int64_t(n) * (cells[dst].potential - cells[src].potential);
+                exchanges.kinetic += int64_t(n) * ((b != rest) - (a != rest));
+                if (!fromPore) exchanges.surface -= int64_t(n) * bindingEnergy;
+                exchanges.thermal += int64_t(n) * release;
                 left -= n;
             }
         }
@@ -118,6 +124,9 @@ class World {
         // represents capillary bridges even on a lattice with a single dry
         // grain per site and discrete pores on only one grain in four.
         seen.assign(mesh.size(), -1);
+        mobilePores.resize(mesh.size());
+        for (int k = 0; k < mesh.size(); ++k)
+            mobilePores[k] = totalPores(k).filled;
         for (int src = 0; src < mesh.size(); ++src) {
             if (!grid[src].nw) continue;
             capillaryQueue.clear();
@@ -150,8 +159,8 @@ class World {
             }
         }
         // Transport retained water further through a concentration gradient.
-        // Each face is visited once, bottom first; gravity may empty a single
-        // saturated pore downwards without alternating it back on the next step.
+        // Only water already bound at the start of this pass can travel, once.
+        // Gravity can drain one whole pore downhill despite integer rounding.
         for (const auto &face : mesh.faces) {
             if (!grid[face.a].ns || !grid[face.b].ns) continue;
             const auto a = totalPores(face.a), b = totalPores(face.b);
@@ -163,8 +172,9 @@ class World {
             const bool downhill = cells[src].potential > cells[dst].potential;
             const int n = int((std::abs(gradient) + (downhill ? denominator - 1 : 0)) / denominator);
             const int dir = face.normal.x != 0 ? east : south;
-            if (n && touching(face.a, SBX_SABLE, face.b, SBX_SABLE, dir))
-                takeWater(src, dst, std::min(n, std::max(1, cells[src].width / 4)), true);
+            const int amount = std::min({n, mobilePores[src], std::max(1, cells[src].width / 4)});
+            if (amount && touching(face.a, SBX_SABLE, face.b, SBX_SABLE, dir))
+                mobilePores[src] -= takeWater(src, dst, amount, true);
         }
     }
     static constexpr int heatScale = 16, kelvinOffset = 2732;
@@ -648,6 +658,7 @@ class World {
         }
         return result;
     }
+    SbxEnergieMouillage wettingEnergy() const { return exchanges; }
     void readSaturation(uint8_t *out) const {
         std::fill_n(out, domain.rock.size(), 0);
         if (!wetting) return;

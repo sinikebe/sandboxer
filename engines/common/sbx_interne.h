@@ -75,7 +75,10 @@ typedef struct {
     uint8_t saturation;
 } SbxPixel;
 
-typedef struct { int64_t libre, retenue; } SbxEauSable;
+/* La valeur implicite 0 du facteur interne équivaut à 1. Le SDK renvoie
+ * toujours un facteur strictement positif. */
+typedef struct { int64_t libre, retenue; uint32_t unites_par_masse; } SbxEauSable;
+typedef sbx_wetting_energy SbxEnergieMouillage;
 
 /* Capacités */
 enum {
@@ -165,6 +168,7 @@ typedef struct SbxMoteur {
     void  (*nuances)(void *monde, uint8_t *sortie);
     int (*bilan_eau_sable)(void *monde, SbxEauSable *bilan);
     void (*saturations_sable)(void *monde, uint8_t *sortie);
+    int (*energie_mouillage)(void *monde, SbxEnergieMouillage *bilan);
 } SbxMoteur;
 
 /* Nombre de fils de calcul (OpenMP si disponible, sinon 1). */

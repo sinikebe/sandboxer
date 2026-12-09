@@ -37,6 +37,8 @@ struct ResultatBanc {
     unsigned interactions = 0;
     SbxEauSable debut{}, fin{};
     bool bilanEau = false;
+    SbxEnergieMouillage energie{};
+    bool bilanMouillage = false;
 };
 
 struct InfoVersion {
@@ -77,6 +79,8 @@ private:
     std::vector<double> temps_;
     SbxEauSable eauInitiale_{}, eauApresEchauffement_{};
     bool bilanInitial_ = false, bilanEchauffe_ = false;
+    SbxEnergieMouillage energieApresEchauffement_{};
+    bool energieEchauffee_ = false;
 };
 
 } // namespace sbx

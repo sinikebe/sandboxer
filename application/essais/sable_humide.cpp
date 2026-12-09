@@ -2,6 +2,7 @@
 #include "scenes.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <memory>
 
@@ -38,7 +39,7 @@ bool verifier(const sbx::Configuration& c, bool contact, unsigned mode, bool gpu
         std::fprintf(stderr, "%s mode %u contact %d pas %d : %s\n", c.id().c_str(), mode, contact, pas, motif);
         return false;
     };
-    if (!monde || !m.bilan_eau_sable || !m.saturations_sable || !m.inspecter)
+    if (!monde || !m.bilan_eau_sable || !m.saturations_sable || !m.energie_mouillage || !m.inspecter)
         return echec("contrat de mesure ou monde absent", 0);
     if (gpu)
         for (int i = 0; i < m.nb_reglages; ++i)
@@ -56,6 +57,22 @@ bool verifier(const sbx::Configuration& c, bool contact, unsigned mode, bool gpu
         if (!m.bilan_eau_sable(monde.get(), &b) || b.libre < 0 || b.retenue < 0 ||
             initial.libre - b.libre != b.retenue)
             return echec("eau libre + eau retenue varie sans echange", pas);
+        if (!b.unites_par_masse || initial.unites_par_masse != b.unites_par_masse ||
+            (m.masse_eau && m.masse_eau(monde.get()) * b.unites_par_masse != b.libre + b.retenue))
+            return echec("les unites des stocks et de la masse totale divergent", pas);
+        SbxEnergieMouillage energie{};
+        if (!m.energie_mouillage(monde.get(), &energie))
+            return echec("bilan du mouillage indisponible", pas);
+        const double somme = energie.potential + energie.kinetic + energie.surface + energie.thermal;
+        const double ampleur = std::abs(energie.potential) + std::abs(energie.kinetic) +
+                               std::abs(energie.surface) + std::abs(energie.thermal);
+        // Le contrat accepte les solveurs en simple précision. Les essais de
+        // chaque famille contrôlent également la conversion à partir des états natifs.
+        if (!std::isfinite(somme) || !std::isfinite(ampleur) ||
+            std::abs(somme) > 1e-6 * std::max(ampleur, 1e-20))
+            return echec("la nouvelle regle ne conserve pas l'energie", pas);
+        if ((!b.retenue && ampleur != 0) || (b.retenue > 0 && !(energie.surface < 0)))
+            return echec("l'energie de surface ne correspond pas au mouillage constate", pas);
         vuStock |= b.retenue > 0;
         m.materiaux(monde.get(), image.data());
         std::fill(saturation.begin(), saturation.end(), 255);

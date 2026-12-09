@@ -52,11 +52,11 @@ static void *creer(const SbxScene *sc, const int *valeurs) {
     m->pret = m->s.f[1] != 0;
     /* Ce moteur ne dépose que du sable. Sans eau initiale le monde reste sec. */
     if (m->pret && (sc->interactions & SBX_ABSORPTION) && memchr(c, SBX_EAU, n)) {
-        m->s.pores = (int32_t*)calloc((size_t)m->s.n, sizeof *m->s.pores);
-        m->pret = m->s.pores != NULL;
+        m->pret = lbm_active_pores(&m->s);
     }
     if (m->pret) {
         lbm_charge(&m->s, c);
+        m->s.ca_chaque = CADENCES[m->v[R_CADENCE]];
         /* La graine de la scène choisit le tirage du vol du sable. */
         m->s.sel_graine = hash_ca((uint32_t)sc->graine);
     }
@@ -81,6 +81,7 @@ static int reglage(void *p, int i, int v) {
     if (i < 0 || i >= NB_REGLAGES) return -1;
     if (v >= 0 && v < (i == R_CADENCE ? NB_CADENCES : NB_TAUS) && v != m->v[i]) {
         m->v[i] = v;
+        if (i == R_CADENCE) m->s.ca_chaque = CADENCES[v];
         if (i == R_VISCOSITE) { m->s.tau = TAUS[v]; lbm_reveille(&m->s); }
     }
     return m->v[i];
@@ -108,6 +109,10 @@ static int inspecter(void *p, int x, int y, SbxPixel *px) {
     px->materiau = t == ROCHE_L ? SBX_ROCHE : t == SABLE_L ? SBX_SABLE : (t == FLUIDE || (t == INTERF && S->eps[i] >= 0.5f)) ? SBX_EAU : SBX_AIR;
     if (sbx_case_occupee(((monde*)p)->volumes, y*S->w+x)) px->materiau = SBX_CORPS;
     px->a_etat = 0; px->temperature = 0; px->humidite = 0;
+    if (S->thermique && t == SABLE_L) {
+        px->a_etat = 1;
+        px->temperature = (int16_t)fmin(32767., S->thermique[i].chaleur / (2. * UN + S->pores[i]));
+    }
     px->saturation = saturation(S, i);
     return 1;
 }
@@ -132,7 +137,18 @@ static void echanger_volume(void *p, int de, int vers) {
     s->m[b] = s->m[a];
     s->rho[b] = s->rho[a];
     s->eps[b] = s->eps[a];
-    if (s->pores) { s->pores[b] = s->pores[a]; s->pores[a] = 0; }
+    if (s->pores) {
+        s->pores[b] = s->pores[a]; s->pores[a] = 0;
+        s->thermique[b] = s->thermique[a];
+        memset(&s->thermique[a], 0, sizeof *s->thermique);
+        if (s->t[b] == SABLE_L) {
+            const int dx = b % s->L - a % s->L, dy = b / s->L - a / s->L;
+            SbxVitessePore *v = &s->thermique[b].vitesse;
+            v->x = ((dx > 0) - (dx < 0)) / (double)s->ca_chaque;
+            v->y = ((dy > 0) - (dy < 0)) / (double)s->ca_chaque;
+            v->pas = s->pas_ca; v->capture = 0;
+        }
+    }
     s->t[a] = GAZ;
     s->m[a] = 0;
     s->rho[a] = s->eps[a] = 0;
@@ -193,6 +209,12 @@ static int bilan_eau_sable(void *p, SbxEauSable *bilan) {
     const lbm *s = &((monde *)p)->s;
     bilan->libre = lbm_masse_libre(s);
     bilan->retenue = lbm_masse_retenue(s);
+    bilan->unites_par_masse = 1;
+    return 1;
+}
+static int energie_mouillage(void *p, SbxEnergieMouillage *out) {
+    if (!out) return 0;
+    *out = ((monde *)p)->s.energie_mouillage;
     return 1;
 }
 static void saturations_sable(void *p, uint8_t *out) {
@@ -219,5 +241,5 @@ const SbxMoteur sbx_moteur_lbm = {
     SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "gravite 0.054 / hauteur ; cadence : 1, 2 ou 4 pas d eau par pas ; viscosite : tau 0.6, 1.0, 2.0 ; eau au repos non calculee",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau, NULL, NULL, remuer, occuper,
-    NULL, NULL, bilan_eau_sable, saturations_sable
+    NULL, NULL, bilan_eau_sable, saturations_sable, energie_mouillage
 };

@@ -94,6 +94,61 @@ void absorbedParticlesAndBrush() {
     }
 }
 
+// Exercise the uptake used by all three rigid-grain solvers without stepping
+// gravity, drag or conductive contacts. Compare the public changes against the
+// native positions, masses, velocities, spin and sensible temperatures.
+void energyOfWetting() {
+    constexpr int w = 32, h = 32;
+    constexpr double gravity = 2., dose = .125, waterTemperature = 70.;
+    std::vector<uint8_t> grid(w * h, SBX_AIR);
+    SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1};
+    multi::Domain domain(scene, w, h);
+    b2World simulation({0, 0});
+    multi::Grains grains(domain, simulation, 1, 0, true);
+    grains.add(multi::point(domain, {10., 10.}, 16, multi::Grains::density, 25., gravity));
+    auto kinetic = [](const b2Body &body) {
+        const double inertia = body.GetInertia() - body.GetMass() * body.GetLocalCenter().LengthSquared();
+        return .5 * (body.GetMass() * double(body.GetLinearVelocity().LengthSquared()) +
+                     inertia * body.GetAngularVelocity() * body.GetAngularVelocity());
+    };
+    auto close = [](double a, double b) { return std::abs(a - b) < 3e-5; };
+    grains.beginWetting(gravity, [](multi::Vec, multi::Vec) { return true; });
+    grains.forEach([&](multi::Grain &grain) {
+        auto &body = *grain.body;
+        body.SetLinearVelocity({-1.f, .2f});
+        body.SetAngularVelocity(.8f);
+        grain.energy += kinetic(body);
+        const multi::Vec v{3., -.5};
+        const double y = body.GetWorldCenter().y;
+        auto parcel = [&](double sourceY) {
+            return liquid::Parcel{dose, dose, dose * (waterTemperature + gravity * (h - sourceY) +
+                                                       .5 * multi::dot(v, v))};
+        };
+        auto highLift = parcel(y + 2.);
+        require(!grains.absorbParcel(grain, highLift, v, {10., y + 2.}, gravity) &&
+                    highLift.mass == dose && grain.retained == 0,
+                "la chaleur et la vitesse de la goutte ne paient pas une remontée hors portée");
+        const double sourceY = y + .6;
+        auto water = parcel(sourceY);
+        const double beforeK = kinetic(body) + .5 * dose * multi::dot(v, v);
+        const double beforeMass = body.GetMass();
+        const double beforeU = dose * gravity * (y - sourceY); // zero potential at the initial grain centre
+        const double beforeHeat = grain.mass * grain.temperature(gravity, h) + dose * waterTemperature;
+        require(grains.absorbParcel(grain, water, v, {10., sourceY}, gravity) && water.mass == 0,
+                "la réserve interfaciale paie la remontée accessible");
+        const double dK = kinetic(body) - beforeK;
+        const double dU = body.GetMass() * gravity * (y - body.GetWorldCenter().y) - beforeU;
+        const double dHeat = grain.mass * grain.temperature(gravity, h) - beforeHeat;
+        const double dSurface = -1.5 * gravity * dose * (1. - .5 * dose / 4.);
+        const auto e = grains.wettingEnergy();
+        require(close(body.GetMass() - beforeMass, dose) && dU > 0 && dK < 0 && dHeat > 0 &&
+                    close(dSurface, grain.surfaceEnergy) &&
+                    close(e.kinetic, dK) && close(e.potential, dU) && close(e.thermal, dHeat) &&
+                    close(e.surface, dSurface) && close(dK + dU + dHeat + dSurface, 0),
+                "remontée, mélange en translation et rotation, énergie de surface et chaleur du sable");
+    });
+}
+
 void dryPile() {
     const int w = 360, h = 180;
     std::vector<uint8_t> grid(w * h, SBX_AIR);
@@ -286,6 +341,7 @@ int main() {
     weightedImpact();
     singlePixelBrush();
     absorbedParticlesAndBrush();
+    energyOfWetting();
     flatBed(96, 64, 32, 42);
     flatBed(1920, 1080, 540, 720);
     flatBed(144, 80, 60, 74); // Only three physical cells of sand, resting on the floor.

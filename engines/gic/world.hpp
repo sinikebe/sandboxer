@@ -47,7 +47,7 @@ class World {
         for (auto &water : liquid) {
             const double radius = std::sqrt(water.pixels / (domain.area * multi::pi));
             auto *grain = grains.touching(water.pos, radius, visible);
-            if (grain && grains.absorbParcel(*grain, water, water.velocity, water.pos)) empty = true;
+            if (grain && grains.absorbParcel(*grain, water, water.velocity, water.pos, gravity)) empty = true;
         }
         if (empty)
             liquid.erase(std::remove_if(liquid.begin(), liquid.end(),
@@ -352,6 +352,7 @@ class World {
         return storage;
     }
     void readSaturation(uint8_t *out) const { grains.readSaturation(out); }
+    SbxEnergieMouillage wettingEnergy() const { return grains.wettingEnergy(); }
     multi::Budget budget() const {
         multi::Budget b;
         for (const auto &p : liquid) {

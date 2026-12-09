@@ -1,6 +1,7 @@
 """Vérifie le rapport copié par le bouton Mesurer dans une session X11 isolée."""
 import csv
 import itertools
+import math
 import os
 from pathlib import Path
 import re
@@ -43,7 +44,10 @@ def empreintes(rapport, attendus):
             assert re.fullmatch(r"[0-9a-f]{8}", ligne["empreinte"]), ligne
             debut, fin = (int(ligne[f"eau retenue {moment}"]) for moment in ("début", "fin"))
             assert int(ligne["eau libre début"]) + debut == int(ligne["eau libre fin"]) + fin, ligne
-            assert (max(debut, fin) > 0) == (ligne["interactions"] == "absorption"), ligne
+            assert (fin > debut) == (ligne["interactions"] == "absorption"), ligne
+            energies = [float(ligne[f"Δ {forme}"]) for forme in ("pesanteur", "cinétique", "surface", "thermique")]
+            assert all(math.isfinite(e) for e in energies), ligne
+            assert (energies[2] < 0) == ("absorption" in ligne["interactions"]), ligne
             if ligne["réglages"].split()[0] == "tuyaux":
                 assert "decor sans personnages" in ligne["remarque"], ligne
         resultat[couple] = (ligne["moteur"], ligne["empreinte"], ligne["eau retenue fin"])

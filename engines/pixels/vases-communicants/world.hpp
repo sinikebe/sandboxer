@@ -34,6 +34,13 @@ public:
         gravity_.set(x, y, material, state);
         calm_ = false;
     }
+    void moveToAir(int src, int dst) {
+        const int x = src % width(), y = src / width(), nx = dst % width(), ny = dst / width();
+        const auto air = state(nx, ny);
+        set(nx, ny, at(x, y), state(x, y));
+        set(x, y, Material::Air, air);
+        gravity_.arrival(src, dst);
+    }
     const std::vector<Material>& cells() const { return gravity_.cells(); }
     void step();
 

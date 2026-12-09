@@ -57,18 +57,33 @@ int sourcePore(ivec2 p) {
 // Le grain garde l'identifiant de la particule débitrice et son versement
 // dans z,w le temps de la seconde passe. Une particule rencontre un seul
 // premier grain sur ce rayon, même quand plusieurs particules se superposent.
-ivec4 passePores(ivec2 p) {
-    ivec4 s = solideEn(p);
-    if (s.x != SABLE) return ivec4(s.x, 0, 0, 0);
-    ivec4 v = solideEn(voisinePores(p, phasePores));
-    int retenue = s.y;
-    if (v.x == SABLE) retenue += capillarite(v.y, 64, s.y, 64, 8) - capillarite(s.y, 64, v.y, 64, 8);
-    int id = retenue < 64 ? sourcePore(p) : 0;
-    if (id == 0) return ivec4(s.x, retenue, 0, 0);
-    ivec2 a = ivec2((id - 1) % rangee, (id - 1) / rangee);
-    int q = min(8, min(64 - retenue, texelFetch(W, a, 0).x));
-    return ivec4(s.x, retenue + q, id, q);
+ReservePore reserveGrain(ivec2 p, ivec4 s) {
+    // Le centre d'un pixel se trouve un demi-pixel sous son bord supérieur.
+    return reservePore(0, s.y, s.x == SABLE ? 64 : 0, 0, -256 * p.y - 128, 0, 0);
 }
+MouillagePore effetPores(ivec2 p) {
+    ivec4 s = solideEn(p);
+    if (s.x != SABLE) return mouillagePore(ivec4(s.x, 0, 0, 0), ivec4(0));
+    ivec2 voisin = voisinePores(p, phasePores);
+    ReservePore a = reserveGrain(p, s), b = reserveGrain(voisin, solideEn(voisin));
+    VersementPore entre = versementPore(b, a, true, capillarite(b.liee, b.capacite, a.liee, a.capacite, 8));
+    VersementPore sort = versementPore(a, b, true, capillarite(a.liee, a.capacite, b.liee, b.capacite, 8));
+    a.liee += entre.q - sort.q;
+    int id = a.liee < a.capacite ? sourcePore(p) : 0;
+    if (id == 0) return mouillagePore(ivec4(s.x, a.liee, 0, 0), entre.energie);
+    ivec2 adresse = ivec2((id - 1) % rangee, (id - 1) / rangee);
+    ivec4 x = texelFetch(X, adresse, 0);
+    int vx = (x.z / 64) * echelle, vy = (x.w / 64) * echelle;
+    // Unités d'énergie m·g/256 pixel. La gravité appliquée à X est
+    // 1311/echelle en unités de particule 16.16 par pas carré.
+    int cin = (vx * vx + vy * vy) / max(1, (1311 / echelle) * echelle / 8);
+    ReservePore particule = reservePore(texelFetch(W, adresse, 0).x, 0, 0,
+                                         -(x.y * echelle / 256), 0, 0, cin);
+    VersementPore recu = versementPore(particule, a, false, 8);
+    return mouillagePore(ivec4(s.x, a.liee + recu.q, id, recu.q), entre.energie + recu.energie);
+}
+ivec4 passePores(ivec2 p) { return effetPores(p).matiere; }
+ivec4 energieAuPixel(ivec2 p) { return effetPores(p).energie; }
 
 ivec4 passePoids(ivec2 a) {
     int poids = texelFetch(W, a, 0).x;
@@ -150,7 +165,7 @@ bool vue(ivec2 p, ivec2 c) {
     if (j <= 0) return false;
     ivec4 o = texelFetch(X, ivec2((j - 1) % rangee, (j - 1) / rangee), 0);
     ivec2 but = ivec2((o.x * echelle) >> 16, (o.y * echelle) >> 16);
-    if (fractionner != 0) {
+    if (absorption != 0) {
         int poids = texelFetch(W, ivec2((j - 1) % rangee, (j - 1) / rangee), 0).x;
         ivec2 ecart = p - but;
         if (poids < 256 * echelle * echelle && 256 * (ecart.x * ecart.x + ecart.y * ecart.y) > poids) return false;

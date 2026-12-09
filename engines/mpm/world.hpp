@@ -37,6 +37,7 @@ struct Node {
     Vec mixture{};
 };
 class World {
+    friend struct CapillaryTrial;
     static constexpr double gravity = .035, dt = .11, bulkWater = 12., bulkSand = 24., shearModulus = 7.;
 
     // Dynamic shear viscosity in grid units (water density = 1).
@@ -56,6 +57,7 @@ class World {
     mutable multi::ParticleRaster raster;
     mutable bool dirty = false;
     bool wetting;
+    SbxEnergieMouillage exchanges{};
     struct SandCell { int head = -1; int64_t capacity = 0, retained = 0; };
     mutable std::vector<SandCell> sandCells;
     mutable std::vector<int> nextGrain;
@@ -111,13 +113,13 @@ class World {
         const double dm = units / (double(multi::quantum) * domain.area);
         // Binding exchanges surface energy, gravitational work and the kinetic
         // energy lost when the two velocities mix. Momentum transfers with water.
-        double released = dm * gravity * (to.pos.y - from.pos.y)
-                        + wettingEnergy(to.retained, cap) - wettingEnergy(to.retained + units, cap);
+        const double potential = dm * gravity * (from.pos.y - to.pos.y);
+        double surface = wettingEnergy(to.retained + units, cap) - wettingEnergy(to.retained, cap);
         if (poreSource) {
             const auto sourceCap = poreCapacity(from);
-            released += wettingEnergy(from.retained, sourceCap) -
-                        wettingEnergy(from.retained - units, sourceCap);
+            surface += wettingEnergy(from.retained - units, sourceCap) - wettingEnergy(from.retained, sourceCap);
         }
+        const double released = -potential - surface;
         if (released < -1e-14 * dm) return; // the capillary head cannot lift this water
         const double share = poreSource ? dm / from.mass : double(units) / available;
         const double heat = from.thermal * share;
@@ -135,6 +137,10 @@ class World {
             from.pixels = double(available - units) / multi::quantum;
             from.restVolume *= 1. - share;
         }
+        exchanges.potential += potential;
+        exchanges.surface += surface;
+        exchanges.kinetic -= dissipation;
+        exchanges.thermal += released + dissipation;
         absorbed[destIndex] += units;
     }
     void soak() {
@@ -290,8 +296,8 @@ class World {
         const Vec stored = frictionLimited(rotated + strainRate * (shearModulus * dt), pressure, cohesion);
         p.deviator = stored.x;
         p.shear = stored.y;
-        // Only deformation dissipates energy. Contacts cannot pull grains together
-        // or transmit shear above the friction cone, even during unloading.
+        // Contact is compressive. Liquid bridges add bounded shear strength to
+        // the friction cone, including while external pressure is unloading.
         const double contactPressure = std::max(0., pressure - sandBulkDamping * dilation);
         const Vec contact = frictionLimited(stored + strainRate * sandShearDamping, contactPressure, cohesion);
         p.stress = {contact.x - contactPressure, contact.y, contact.y, -contact.x - contactPressure};
@@ -725,6 +731,7 @@ class World {
         for (const auto &p : points[1]) state.retenue += p.retained;
         return state;
     }
+    SbxEnergieMouillage wettingEnergy() const { return exchanges; }
     void readSaturation(uint8_t *out) const {
         if (!wetting) {
             std::fill_n(out, domain.rock.size(), 0);

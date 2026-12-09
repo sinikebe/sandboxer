@@ -17,34 +17,32 @@ struct Grain {
     float fluidContactWeight;
     // Pore water travels with this body. One source water pixel is quantum units.
     int64_t retained = 0, intakeLeft = 0, drainageLeft = 0;
+    double surfaceEnergy = 0, poreInertia = 0;
 
     int64_t capacity() const { return pixels * quantum / 4; }
     uint8_t saturation() const {
         return retained ? uint8_t(std::lround(255. * retained / capacity())) : 0;
     }
 
-    // Distribute the captured water through the pores of the rigid aggregate.
-    // Its outer contour and centre stay fixed. Momentum and total energy come
-    // from the donor, including the angular impulse about the grain centre.
-    void transferWater(int64_t amount, double dm, double carriedEnergy,
-                       b2Vec2 momentum, b2Vec2 point) {
-        const auto oldVelocity = body->GetLinearVelocity();
-        const double angular = inertia * body->GetAngularVelocity() +
-                               b2Cross(point - body->GetWorldCenter(), momentum);
+    // Pore water is distributed through the aggregate. Solvers already apply
+    // fluid traction at the boundary. Binding adds mass at the rigid centre;
+    // transferred pore water carries its share of intrinsic angular momentum.
+    void transferWater(int64_t amount, double dm, double di, double carriedEnergy,
+                       double surfaceChange, b2Vec2 velocity, float spin) {
         const double nextMass = mass + dm;
-        const b2Vec2 velocity{float((mass * oldVelocity.x + momentum.x) / nextMass),
-                              float((mass * oldVelocity.y + momentum.y) / nextMass)};
         b2MassData data;
         body->GetMassData(&data);
-        data.I *= float(nextMass / data.mass);
+        data.I = float(inertia + di + nextMass * data.center.LengthSquared());
         data.mass = float(nextMass);
         body->SetMassData(&data);
         inertia = body->GetInertia() - body->GetMass() * body->GetLocalCenter().LengthSquared();
         body->SetLinearVelocity(velocity);
-        if (inertia > 0) body->SetAngularVelocity(float(angular / inertia));
+        body->SetAngularVelocity(spin);
         retained += amount;
+        poreInertia = retained ? poreInertia + di : 0.;
         mass = nextMass;
         energy += carriedEnergy;
+        surfaceEnergy += surfaceChange;
         if (amount > 0) intakeLeft -= amount;
         else drainageLeft += amount;
     }
@@ -59,7 +57,7 @@ struct Grain {
     double temperature(double gravity, int height) const {
         const double kinetic = .5 * (mass * body->GetLinearVelocity().LengthSquared() +
                                      inertia * body->GetAngularVelocity() * body->GetAngularVelocity());
-        return (energy - kinetic) / mass - gravity * (height - body->GetWorldCenter().y);
+        return (energy - kinetic - surfaceEnergy) / mass - gravity * (height - body->GetWorldCenter().y);
     }
 };
 
@@ -75,6 +73,54 @@ class Grains : public b2ContactListener {
     b2PolygonShape prototype;
     float prototypeArea;
     mutable std::vector<std::vector<const Grain *>> bins;
+    SbxEnergieMouillage wettingBudget{};
+
+    // Integral of suction = gravity * capillary head * (1 - saturation).
+    // Energy is zero when dry. Filling consumes a finite surface-energy reserve.
+    double surfaceChange(const Grain &g, int64_t amount, double gravity) const {
+        const double dm = double(amount) / (quantum * domain.area);
+        return -1.5 * gravity * dm * (1. - (g.retained + .5 * amount) / g.capacity());
+    }
+
+    bool bind(Grain &to, int64_t q, double dm, double energy, Vec velocity, double sourceY,
+              double gravity, Grain *from = nullptr) {
+        const double targetSurface = surfaceChange(to, q, gravity);
+        const double sourceSurface = from ? surfaceChange(*from, -q, gravity) : 0.;
+        const double potential = dm * gravity * (sourceY - to.body->GetWorldCenter().y);
+        const double released = -potential - targetSurface - sourceSurface;
+        if (released < 0.) return false;
+
+        const auto targetVelocity = to.body->GetLinearVelocity();
+        const Vec slip = velocity - Vec{targetVelocity.x, targetVelocity.y};
+        const double massFraction = dm / (to.mass + dm);
+        const b2Vec2 newVelocity{float(targetVelocity.x + massFraction * slip.x),
+                                 float(targetVelocity.y + massFraction * slip.y)};
+        const double dryMass = to.mass - double(to.retained) / (quantum * domain.area);
+        const double addedInertia = from ? from->poreInertia * (double(q) / from->retained)
+                                         : dm * (to.inertia - to.poreInertia) / dryMass;
+        const double incomingSpin = from ? from->body->GetAngularVelocity() : 0.;
+        const double spin = to.body->GetAngularVelocity();
+        const double slipSpin = incomingSpin - spin;
+        const double inertiaFraction = addedInertia / (to.inertia + addedInertia);
+        // The kinetic energy converted into sensible heat follows the two
+        // reduced masses, independently of gravity and the wetting potential.
+        const double dissipated = .5 * (to.mass * massFraction * dot(slip, slip) +
+                                        to.inertia * inertiaFraction * slipSpin * slipSpin);
+        if (from) {
+            energy = dm * (from->temperature(gravity, domain.ny) + gravity * (domain.ny - sourceY) +
+                           .5 * dot(velocity, velocity)) + .5 * addedInertia * incomingSpin * incomingSpin -
+                     sourceSurface;
+            from->transferWater(-q, -dm, -addedInertia, -energy, sourceSurface,
+                                from->body->GetLinearVelocity(), float(incomingSpin));
+        }
+        to.transferWater(q, dm, addedInertia, energy, targetSurface, newVelocity,
+                         float(spin + inertiaFraction * slipSpin));
+        wettingBudget.potential += potential;
+        wettingBudget.kinetic -= dissipated;
+        wettingBudget.surface += targetSurface + sourceSurface;
+        wettingBudget.thermal += released + dissipated;
+        return true;
+    }
 
     void PreSolve(b2Contact *contact, const b2Manifold *) override {
         if (!wetting)
@@ -155,6 +201,7 @@ class Grains : public b2ContactListener {
     }
     ~Grains() override { simulation.SetContactListener(nullptr); }
     bool absorbs() const { return wetting; }
+    SbxEnergieMouillage wettingEnergy() const { return wettingBudget; }
 
     template <class Visible> void beginWetting(double gravity, Visible visible) {
         for (auto &g : grains) {
@@ -184,12 +231,8 @@ class Grains : public b2ContactListener {
             if (!visible(grainFixtureCentre(*c->GetFixtureA()), contact) ||
                 !visible(grainFixtureCentre(*c->GetFixtureB()), contact)) continue;
             const double dm = double(q) / (quantum * domain.area);
-            const auto velocity = from->body->GetLinearVelocityFromWorldPoint(point);
-            const double energy = dm * (from->temperature(gravity, domain.ny) +
-                                        gravity * (domain.ny - point.y) + .5 * b2Dot(velocity, velocity));
-            const auto momentum = float(dm) * velocity;
-            from->transferWater(-q, -dm, -energy, -momentum, point);
-            to->transferWater(q, dm, energy, momentum, point);
+            const auto v = from->body->GetLinearVelocity();
+            bind(*to, q, dm, 0., {v.x, v.y}, from->body->GetWorldCenter().y, gravity, from);
         }
     }
 
@@ -229,15 +272,18 @@ class Grains : public b2ContactListener {
         return query.grain;
     }
 
+    bool absorbVolume(Grain &grain, int64_t q, double dm, double energy, Vec velocity,
+                      double sourceY, double gravity) {
+        return bind(grain, q, dm, energy, velocity, sourceY, gravity);
+    }
     template <class Parcel>
-    bool absorbParcel(Grain &grain, Parcel &water, Vec velocity, Vec position) {
+    bool absorbParcel(Grain &grain, Parcel &water, Vec velocity, Vec position, double gravity) {
         const auto available = int64_t(std::llround(water.pixels * quantum));
         const auto q = std::min(available, grain.intakeLeft);
         if (!q) return false;
         const double share = double(q) / available;
         const double dm = water.mass * share, energy = water.energy * share;
-        grain.transferWater(q, dm, energy, {float(dm * velocity.x), float(dm * velocity.y)},
-                            {float(position.x), float(position.y)});
+        if (!absorbVolume(grain, q, dm, energy, velocity, position.y, gravity)) return false;
         water.pixels -= double(q) / quantum;
         water.mass -= dm;
         water.energy -= energy;

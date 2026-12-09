@@ -74,10 +74,13 @@ template <const SbxMoteur& M> struct Export {
     static int waterStorage(sbx_world* w, sbx_water_storage* out) {
         SbxEauSable b{};
         if (!out || !M.bilan_eau_sable(w, &b)) return 0;
-        *out = {b.libre, b.retenue};
+        *out = {b.libre, b.retenue, b.unites_par_masse ? b.unites_par_masse : 1u};
         return 1;
     }
     static void readSandSaturation(sbx_world* w, std::uint8_t* out) { M.saturations_sable(w, out); }
+    static int wettingEnergy(sbx_world* w, sbx_wetting_energy* out) {
+        return w && out && M.energie_mouillage(w, out);
+    }
 
     struct Tables {
         std::vector<sbx_setting> settings;
@@ -120,6 +123,7 @@ template <const SbxMoteur& M> struct Export {
             e.read_shades = M.nuances ? readShades : nullptr;
             e.water_storage = M.bilan_eau_sable ? waterStorage : nullptr;
             e.read_sand_saturation = M.saturations_sable ? readSandSaturation : nullptr;
+            e.wetting_energy = M.energie_mouillage ? wettingEnergy : nullptr;
         }
     };
     static const sbx_engine* get(std::uint32_t rules) {

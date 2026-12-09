@@ -95,7 +95,7 @@ class World {
         for (int i = 0; i < system->GetParticleCount(); ++i) {
             const auto p = vec(positions[i]);
             auto *grain = sand.touching(p, reach, visible);
-            if (grain && sand.absorbParcel(*grain, parcels[i], vec(velocities[i]), p)) {
+            if (grain && sand.absorbParcel(*grain, parcels[i], vec(velocities[i]), p, gravity)) {
                 system->DestroyParticle(i);
                 empty = true;
             }
@@ -394,6 +394,7 @@ class World {
         return storage;
     }
     void readSaturation(uint8_t *out) const { sand.readSaturation(out); }
+    SbxEnergieMouillage wettingEnergy() const { return sand.wettingEnergy(); }
     multi::Budget budget() const {
         multi::Budget b;
         sand.tally(b);

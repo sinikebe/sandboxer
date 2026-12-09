@@ -108,12 +108,72 @@ ivec4 passeHauteurs(ivec2 p) {
     return ivec4(sable, eau, 0, retenue);
 }
 
-ivec4 passePores(ivec2 p) {
-    ivec4 moi = terrain(p);
-    if (moi.z == MUR) return moi;
-    ivec4 v = terrain(voisinePores(p, phasePores));
-    ivec2 eau = echangePores(moi.y, moi.w, moi.x / 4, v.y, v.w, v.x / 4, 32);
-    return ivec4(moi.x, eau.x, moi.z, eau.y);
+ReservePore reserveColonne(ivec4 t) {
+    if (t.z == MUR) return reservePore(0,0,0,0,0,1,0);
+    // Demi-unités de hauteur : centre du solide h_s/2, fond du
+    // liquide h_s. Les positions x,y sur la carte ne sont pas des altitudes.
+    return reservePore(t.y, t.w, t.x / 4, 2 * t.x, t.x, 1, 0);
+}
+MouillagePore effetPores(ivec2 p) {
+    ivec4 m = terrain(p);
+    if (m.z == MUR || (m.x == 0 && m.y == 0)) return mouillagePore(m, ivec4(0));
+    ivec2 q = voisinePores(p, phasePores);
+    ivec4 v = terrain(q);
+    if ((m.x < 4 && v.x < 4) || (m.y == 0 && v.y == 0 && m.w == 0 && v.w == 0))
+        return mouillagePore(m, ivec4(0));
+    MouillagePore r = echangePores(reserveColonne(m), reserveColonne(v), 32);
+    r.matiere = ivec4(m.x, r.matiere.x, m.z, r.matiere.y);
+    return r;
+}
+ivec4 passePores(ivec2 p) { return effetPores(p).matiere; }
+
+// Après l'absorption, le liquide à l'entrée de chaque tuyau a perdu une
+// fraction de sa masse. Cette fraction de son débit est immobilisée dans
+// le sable ; l'énergie cinétique perdue par la conduite devient chaleur.
+int freinerFace(ivec2 amont, int debit) {
+    if (debit == 0) return 0;
+    int avant = terrain(amont).y;
+    if (avant <= 0) return debit;
+    int pris = avant - texelFetch(N, amont, 0).y;
+    if (pris <= 0) return debit;
+    int f = max(debit, -debit);
+    // Le débit transportable reste borné à 16 fois la hauteur du donneur
+    // au pas précédent. Répartir le produit évite f * pris pour les hautes colonnes.
+    int freine = (f / avant) * pris;
+    int reste = f % avant;
+    if (reste > 0) {
+        if (reste <= 2147483647 / pris) freine += (reste * pris) / avant;
+        else {
+            int cumul = 0;
+            for (int k = 0; k < pris; ++k) {
+                if (cumul >= avant - reste) { cumul -= avant - reste; ++freine; }
+                else cumul += reste;
+            }
+        }
+    }
+    return debit < 0 ? debit + freine : debit - freine;
+}
+ivec4 passeFreinPores(ivec2 p) {
+    ivec4 f = tuyaux(p);
+    int fx = freinerFace(f.x > 0 ? p + ivec2(-1,0) : p, f.x);
+    int fy = freinerFace(f.y > 0 ? p + ivec2(0,-1) : p, f.y);
+    return ivec4(fx, fy, f.z, f.w);
+}
+// Pour un gain du débit de 5/16, l'énergie cinétique de chaque conduite
+// en demi-unités de hauteur est Q²/80 (Q a quatre bits fractionnaires).
+int perteConduite(int debit, int finalDebit) {
+    int a = max(debit, -debit), b = max(finalDebit, -finalDebit), d = a - b;
+    int r = b % 80;
+    return d * (a / 80 + b / 80) + (d * (a % 80 + r) + (r * r) % 80) / 80;
+}
+int chaleurConduites(ivec2 p, ivec4 apres) {
+    ivec4 f = tuyaux(p);
+    return perteConduite(f.x, apres.x) + perteConduite(f.y, apres.y);
+}
+ivec4 energieAuPixel(ivec2 p) {
+    ivec4 e = effetPores(p).energie;
+    int perte = chaleurConduites(p, passeFreinPores(p));
+    return ivec4(e.x, e.y - perte, e.z, e.w + perte);
 }
 
 // Pinceau : ajoute `quantite` de sable (x) ou d'eau (y) dans le disque.

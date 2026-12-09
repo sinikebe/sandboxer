@@ -148,6 +148,7 @@ public:
     virtual void materiaux(std::uint8_t* sortie) = 0;
     virtual int inspecter(int x, int y, SbxPixel* p) = 0;
     virtual SbxEauSable bilanEau() const = 0;
+    virtual SbxEnergieMouillage energieMouillage() const = 0;
     virtual void saturations(std::uint8_t* sortie) const = 0;
     virtual void statistique(char* texte, int taille) = 0;
 };
@@ -177,7 +178,7 @@ public:
                 if (Etat) etat_[c] = emballer(s.temperature[i], s.humidite[i]);
                 if (Tuiles && m != AIR) reveiller(x + 1, y + 1);
             }
-        eauPoreuse_.initialize(g_, s);
+        eauPoreuse_.initialize(g_, s, Tuiles ? changements_.size() : std::size_t(g_.hp));
         graine_ = s.graine ? s.graine : 1;
         inverseLargeur_ = (std::uint64_t(1) << 44) / std::uint64_t(s.largeur) + 1;
         preparerFlux();
@@ -269,6 +270,7 @@ public:
     }
 
     SbxEauSable bilanEau() const override { return eauPoreuse_.water(g_); }
+    SbxEnergieMouillage energieMouillage() const override { return eauPoreuse_.energy(); }
     void saturations(std::uint8_t* sortie) const override { eauPoreuse_.readSaturation(g_, sortie); }
 
     int inspecter(int x, int y, SbxPixel* p) override {
@@ -348,11 +350,11 @@ private:
         long cas = 0;
         int vertical = 0;
         // Un bloc : rend 0 (inerte), 1 (aurait pu bouger), 2 (a bougé).
-        auto bloc = [=](std::uint8_t* l0, std::uint8_t* l1, int x, int y, long& n, int& marque, int& vert) -> int {
+        auto bloc = [=](std::uint8_t* l0, std::uint8_t* l1, int x, int y, long& n, int& marque, int& vert, int zone) -> int {
             const int k = y * L + x;
             unsigned echange = 0;
             if constexpr (Absorption) {
-                echange = eauPoreuse_.exchange(c, Etat ? e : nullptr, k, L);
+                echange = eauPoreuse_.exchange(c, Etat ? e : nullptr, k, L, zone);
                 if (echange & sbx::blocks::WetSand::Vacated) vert |= M_VERTICAL;
             }
             const std::uint32_t s = l0[x] | l0[x + 1] << 2 | l1[x] << 4 | l1[x + 1] << 6;
@@ -390,7 +392,7 @@ private:
             for (int y = phase; y < hp - 1; y += 2) {
                 std::uint8_t *l0 = c + y * L, *l1 = l0 + L;
                 int marque = 0;
-                for (int x = phase; x + 1 < L; x += 2) bloc(l0, l1, x, y, cas, marque, vertical);
+                for (int x = phase; x + 1 < L; x += 2) bloc(l0, l1, x, y, cas, marque, vertical, y);
                 if (Marquer && marque) lignes[y] = 1;
             }
         } else {
@@ -417,7 +419,7 @@ private:
                     for (int y = haut + phase; y < bas; y += 2) {
                         std::uint8_t *l0 = c + y * L, *l1 = l0 + L;
                         for (int x = gauche + phase; x < droite; x += 2) {
-                            const int resultat = bloc(l0, l1, x, y, cas, marque, vertical);
+                            const int resultat = bloc(l0, l1, x, y, cas, marque, vertical, t);
                             if (!resultat) continue;
                             ch.peutBouger = true;
                             if (resultat == 2) {
@@ -748,6 +750,11 @@ int bilan(void* p, SbxEauSable* sortie) {
     *sortie = static_cast<Monde*>(p)->bilanEau();
     return 1;
 }
+int energie(void* p, SbxEnergieMouillage* sortie) {
+    if (!sortie) return 0;
+    *sortie = static_cast<Monde*>(p)->energieMouillage();
+    return 1;
+}
 std::int64_t masseEau(void* p) {
     const auto eau = static_cast<Monde*>(p)->bilanEau();
     return eau.libre + eau.retenue;
@@ -763,5 +770,5 @@ extern "C" const SbxMoteur sbx_moteur_principal = {
     0, nullptr, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
     "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, nullptr, masseEau, nullptr, nullptr, remuer, occuper,
-    nullptr, nullptr, bilan, saturations
+    nullptr, nullptr, bilan, saturations, energie
 };

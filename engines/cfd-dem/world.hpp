@@ -319,7 +319,9 @@ class World {
                     const double share = double(q) / donor.amount;
                     const Vec momentum = donor.momentum * share;
                     const double energy = donor.energy * share;
-                    g.transferWater(q, mass(q), energy, vector(momentum), vector(point));
+                    const double dm = mass(q);
+                    if (!solid.absorbVolume(g, q, dm, energy, momentum / dm, grid.centreY(k), gravity))
+                        return;
                     donor.amount -= q;
                     donor.momentum -= momentum;
                     donor.energy -= energy;
@@ -687,6 +689,7 @@ class World {
         return storage;
     }
     void readSaturation(uint8_t *out) const { solid.readSaturation(out); }
+    SbxEnergieMouillage wettingEnergy() const { return solid.wettingEnergy(); }
     template <class F> void visitFluid(F sample) const {
         for (int k = 0; k < grid.size(); ++k)
             sample(grid.patches[k], water[k].amount, open[k]);

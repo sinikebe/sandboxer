@@ -2,6 +2,67 @@
 #include "../../engines/multiphase/verify.hpp"
 #include "scenes.hpp"
 
+namespace mpm {
+// Run just the capillary operator. Grid forces and the ordinary MPM energy
+// projection must never hide an error in the transfer between these two points.
+struct CapillaryTrial {
+    static void run(double drop, bool pore, double initialSaturation, bool accepted) {
+        constexpr int h = 8;
+        std::vector<uint8_t> air(h*h, SBX_AIR);
+        World world({h, h, air.data(), nullptr, nullptr, 1, nullptr, 0, SBX_ABSORPTION}, nullptr);
+        const auto make = [](bool sand, double y, double s, Vec v, double temperature) {
+            Marker p;
+            p.pixels = p.restVolume = 1.;
+            p.retained = std::llround(s * multi::quantum / 4);
+            p.mass = (sand ? 2.65 : 1.) + double(p.retained) / multi::quantum;
+            p.pos = {3.5, y};
+            p.velocity = v;
+            p.thermal = temperature * p.mass;
+            if (sand) p.logVolume = -.09;
+            return p;
+        };
+        world.points[1].push_back(make(true, 4.5 + drop, initialSaturation, {-.21, .46}, 4.));
+        auto &source = world.points[pore ? 1 : 0];
+        source.push_back(make(pore, 4.5, pore ? .75 : 0., {.38, -.12}, 2.));
+        Marker &donor = source.back(), &receiver = world.points[1][0];
+        const Marker d0 = donor, r0 = receiver;
+        world.absorbed.assign(world.points[1].size(), 0);
+        multi::require(world.contact(donor, receiver), "les deux marqueurs se touchent");
+        world.transfer(donor, pore, 0, multi::quantum);
+
+        const auto close = [](double a, double b) { return std::abs(a - b) < 3e-13; };
+        const double mass = double(receiver.retained - r0.retained) / multi::quantum;
+        multi::require(close(mass, accepted ? 1./64 : 0.) &&
+                           close(donor.mass, d0.mass - mass) && close(receiver.mass, r0.mass + mass),
+                       "masse portée par les deux marqueurs");
+        const auto kinetic = [](const Marker &p) { return .5 * p.mass * multi::dot(p.velocity, p.velocity); };
+        const auto potential = [](const Marker &p) { return p.mass * .035 * (h - p.pos.y); };
+        const auto surface = [](const Marker &p) {
+            // Integrate the linear pressure head at the two *physical* pore fillings.
+            const double held = double(p.retained) / multi::quantum, capacity = .25 * p.pixels;
+            return -1.5 * .035 * (held - held * held / (2 * capacity));
+        };
+        const auto delta = [&](auto stock) {
+            return (stock(receiver) - stock(r0)) + (stock(donor) - stock(d0));
+        };
+        const double dg = delta(potential), dk = delta(kinetic), ds = delta(surface);
+        const double heat = (receiver.thermal - r0.thermal) + (donor.thermal - d0.thermal);
+        const double mixing = .5 * mass * r0.mass / (r0.mass + mass) *
+                              multi::dot(d0.velocity - r0.velocity, d0.velocity - r0.velocity);
+        const Vec momentum = donor.velocity * donor.mass + receiver.velocity * receiver.mass -
+                             d0.velocity * d0.mass - r0.velocity * r0.mass;
+        multi::require(close(dg, -.035 * mass * drop) && close(dk, -mixing) &&
+                           close(d0.thermal - donor.thermal, mass * 2.) &&
+                           close(heat + dg + dk + ds, 0.) && close(multi::norm(momentum), 0.),
+                       "transfert MPM de chaleur, hauteur, affinité et vitesse sur les deux marqueurs");
+        const auto log = world.wettingEnergy();
+        multi::require(close(log.potential, dg) && close(log.kinetic, dk) &&
+                           close(log.surface, ds) && close(log.thermal, heat),
+                       "les quatre échanges MPM proviennent des stocks physiques");
+    }
+};
+} // namespace mpm
+
 namespace {
 std::vector<multi::Vec> sandPositions(const mpm::World &world) {
     std::vector<multi::Vec> result;
@@ -37,6 +98,9 @@ std::vector<uint8_t> flatBed(int w, int h, bool wet) {
 }
 
 void wettingEnergy() {
+    for (double drop : {-.4, .4})
+        for (bool pore : {false, true}) mpm::CapillaryTrial::run(drop, pore, 0., true);
+    mpm::CapillaryTrial::run(-.8, false, .875, false);
     constexpr int w = 96, h = 54;
     auto bed = flatBed(w, h, true);
     SbxScene scene{w, h, bed.data(), nullptr, nullptr, 1, nullptr, 0, SBX_ABSORPTION};

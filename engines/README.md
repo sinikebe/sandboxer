@@ -35,7 +35,9 @@ engine->world_destroy(world);
 - `abi_version` : version du contrat ; à comparer avec `SBX_ABI_VERSION` avant tout usage.
 - `rules_version` : version de la règle physique du moteur. Elle doit augmenter dès que les empreintes du moteur changent (`application/essais/empreintes-reference.tsv`) : les mondes et les rejeux ne sont comparables que pour la même valeur.
 
-Le champ `sbx_scene.interactions` sélectionne les règles à la création du monde. La valeur zéro sert de témoin. Avec `SBX_SAND_ABSORPTION`, `water_storage` donne les quantités d’eau libre et retenue dans une même unité propre au moteur. `read_sand_saturation` remplit une image de `width * height` octets. La valeur 255 correspond à un grain saturé et `inspect` expose la même valeur dans `sand_saturation`.
+Le champ `sbx_scene.interactions` sélectionne les règles à la création du monde. La valeur zéro sert de témoin. Avec `SBX_SAND_ABSORPTION`, `water_storage` donne les quantités d’eau libre et retenue dans une même unité propre au moteur. Leur somme égale `water_mass(world) * units_per_water_mass` pour les moteurs qui exposent la masse. PBF utilise ainsi 256 unités de stockage par pixel d’eau. `read_sand_saturation` remplit une image de `width * height` octets. La valeur 255 correspond à un grain saturé et `inspect` expose la même valeur dans `sand_saturation`.
+
+`wetting_energy` donne les variations cumulées de pesanteur, de mouvement, d’énergie de surface et de chaleur dues au mouillage depuis la création du monde. Les quatre valeurs utilisent une même unité propre au moteur. La diminution de l’énergie de surface fournit le travail capillaire. Dans un système fermé, la somme des quatre variations est nulle à la précision du solveur. Les autres étapes du moteur ont leur propre bilan.
 
 ## Construire
 

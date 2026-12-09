@@ -70,10 +70,7 @@ int occuper(void* p, const SbxBande* b, int n) {
         },
         [](void* p, int i, int j) {
             auto& w = *static_cast<W*>(p);
-            const int x = i % w.width(), y = i / w.width(), nx = j % w.width(), ny = j / w.width();
-            const auto vide = w.state(nx, ny);
-            w.set(nx, ny, w.at(x, y), w.state(x, y));
-            w.set(x, y, Material::Air, vide);
+            w.moveToAir(i, j);
         },
         [](void* p, int i, int bloque) {
             auto& w = *static_cast<W*>(p);
@@ -88,9 +85,7 @@ void remuer(void* p, const SbxContactEau* contacts, int n) {
         sbx::sillagePixels(w.width(), w.height(), contacts[i],
             [&](int x, int y) { return int(w.at(x, y)); },
             [&](int x, int y, int nx, int ny) {
-                const auto eau = w.state(x, y), air = w.state(nx, ny);
-                w.set(nx, ny, Material::Water, eau);
-                w.set(x, y, Material::Air, air);
+                w.moveToAir(y * w.width() + x, ny * w.width() + nx);
             });
 }
 void materiaux(void* p, std::uint8_t* out) {
@@ -113,12 +108,18 @@ int inspecter(void* p, int x, int y, SbxPixel* px) {
 int bilanEauSable(void* p, SbxEauSable* bilan) {
     if (!bilan) return 0;
     static_cast<W*>(p)->gravity().waterStorage(bilan->libre, bilan->retenue);
+    bilan->unites_par_masse = 1;
     return 1;
 }
 std::int64_t masseEau(void* p) {
     SbxEauSable bilan{};
     bilanEauSable(p, &bilan);
     return bilan.libre + bilan.retenue;
+}
+int energieMouillage(void* p, SbxEnergieMouillage* out) {
+    if (!out) return 0;
+    *out = static_cast<W*>(p)->gravity().wettingEnergy();
+    return 1;
 }
 void saturationsSable(void* p, std::uint8_t* out) {
     static_cast<W*>(p)->gravity().saturations(out);
@@ -152,5 +153,5 @@ extern "C" const SbxMoteur sbx_moteur_pixels = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), 1, REGLAGES, 2, PREREGLAGES,
     "nappes et vases : periode 4, debit 1/8 ; passe suspendue au repos",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr, remuer, occuper,
-    nullptr, nullptr, bilanEauSable, saturationsSable
+    nullptr, nullptr, bilanEauSable, saturationsSable, energieMouillage
 };

@@ -70,10 +70,13 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
     static int bilanEauSable(void* monde, SbxEauSable* sortie) {
         sbx_water_storage b{};
         if (!sortie || !e->water_storage(m(monde), &b)) return 0;
-        *sortie = {b.free_water, b.retained_water};
+        *sortie = {b.free_water, b.retained_water, b.units_per_water_mass};
         return 1;
     }
     static void saturationsSable(void* monde, std::uint8_t* sortie) { e->read_sand_saturation(m(monde), sortie); }
+    static int energieMouillage(void* monde, SbxEnergieMouillage* sortie) {
+        return e->wetting_energy(m(monde), sortie);
+    }
 
     // Remplit la table de l'application. Faux si la bibliothèque a été
     // construite pour une autre version du contrat.
@@ -117,6 +120,7 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
         t.nuances = e->read_shades ? nuances : nullptr;
         t.bilan_eau_sable = e->water_storage ? bilanEauSable : nullptr;
         t.saturations_sable = e->read_sand_saturation ? saturationsSable : nullptr;
+        t.energie_mouillage = e->wetting_energy ? energieMouillage : nullptr;
         return true;
     }
 };

@@ -138,6 +138,7 @@ void Banc::demarrer() {
     }
     bilanInitial_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauInitiale_);
     bilanEchauffe_ = false;
+    energieEchauffee_ = false;
 }
 
 void Banc::terminer() {
@@ -149,6 +150,13 @@ void Banc::terminer() {
     r.empreinte = empreinte(m.data(), m.size());
     r.debut = eauApresEchauffement_;
     r.bilanEau = bilanInitial_ && bilanEchauffe_ && moteur.bilan_eau_sable(monde_, &r.fin);
+    SbxEnergieMouillage finale{};
+    r.bilanMouillage = energieEchauffee_ && moteur.energie_mouillage(monde_, &finale);
+    if (r.bilanMouillage) {
+        const auto& d = energieApresEchauffement_;
+        r.energie = {finale.potential - d.potential, finale.kinetic - d.kinetic,
+                     finale.surface - d.surface, finale.thermal - d.thermal};
+    }
     const SbxGrille grille = moteur.grille_physique ? moteur.grille_physique(monde_) : SbxGrille{};
     // Avec le réglage « gpu » : quelques pas de plus, hors mesure et après
     // l'empreinte, où chaque passe est attendue une à une pour dire où part le
@@ -211,6 +219,7 @@ bool Banc::travailler(double budget) {
         while (pas_ < p_.echauffement + p_.mesures) {
             if (pas_ == p_.echauffement) {
                 const SbxMoteur& m = *t.config.moteur;
+                energieEchauffee_ = m.energie_mouillage && m.energie_mouillage(monde_, &energieApresEchauffement_);
                 bilanEchauffe_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauApresEchauffement_);
             }
             const double a = maintenant();
@@ -243,7 +252,8 @@ std::string Banc::rapport() const {
     for (int k = 0; k < sbx_nb_moteurs; ++k)
         if (sbx_moteurs[k]->parametres) t += std::string("Paramètres ") + sbx_moteurs[k]->id + " : " + sbx_moteurs[k]->parametres + "\n";
     t += "\nEau libre et retenue en unites natives de chaque moteur, relevees hors chronometrage.\n";
-    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\n";
+    t += "Variations d’énergie dues au mouillage pendant la mesure, en unités propres au moteur.\n";
+    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\tΔ pesanteur\tΔ cinétique\tΔ surface\tΔ thermique\n";
     for (const auto& r : resultats_) {
         if (r.ok)
             std::snprintf(ligne, sizeof ligne, "%s\t%s\t%s\t%.3f\t%.3f\t%.3f\t%08x\t%s", r.moteur.c_str(), r.reglages.c_str(),
@@ -256,8 +266,13 @@ std::string Banc::rapport() const {
         t += nomInteractions(r.interactions);
         if (r.bilanEau)
             t += "\t" + std::to_string(r.debut.libre) + "\t" + std::to_string(r.debut.retenue)
-               + "\t" + std::to_string(r.fin.libre) + "\t" + std::to_string(r.fin.retenue) + "\n";
-        else t += "\t-\t-\t-\t-\n";
+               + "\t" + std::to_string(r.fin.libre) + "\t" + std::to_string(r.fin.retenue);
+        else t += "\t-\t-\t-\t-";
+        if (r.bilanMouillage) {
+            std::snprintf(ligne, sizeof ligne, "\t%.9g\t%.9g\t%.9g\t%.9g\n",
+                          r.energie.potential, r.energie.kinetic, r.energie.surface, r.energie.thermal);
+            t += ligne;
+        } else t += "\t-\t-\t-\t-\n";
     }
     const auto absents = manquants();
     if (const auto n = echecs()) t += "\nMesures en échec : " + std::to_string(n) + "\n";

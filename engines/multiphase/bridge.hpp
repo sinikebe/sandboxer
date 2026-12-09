@@ -72,6 +72,11 @@ template <class World, bool (World::*CanOccupy)(bool) const = nullptr,
         world.readSaturation(out);
         for (int p : world.domain.displacement.volume.pixels()) out[p] = 0;
     }
+    static int wettingEnergy(void *w, SbxEnergieMouillage *out) {
+        if (!out) return 0;
+        *out = static_cast<World *>(w)->wettingEnergy();
+        return 1;
+    }
     static SbxGrille grid(void *w) {
         const auto &domain = static_cast<World *>(w)->domain;
         return {domain.nx, domain.ny};
