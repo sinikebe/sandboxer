@@ -131,6 +131,7 @@ void pbf(int direction, ivec2 cible, bool courant, bool cloison) {
 
 void tuyaux(int niveau, int eau, int hauteurCible, bool courant, bool cloison) {
     Tuyaux k;
+    k.talus=65536; // isoler la sorption ; le transport du lit est testé séparément
     const ivec2 source(2,2), cible(3,2);
     Image t, f{}, apres, flux;
     t.fill(ivec4(0,0,1,0));
@@ -147,7 +148,7 @@ void tuyaux(int niveau, int eau, int hauteurCible, bool courant, bool cloison) {
             // eau retenue répartie dans le sable entre 0 et H.
             s.potentiel+=Entier(c.y)*(2LL*c.x+c.y)+Entier(c.w)*c.x;
             s.cinetique+=Entier(f[i].x)*f[i].x/80+Entier(f[i].y)*f[i].y/80;
-            s.surface+=surface(c.w,c.x/4);
+            s.surface-=1024LL*(c.w-c.z/2)+128LL*(c.z/2);
         }
         return s;
     };
@@ -163,6 +164,59 @@ void tuyaux(int niveau, int eau, int hauteurCible, bool courant, bool cloison) {
     if (!cloison && hauteurCible < 2*eau+1024)
         verifier(t[at(cible)].w>0,"colonne de destination sèche");
     else verifier(t[at(cible)].w==0,"mur ou hauteur inaccessible franchis");
+}
+void transportHumide() {
+    Tuyaux k;
+    auto stock=[](const Image& capture) {
+        Stock s;
+        for (ivec4 c : capture) if (c.z != 1) {
+            verifier(c.w>=0 && c.z/2>=0 && c.z/2<=c.x/4-c.x/8 &&
+                     c.w-c.z/2>=0 && c.w-c.z/2<=c.x/8,"sites occupés hors capacité");
+            s.eau+=c.w+c.y; s.potentiel+=Entier(c.w)*c.x;
+            s.surface-=1024LL*(c.w-c.z/2)+128LL*(c.z/2);
+        }
+        return s;
+    };
+    for (int eau : {250,249,125,31}) {
+        Image mat{}, nouveau;
+        const int centre=at({3,3});
+        mat[centre]=ivec4(1000,0,2*std::max(0,eau-125),eau);
+        // Une pente sèche qui rejoint la colonne humide peut apporter
+        // du travail. Une autre vallée reçoit du sable vers quatre faces.
+        mat[at({4,3})]=ivec4(2000,0,0,0);
+        k.T={mat.data(),w};
+        bool transporte=false;
+        for (int tour=0;tour<24;++tour) {
+            k.phasePores=tour%4;
+            const auto avant=stock(mat);
+            Entier travail=0;
+            for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
+                const ivec2 p(x,y), q=k.voisinePores(p,k.phasePores);
+                const ivec4 a=k.terrain(p), b=k.terrain(q);
+                if (a.x<=b.x) continue;
+                auto g=k.glissementPore(a,b);
+                const Entier delta=Entier(g.source.w)*g.source.x+Entier(g.cible.w)*g.cible.x-
+                                   Entier(a.w)*a.x-Entier(b.w)*b.x;
+                const double disponible=2.5*(double(a.x)*a.x+double(b.x)*b.x-
+                                    double(g.source.x)*g.source.x-double(g.cible.x)*g.cible.x);
+                verifier(g.variationLiee==delta && g.travailSolide==std::max<Entier>(0,delta) &&
+                         g.travailSolide<=disponible,"travail du squelette sec");
+                travail+=g.travailSolide;
+                transporte|=g.source.w!=a.w;
+            }
+            const auto e=effectuer(k,nouveau);
+            mat=nouveau;
+            auto apres=stock(mat);
+            apres.potentiel-=travail;
+            comparer(avant,apres,e);
+            for (auto c:mat) verifier(c.y==0,"désorption par arrondissement pendant le transport");
+        }
+        verifier(transporte,"aucun transport testé");
+    }
+    const auto ponctuel=k.glissementPore(ivec4(1000,0,250,250),ivec4(0));
+    verifier(ponctuel.source.x==920 && ponctuel.source.w==230 && ponctuel.cible.w==20 &&
+             ponctuel.source.y==0 && ponctuel.cible.y==0 && ponctuel.variationLiee==-36800,
+             "transport de la colonne saturée de 1000 dans une colonne vide");
 }
 // Comparaison des passes effectivement exécutées par OpenGL ES, avec
 // relecture des quatre compteurs et bascule entre les deux implémentations.
@@ -211,6 +265,7 @@ int main(int argc, char** argv) {
         grille(3,{2,1},false,false); grille(3,{2,1},true,false); grille(0,{3,2},true,true);
         pbf(1,{4,3},false,false); pbf(0,{3,4},true,false);
         pbf(2,{3,2},false,false); pbf(2,{3,2},true,false); pbf(1,{4,3},true,true);
+        transportHumide();
         tuyaux(0,256,255,true,false); tuyaux(64,1024,96,false,false);
         tuyaux(0,64,512,false,false); tuyaux(0,32,4096,true,false);
         tuyaux(0,256,512,false,true);

@@ -183,7 +183,7 @@ public:
         if (x < 0 || y < 0 || x >= w_ || y >= h_) return 0;
         relire();
         const ivec4 v = t_.lu[std::size_t(y) * w_ + x];
-        px->materiau = std::uint8_t(v.z ? SBX_ROCHE : v.y >= SEUIL ? SBX_EAU : v.x > 0 ? SBX_SABLE : SBX_AIR);
+        px->materiau = std::uint8_t(v.z == 1 ? SBX_ROCHE : v.y >= SEUIL ? SBX_EAU : v.x > 0 ? SBX_SABLE : SBX_AIR);
         px->a_etat = 0; px->temperature = 0; px->humidite = 0;
         px->saturation = px->materiau == SBX_SABLE ? std::uint8_t(Noyau{}.saturationPores(v.w, v.x / 4)) : 0;
         return 1;
@@ -210,7 +210,7 @@ public:
         relire();
         int bas = 0, haut = -1;
         for (const ivec4& v : t_.lu) {
-            if (v.z || v.y < NIVEAU) continue;
+            if (v.z == 1 || v.y < NIVEAU) continue;
             const int s = v.x + v.y;
             if (haut < 0) bas = haut = s;
             bas = std::min(bas, s); haut = std::max(haut, s);
