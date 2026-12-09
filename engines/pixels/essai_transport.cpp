@@ -44,6 +44,37 @@ bool chute() {
     return poses>=2;
 }
 
+bool train(int n, bool mixed, int parity) {
+    constexpr int w=7,h=30,x=3,start=2,floor=h-2;
+    World world(w,h,true);
+    for (int y=0;y<h;++y) for (int col=0;col<w;++col)
+        if(col!=x || y>floor) world.set(col,y,Material::Rock);
+    if (parity) world.step();
+    int mass=0;
+    for (int y=start;y<start+n;++y) {
+        State grain{}; grain.water.amount=!mixed || (y-start)%2==0 ? World::poreCapacity : 0;
+        grain.water.velocity={0.,.125,0,1}; grain.water.inFlight=1;
+        mass+=grain.water.amount; world.set(x,y,Material::Sand,grain);
+    }
+    double settled=-1.;
+    for (int t=0;t<3*h;++t) {
+        world.step();
+        const auto balance=world.transportEnergy();
+        int count=0,last=-1; double heat=0.;
+        for (int y=0;y<h;++y) if(world.at(x,y)==Material::Sand) {
+            auto grain=world.state(x,y).water; ++count; last=y; heat+=grain.grainHeat;
+        }
+        std::int64_t free,retained; world.waterStorage(free,retained);
+        if(count!=n || free || retained!=mass || (last<floor && balance.thermal!=0.) ||
+           !proche(heat,balance.thermal+world.wettingEnergy().thermal)) return false;
+        if(t>=2*h) {
+            if (settled<0.) settled=balance.thermal;
+            if (settled<=0. || !proche(settled,balance.thermal)) return false;
+        }
+    }
+    return true;
+}
+
 // The host first wets the sole grain by real sorption, then inserts a body
 // on it. The sealed chamber offers one actual empty neighbour: either one
 // row higher, or on the same row. No simulation step separates the two
@@ -76,7 +107,9 @@ bool pousser(const sbx_engine& e,bool lever,double g) {
 }
 int main() {
     sbx_set_thread_count(1);
-    if (chute() && pousser(*sbx_pixels_engine(),false,1.) && pousser(*sbx_pixels_engine(),true,1.) &&
+    bool trains=true;
+    for (int n : {2,8}) for (bool mixed : {false,true}) for (int parity : {0,1}) trains &= train(n,mixed,parity);
+    if (trains && chute() && pousser(*sbx_pixels_engine(),false,1.) && pousser(*sbx_pixels_engine(),true,1.) &&
         pousser(*sbx_lbm_engine(),false,.054f/12) && pousser(*sbx_lbm_engine(),true,.054f/12)) return 0;
     std::fputs("Pixels: transport du grain humide, chute, choc ou levage incorrect\n",stderr);
     return 1;
