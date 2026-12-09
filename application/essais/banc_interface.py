@@ -71,6 +71,29 @@ def attendre_fichier(application, dossier, motif, delai=90):
         time.sleep(0.1)
 
 
+def lire_presse_papiers(application, fichier):
+    # SDL peut avoir enregistré le fichier avant que le serveur X11 ait reçu
+    # son changement de propriétaire de la sélection. Lire la vraie sélection.
+    fin = time.monotonic() + 10
+    probleme = "le presse-papiers est vide"
+    while (restant := fin - time.monotonic()) > 0:
+        if application.poll() is not None:
+            raise RuntimeError(f"L’application a quitté avec le code {application.returncode}")
+        try:
+            lecture = subprocess.run(
+                ["xclip", "-selection", "clipboard", "-target", "UTF8_STRING", "-out"],
+                capture_output=True, timeout=min(2, restant),
+            )
+        except subprocess.TimeoutExpired:
+            probleme = "le serveur X11 ne répond pas"
+        else:
+            if lecture.returncode == 0 and lecture.stdout and lecture.stdout == fichier.read_bytes():
+                return lecture.stdout.decode("utf-8")
+            probleme = lecture.stderr.decode(errors="replace").strip() or "le contenu diffère du rapport enregistré"
+        time.sleep(0.1)
+    raise TimeoutError(f"Lecture du rapport complet dans le presse-papiers impossible ({probleme})")
+
+
 def rapport_bouton(executable, dossier):
     application = subprocess.Popen(
         [executable, "--taille", "320X180", "--fils", "1", "--moteur",
@@ -88,7 +111,8 @@ def rapport_bouton(executable, dossier):
         subprocess.run(["xdotool", "mousemove", "--window", fenetre, "695", "22", "click", "1"], check=True)
         # Le témoin et l'interaction tournent sur tous les réglages, y compris les moteurs GPU.
         attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=1800)
-        return subprocess.check_output(["xclip", "-selection", "clipboard", "-out"], text=True, timeout=10)
+        fichier, = (dossier / "rapports").glob("banc-*.txt")
+        return lire_presse_papiers(application, fichier)
     finally:
         application.terminate()
         application.wait(timeout=10)
