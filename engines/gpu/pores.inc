@@ -33,12 +33,12 @@ const int LIAISON_FORTE = 1024;
 const int LIAISON_FAIBLE = 128;
 struct ReservePore {
     int libre, liee, capacite;
-    int baseLiquide, centreSable, colonne, cinetique;
+    int baseLiquide, centreSable, colonne, cinetique, cinetiqueLiee;
 };
 ReservePore reservePore(int libre, int liee, int capacite, int baseLiquide, int centreSable, int colonne, int cinetique) {
     ReservePore r;
     r.libre = libre; r.liee = liee; r.capacite = capacite;
-    r.baseLiquide = baseLiquide; r.centreSable = centreSable; r.colonne = colonne; r.cinetique = cinetique;
+    r.baseLiquide = baseLiquide; r.centreSable = centreSable; r.colonne = colonne; r.cinetique = cinetique; r.cinetiqueLiee = 0;
     return r;
 }
 int liaisonAjoutee(int avant, int capacite, int q) {
@@ -50,6 +50,16 @@ VersementPore versementPore(ReservePore source, ReservePore cible, bool liee, in
     VersementPore t;
     t.q = 0; t.energie = ivec4(0);
     int haut = min(demande, min(liee ? source.liee : source.libre, cible.capacite - cible.liee));
+    if (haut <= 0) return t;
+    // Un prélèvement réunit jusqu'à trois transactions par colonne ; ses
+    // contributions sont ajoutées au travail du glissement. Fractionner les
+    // grands transferts en hauteur avant tout produit conserve ces sommes
+    // signées sur 32 bits sans réduire le débit aux hauteurs ordinaires.
+    int altitude0 = liee ? source.centreSable : source.baseLiquide + source.colonne * (2 * source.libre);
+    int ecart0 = cible.centreSable - altitude0;
+    int deltaCin = cible.cinetiqueLiee - (liee ? source.cinetiqueLiee : source.cinetique);
+    int ecartMax = max(max(ecart0,-ecart0),max(max(deltaCin,-deltaCin),LIAISON_FORTE));
+    haut = min(haut, (2147483647 / 8) / (ecartMax + haut));
     // Le travail moyen croît avec le volume : une recherche décroissante
     // n'est nécessaire que si le transfert proposé dépasse sa réserve.
     for (int q = haut; q > 0; --q) {
@@ -57,7 +67,7 @@ VersementPore versementPore(ReservePore source, ReservePore cible, bool liee, in
         // change son premier moment de q (2 h_s + 2 h_e - q), exactement.
         int altitude = liee ? source.centreSable : source.baseLiquide + source.colonne * (2 * source.libre - q);
         int potentiel = q * (cible.centreSable - altitude);
-        int cinetique = liee ? 0 : -q * source.cinetique;
+        int cinetique = q * deltaCin;
         int surface = (liee ? liaisonAjoutee(source.liee - q, source.capacite, q) : 0)
                     - liaisonAjoutee(cible.liee, cible.capacite, q);
         int chaleur = -potentiel - cinetique - surface;
@@ -65,9 +75,9 @@ VersementPore versementPore(ReservePore source, ReservePore cible, bool liee, in
     }
     return t;
 }
-struct MouillagePore { ivec4 matiere; ivec4 energie; };
+struct MouillagePore { ivec4 matiere; ivec4 energie; ivec4 transport; };
 MouillagePore mouillagePore(ivec4 matiere, ivec4 energie) {
-    MouillagePore r; r.matiere = matiere; r.energie = energie; return r;
+    MouillagePore r; r.matiere = matiere; r.energie = energie; r.transport = ivec4(0); return r;
 }
 // Une seule extrémité inscrit l'énergie de chaque transfert : le receveur.
 MouillagePore echangePores(ReservePore a, ReservePore b, int debit) {

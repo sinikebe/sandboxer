@@ -98,7 +98,7 @@ class SandLoads {
             const auto fill = [&](int from) {
                 std::swap(g.c[from], g.c[vacancy]);
                 if (state) std::swap(state[from], state[vacancy]);
-                water.swap(from, vacancy);
+                water.imposedSwap(from, vacancy, g.c[vacancy], g.c[from], g.ligne);
                 std::swap(grains_[from], grains_[vacancy]);
                 changed(vacancy);
                 vacancy = from;

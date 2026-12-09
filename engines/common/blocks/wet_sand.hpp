@@ -38,6 +38,7 @@ class WetSand {
     struct Parcel {
         std::int64_t sensible = 0;  // 1 unit heats 1 quantum by 1 native temperature unit
         std::uint8_t amount = 0;
+        std::int64_t kinetic = 0; // translational energy of water carried by this grain
     };
     struct Changes {
         std::int64_t potential = 0, surface = 0, thermal = 0;
@@ -46,6 +47,33 @@ class WetSand {
     // Each tile (or row of blocks for the untiled solver) has a single writer
     // within either phase. Integer sums make the reported work thread independent.
     std::vector<Changes> changes_;
+
+    struct Transport {
+        std::int64_t potential = 0, kinetic = 0, thermal = 0, carrier = 0, external = 0;
+        std::vector<int> arrivals;
+    };
+    std::vector<Transport> transport_;
+
+    // Height is measured at cell centres. Free fall increases the actual
+    // kinetic stock of the retained parcel. An imposed displacement uses
+    // actuator work; the ordinary sand rule never raises a sand skeleton.
+    void moveBound(int from, int to, int rowsDown, bool imposed, int region) {
+        auto& p = parcels_[from];
+        if (!p.amount) return;
+        auto& t = transport_[region];
+        const std::int64_t dU = -std::int64_t(Gravity) * rowsDown * p.amount;
+        t.potential += dU;
+        if (imposed) {
+            t.external += dU;
+        } else {
+            const auto before = p.kinetic;
+            const auto fromCarrier = std::max<std::int64_t>(0, dU - before);
+            p.kinetic += fromCarrier - dU;
+            t.carrier += fromCarrier;
+            t.kinetic += p.kinetic - before;
+        }
+        if (p.kinetic) t.arrivals.push_back(to);
+    }
 
     // An unwetted grain stores 16² units of interfacial energy. At n bound
     // quanta it has (16-n)² left. The unfilled pores thus have the strongest
@@ -86,6 +114,11 @@ class WetSand {
         const auto before = donor.sensible + receiver.sensible;
         // The last quantum takes the residual heat, even below zero.
         const auto heat = donor.sensible * amount / donor.amount;
+        // Inter-grain redistribution carries its share of any existing
+        // motion; neither diagnostic creates nor destroys kinetic energy.
+        const auto carried = donor.kinetic * amount / donor.amount;
+        donor.kinetic -= carried;
+        receiver.kinetic += carried;
         donor.amount -= amount;
         donor.sensible -= heat;
         receiver.amount += amount;
@@ -110,6 +143,7 @@ public:
         if (!(s.interactions & SBX_ABSORPTION)) return;
         parcels_.resize(std::size_t(g.ligne) * g.hp);
         changes_.resize(workerRegions);
+        transport_.resize(workerRegions);
         for (int y = 0; y < g.h; ++y) {
             for (int x = 0; x < g.w; ++x) {
                 const int k = (y + 1) * g.ligne + x + 1;
@@ -130,7 +164,44 @@ public:
         changed |= face(material, state, k + 1, k + stride + 1, true, changes);
         changed |= face(material, state, k, k + 1, false, changes);
         changed |= face(material, state, k + stride, k + stride + 1, false, changes);
+        // An immobile block can acquire moving bound water by redistribution,
+        // or a new support may have appeared since its previous visit.
+        for (const int i : {k, k+1, k+stride, k+stride+1})
+            if (parcels_[i].kinetic) transport_[region].arrivals.push_back(i);
         return changed;
+    }
+
+    void resolveImpacts(const grille& g) {
+        // Resolve after the parallel permutations and the surface pass. A
+        // free-falling stack is not a stationary support. The rock border is
+        // part of the native lattice, so the bottom row also lands correctly.
+        for (auto& t : transport_) {
+            for (const int i : t.arrivals) {
+                auto& p = parcels_[i];
+                if (!p.kinetic || g.c[i] != SABLE) continue;
+                int below = i + g.ligne;
+                while (g.c[below] == SABLE) below += g.ligne;
+                if (g.c[below] != ROCHE) continue;
+                const auto before = p.sensible;
+                p.sensible += p.kinetic;
+                t.kinetic -= p.kinetic;
+                t.thermal += p.sensible - before;
+                p.kinetic = 0;
+            }
+            t.arrivals.clear();
+        }
+    }
+
+    std::int64_t kineticEnergy(int i) const { return parcels_[i].kinetic; }
+
+    SbxEnergieTransport transportEnergy() const {
+        Transport sum;
+        for (const auto& t : transport_) {
+            sum.potential += t.potential; sum.kinetic += t.kinetic;
+            sum.thermal += t.thermal; sum.carrier += t.carrier; sum.external += t.external;
+        }
+        return {double(sum.potential), double(sum.kinetic), double(sum.thermal),
+                double(sum.carrier), double(sum.external)};
     }
 
     SbxEnergieMouillage energy() const {
@@ -178,12 +249,29 @@ public:
         movement = std::uint8_t(leve_bloc(before, after) | (vertical ? 4 : 0));
     }
 
-    void permute(int k, int stride, unsigned permutation) {
-        if (active()) permuteParcels(parcels_, k, stride, permutation);
+    void permute(int k, int stride, unsigned permutation, unsigned materials, int region) {
+        if (!active()) return;
+        const int cells[]{k, k+1, k+stride, k+stride+1};
+        for (int d = 0; d < 4; ++d) {
+            const int src = (permutation >> (2*d)) & 3;
+            if (((materials >> (2*src)) & 3u) == SABLE && src != d)
+                moveBound(cells[src], cells[d], d/2 - src/2, false, region);
+        }
+        permuteParcels(parcels_, k, stride, permutation);
     }
     void swap(int a, int b) { if (active()) std::swap(parcels_[a], parcels_[b]); }
+    void imposedSwap(int a, int b, int materialA, int materialB, int stride) {
+        if (!active()) return;
+        const int down = b/stride - a/stride;
+        if (materialA == SABLE) moveBound(a, b, down, true, 0);
+        if (materialB == SABLE) moveBound(b, a, -down, true, 0);
+        swap(a, b);
+    }
+
     void lowerJet(int water, int destination, int top, int stride) {
-        if (active()) lowerJetParcels(parcels_, water, destination, top, stride);
+        if (!active()) return;
+        for (int k = water - stride; k >= top; k -= stride) moveBound(k, k+stride, 1, false, 0);
+        lowerJetParcels(parcels_, water, destination, top, stride);
     }
 
     int quantityAt(int material, int k) const {

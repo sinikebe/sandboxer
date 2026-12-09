@@ -88,6 +88,93 @@ bool capillaryColumn() {
     return pores.saturation(SABLE, 9 * line + 1) > 0;
 }
 
+bool imposedTransport() {
+    constexpr int W=4, H=8, L=LARGEUR_LIGNE(W);
+    std::array<std::uint8_t,TAILLE_GRILLE(W,H)> cells{};
+    cells.fill(ROCHE);
+    grille g{W,H,L,H+2,cells.data()};
+    const int grain=4*L+2;
+    cells[grain]=SABLE; cells[grain+1]=EAU;
+    SbxScene scene{}; scene.interactions=SBX_ABSORPTION;
+    sbx::blocks::WetSand water;
+    water.initialize(g,scene,1);
+    for(int i=0;i<16;++i) water.exchange(cells.data(),nullptr,grain,L,0);
+    const auto initial=water.water(g);
+    if(initial.retenue!=16) return false;
+    const auto sensible=water.sensibleHeat(grain);
+    const auto lift=[&](int from,int to) {
+        cells[to]=AIR;
+        water.imposedSwap(from,to,cells[from],cells[to],L);
+        std::swap(cells[from],cells[to]);
+        const auto e=water.transportEnergy();
+        const int expected=4*16*(grain/L-to/L);
+        return e.external_work==expected && e.potential==expected && !e.kinetic && !e.thermal &&
+               !e.carrier_work && water.kineticEnergy(to)==0 && water.sensibleHeat(to)==sensible &&
+               water.water(g).retenue==initial.retenue;
+    };
+    // Two rows raised, one horizontal move, then a controlled lowering.
+    if(!lift(grain,grain-2*L) || !lift(grain-2*L,grain-2*L+1) || !lift(grain-2*L+1,grain-1)) return false;
+    // The native surface replacement drops the sand column by one row.
+    const int k=grain-1;
+    cells[k+L]=EAU;
+    water.depositWater(k+L,0);
+    cells[k+L+1]=AIR;
+    water.lowerJet(k+L,k+L+1,k,L);
+    cells[k]=AIR; cells[k+L]=SABLE; cells[k+L+1]=EAU;
+    auto e=water.transportEnergy();
+    if(e.potential!=-64 || e.kinetic!=64 || e.thermal || e.external_work ||
+       water.kineticEnergy(k+L)!=64 || water.sensibleHeat(k+L)!=sensible) return false;
+    water.resolveImpacts(g);
+    e=water.transportEnergy();
+    return e.potential==-64 && !e.kinetic && e.thermal==64 &&
+           water.sensibleHeat(k+L)==sensible+64 && !water.kineticEnergy(k+L);
+}
+
+bool fallingGrain(const sbx_engine& e,const int* settings,bool wet,int threads) {
+    // At equilibrium a sideways water pocket has completely wetted the
+    // isolated grain. The rest of the shaft is air up to its rock floor.
+    constexpr int W=260,H=26,x=126,start=4,floor=21;
+    std::vector<std::uint8_t> cells(W*H,SBX_ROCK);
+    for(int y=1;y<floor;++y) cells[y*W+x]=SBX_AIR;
+    cells[start*W+x]=SBX_SAND;
+    cells[start*W+x-1]=wet ? SBX_WATER : SBX_ROCK;
+    const sbx_scene sc{W,H,cells.data(),nullptr,nullptr,11,SBX_SAND_ABSORPTION};
+    sbx_set_thread_count(threads);
+    const auto world=std::unique_ptr<sbx_world,decltype(e.world_destroy)>(e.world_create(&sc,settings),e.world_destroy);
+    const sbx_span platform{start+1,x,x+1,SBX_SPAN_FIXED};
+    if(!world || !e.retained_transport_energy || !e.occupy(world.get(),&platform,1)) return false;
+    e.step(world.get(),64);
+    sbx_wetting_energy initial{};
+    sbx_water_storage storage{};
+    if(!e.wetting_energy(world.get(),&initial) || !e.water_storage(world.get(),&storage) ||
+       storage.retained_water!=(wet ? 16 : 0) || initial.thermal!=(wet ? 256 : 0)) return false;
+    if(!e.occupy(world.get(),nullptr,0)) return false;
+    bool seenFalling=false,seenLanded=false;
+    for(int t=0;t<50;++t) {
+        e.step(world.get(),1);
+        e.read_materials(world.get(),cells.data());
+        const auto grain=std::find(cells.begin(),cells.end(),uint8_t(SBX_SAND));
+        if(grain==cells.end()) return false;
+        const int y=int(grain-cells.begin())/W;
+        if(int(grain-cells.begin())%W!=x || y<start || y>=floor) return false;
+        const bool landed=y==floor-1;
+        sbx_retained_transport_energy move{};
+        sbx_wetting_energy pore{};sbx_water_storage current{};sbx_pixel pixel{};
+        if(!e.retained_transport_energy(world.get(),&move) || !e.wetting_energy(world.get(),&pore) ||
+           !e.water_storage(world.get(),&current) || !e.inspect(world.get(),x,y,&pixel)) return false;
+        const auto loss=4*storage.retained_water*(y-start);
+        if(current.free_water!=storage.free_water || current.retained_water!=storage.retained_water ||
+           pore.thermal!=initial.thermal || pore.surface!=initial.surface || pore.potential!=initial.potential ||
+           move.potential!=-loss || move.kinetic!=(landed ? 0 : loss) || move.thermal!=(landed ? loss : 0) ||
+           move.carrier_work || move.external_work || pixel.sand_saturation!=(wet ? 255 : 0) ||
+           (pixel.has_state && pixel.temperature!=int((initial.thermal+move.thermal)/(64+storage.retained_water))))
+            return false;
+        seenFalling |= y>start && !landed;
+        seenLanded |= landed;
+    }
+    return seenFalling && seenLanded;
+}
+
 bool native(const sbx_engine& engine, const int* settings, bool enabled) {
     std::array<std::uint8_t, width * height> materials{};
     materials.fill(SBX_ROCK);
@@ -129,6 +216,18 @@ int main() {
     if (!capillaryColumn()) {
         std::fputs("capillary head or energy in the vertical sand column\n", stderr);
         return 1;
+    }
+    if (!imposedTransport()) { std::fputs("imposed transport or jet work\n",stderr); return 1; }
+    for (int threads : {1,4}) for (bool wet : {false,true}) {
+        if (!fallingGrain(*sbx_principal_engine(),nullptr,wet,threads)) {
+            std::fprintf(stderr,"principal: falling grain, wet %d, threads %d\n",wet,threads); return 1;
+        }
+        for (int state : {0,1}) for (int tiles : {0,1}) {
+            const int v[]{state,tiles,1,2};
+            if (!fallingGrain(*sbx_margolus_engine(),v,wet,threads)) {
+                std::fprintf(stderr,"margolus: falling grain, state %d tiles %d wet %d threads %d\n",state,tiles,wet,threads); return 1;
+            }
+        }
     }
     sbx_set_thread_count(1);
     for (bool enabled : {false, true}) {

@@ -98,6 +98,18 @@ std::vector<uint8_t> flatBed(int w, int h, bool wet) {
     return grid;
 }
 
+void granularPath() {
+    essai::cheminGranulaire<mpm::World>([](const mpm::World &w) {
+        std::vector<double> state;
+        w.visitMaterial(SBX_SABLE, [&](const mpm::Marker &p) {
+            if (p.pos.x >= 38.)
+                state.insert(state.end(), {p.pos.x, p.pos.y, p.velocity.x, p.velocity.y, p.mass,
+                                           p.thermal, p.logVolume, p.deviator, p.shear});
+        });
+        return state;
+    });
+}
+
 void wettingEnergy() {
     for (double drop : {-.4, .4})
         for (bool pore : {false, true}) mpm::CapillaryTrial::run(drop, pore, 0., true);
@@ -407,6 +419,7 @@ void fallingAlongWall() {
 int main() {
     wettingEnergy();
     essai::appuiGranulaire<mpm::World>(1.e-8);
+    granularPath();
     multi::verify<mpm::World>();
     fallingGrainEnergy();
     thinWall(1);

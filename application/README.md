@@ -100,9 +100,11 @@ Dans **Confluence**, un nuage de sable et d’eau tombe sur la rive gauche, un j
 
 Dans **Personnages**, un humain traverse le gué à pied et revient, une grenouille le franchit par bonds et une libellule suit quatre points dont un à la surface. Le sable porte et bloque les acteurs. L’eau ralentit les déplacements terrestres. La partie immergée de chaque silhouette déplace l’eau et continue d’occuper sa place à l’arrêt. À sa sortie, l’eau reprend la place libérée. Les personnages peuvent se croiser. Une zone qu’ils occupent ensemble déplace l’eau une seule fois. Leurs silhouettes, leur état et leur déplacement suivent la pause, le pas unique, la vitesse et le zoom.
 
-## Sable humide
+## Sable humide et empreintes
 
 Dans Confluence, observer le bord du gué ou déposer de l’eau sur la rive. Le sable s’assombrit selon la part de ses pores remplie et l’inspecteur donne la saturation en pourcentage. Le moteur débite le stock d’eau libre et transporte l’eau retenue avec le sable. La vitesse d’absorption et l’aspect du front dépendent du modèle et de sa résolution.
+
+Pour voir les empreintes, suivre les pieds de l’humain sur la berge et la réception de la grenouille après un bond. La charge déplace ou tasse le sable sous leurs appuis. Mettre la simulation en pause et avancer d’un pas permet de comparer le relief avant et après le contact. La libellule survole le terrain. Dans Tuyaux, la trace apparaît dans la hauteur des colonnes vues de dessus. Sur les moteurs à maillage grossier, un léger tassement peut rester inférieur à un pixel affiché.
 
 ## Utilisation
 
@@ -111,7 +113,7 @@ Dans Confluence, observer le bord du gué ou déposer de l’eau sur la rive. Le
 - Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), G (GPU oui / non), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » compare toutes les combinaisons de réglages de tous les moteurs sur Confluence, quelle que soit la scène affichée. Il compare le témoin et l’absorption sur le même décor, avec les mêmes commandes. Il mesure les lignes `gpu=oui` si une carte est disponible et copie le rapport dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
+- « Mesurer » compare toutes les combinaisons de réglages de tous les moteurs sur Confluence, quelle que soit la scène affichée. Sur le même décor, avec les mêmes commandes, il mesure le témoin, l’absorption seule, les empreintes seules et les deux interactions ensemble. Il mesure les lignes `gpu=oui` si une carte est disponible et copie le rapport dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
 
 Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 

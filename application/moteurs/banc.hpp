@@ -39,6 +39,8 @@ struct ResultatBanc {
     bool bilanEau = false;
     SbxEnergieMouillage energie{};
     bool bilanMouillage = false;
+    SbxEnergieTransport transport{};
+    bool bilanTransport = false;
     std::uint64_t appuisMesures = 0;
     double travailAppuis = 0;
     bool bilanAppuis = false;
@@ -87,6 +89,8 @@ private:
     bool bilanInitial_ = false, bilanEchauffe_ = false;
     SbxEnergieMouillage energieApresEchauffement_{};
     bool energieEchauffee_ = false;
+    SbxEnergieTransport transportApresEchauffement_{};
+    bool transportEchauffe_ = false;
 };
 
 } // namespace sbx

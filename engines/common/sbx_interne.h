@@ -12,7 +12,7 @@
 #ifndef SBX_INTERNE_H
 #define SBX_INTERNE_H
 #include <stdint.h>
-#include "sandboxer/sandboxer.h"
+#include "../include/sandboxer/sandboxer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -80,6 +80,7 @@ typedef struct {
  * toujours un facteur strictement positif. */
 typedef struct { int64_t libre, retenue; uint32_t unites_par_masse; } SbxEauSable;
 typedef sbx_wetting_energy SbxEnergieMouillage;
+typedef sbx_retained_transport_energy SbxEnergieTransport;
 typedef struct { int x0, x1, y; float pression; int sens; } SbxAppuiSable;
 typedef sbx_sand_load_energy SbxEnergieAppui;
 
@@ -174,6 +175,7 @@ typedef struct SbxMoteur {
     int (*energie_mouillage)(void *monde, SbxEnergieMouillage *bilan);
     int (*appuyer_sable)(void *monde, const SbxAppuiSable *appuis, int nombre);
     int (*energie_appuis)(void *monde, SbxEnergieAppui *bilan);
+    int (*energie_transport)(void *monde, SbxEnergieTransport *bilan);
 } SbxMoteur;
 
 /* Nombre de fils de calcul (OpenMP si disponible, sinon 1). */

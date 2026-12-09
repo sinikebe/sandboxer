@@ -1,7 +1,7 @@
 CC ?= gcc
 CFLAGS ?= -O3 -march=native -std=c11 -fno-math-errno -fno-trapping-math -fopenmp -Wall -Wextra
 # Les en-têtes locaux relaient ceux de engines/ (issue #72) : les cibles dépendent aussi des fichiers relayés.
-LBM = lbm.h $(wildcard ../../engines/lbm/*.h)
+LBM = lbm.h $(wildcard ../../engines/lbm/*.h) ../../engines/common/mouillage_cellule.h ../../engines/common/transport_pore.h ../../engines/include/sandboxer/sandboxer.h
 all: tests barrage comparaison/banc_lbm
 tests: tests.c $(LBM)
 	$(CC) $(CFLAGS) -o $@ tests.c -lm

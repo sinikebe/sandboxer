@@ -34,9 +34,9 @@ public:
         gravity_.set(x, y, material, state);
         calm_ = false;
     }
-    int applySandLoads(const SbxAppuiSable* loads, int n, const SbxVolumesCellules* bodies) {
+    int applySandLoads(const SbxAppuiSable* loads, int n, const SbxVolumesCellules* bodies, SbxCaseDeCorps occupied) {
         const double before = gravity_.loadEnergy().external_work;
-        const int accepted = gravity_.applySandLoads(loads,n,bodies);
+        const int accepted = gravity_.applySandLoads(loads,n,bodies,occupied);
         if (gravity_.loadEnergy().external_work > before) calm_ = false;
         return accepted;
     }
@@ -45,7 +45,7 @@ public:
         const auto air = state(nx, ny);
         set(nx, ny, at(x, y), state(x, y));
         set(x, y, Material::Air, air);
-        gravity_.arrival(src, dst);
+        gravity_.arrival(src, dst, true);
     }
     const std::vector<Material>& cells() const { return gravity_.cells(); }
     void step();

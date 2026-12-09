@@ -160,6 +160,7 @@ public:
     virtual int inspecter(int x, int y, SbxPixel* p) = 0;
     virtual SbxEauSable bilanEau() const = 0;
     virtual SbxEnergieMouillage energieMouillage() const = 0;
+    virtual SbxEnergieTransport energieTransport() const = 0;
     virtual int appuyer(const SbxAppuiSable*, int n) = 0;
     virtual SbxEnergieAppui energieAppuis() const = 0;
     virtual void saturations(std::uint8_t* sortie) const = 0;
@@ -214,6 +215,7 @@ public:
                 ? (surface_ ? blocs<true, true>(sel, phase) : blocs<false, true>(sel, phase))
                 : (surface_ ? blocs<true, false>(sel, phase) : blocs<false, false>(sel, phase));
             if (cas) placerEauSoulevee(pas);
+            if (eauPoreuse_.active()) eauPoreuse_.resolveImpacts(g_);
             // Au repos, la passe est suspendue : une passe qui n'a rien déplacé
             // ne déplacera rien non plus tant qu'aucun pixel n'a changé de ligne.
             // Une passe de sûreté reste faite tous les NIVEAU_PERIODE_CALME pas.
@@ -260,7 +262,7 @@ public:
                 const int a = w.caseMonde(i), b = w.caseMonde(j);
                 std::swap(w.g_.c[a], w.g_.c[b]);
                 if (Etat) std::swap(w.etat_[a], w.etat_[b]);
-                w.eauPoreuse_.swap(a, b);
+                w.eauPoreuse_.imposedSwap(a, b, w.g_.c[b], w.g_.c[a], w.g_.ligne);
                 w.appuis_.swap(a, b);
                 w.edition(i); w.edition(j);
             },
@@ -298,6 +300,7 @@ public:
     }
     SbxEnergieAppui energieAppuis() const override { return appuis_.energy(); }
     SbxEauSable bilanEau() const override { return eauPoreuse_.water(g_); }
+    SbxEnergieTransport energieTransport() const override { return eauPoreuse_.transportEnergy(); }
     SbxEnergieMouillage energieMouillage() const override { return eauPoreuse_.energy(); }
     void saturations(std::uint8_t* sortie) const override { eauPoreuse_.readSaturation(g_, sortie); }
 
@@ -404,7 +407,7 @@ private:
             if constexpr (Interactions) {
                 if (eauPoreuse_.active()) eauPoreuse_.applyBonds(k, L, s, alea, permutationBloc, r, p, mouvement);
                 if (p != IDENTITE) {
-                    eauPoreuse_.permute(k, L, p);
+                    eauPoreuse_.permute(k, L, p, s, zone);
                     appuis_.permute(k, L, p);
                 }
             }
@@ -804,6 +807,11 @@ int bilan(void* p, SbxEauSable* sortie) {
     *sortie = static_cast<Monde*>(p)->bilanEau();
     return 1;
 }
+int energieTransport(void* p, SbxEnergieTransport* sortie) {
+    if (!sortie) return 0;
+    *sortie = static_cast<Monde*>(p)->energieTransport();
+    return 1;
+}
 int energie(void* p, SbxEnergieMouillage* sortie) {
     if (!sortie) return 0;
     *sortie = static_cast<Monde*>(p)->energieMouillage();
@@ -833,5 +841,5 @@ extern "C" const SbxMoteur sbx_moteur_margolus = {
     NB_REGLAGES, REGLAGES, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
     "union : periode 4, debit 1/8 ; flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr, remuer, occuper,
-    nullptr, nullptr, bilan, saturations, energie, appuyer, energieAppuis
+    nullptr, nullptr, bilan, saturations, energie, appuyer, energieAppuis, energieTransport
 };

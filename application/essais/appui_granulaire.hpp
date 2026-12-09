@@ -1,7 +1,61 @@
 #pragma once
 #include "../../engines/multiphase/verify.hpp"
+#include "../../engines/multiphase/bridge.hpp"
 
 namespace essai {
+template<class World, class RightState> void cheminGranulaire(RightState state) {
+    constexpr int w = 72, h = 42, surface = 16;
+    for (int gap : {SBX_AIR, SBX_EAU, SBX_ROCHE, SBX_SABLE}) {
+        std::vector<uint8_t> grid(w*h, SBX_AIR);
+        for (int y = surface; y < h; ++y) for (int x = 0; x < w; ++x) {
+            if (y == h-1) grid[y*w+x] = SBX_ROCHE;
+            else if ((x >= 20 && x <= 34) || (x >= 38 && x <= 46)) grid[y*w+x] = SBX_SABLE;
+            else if (x >= 35 && x <= 37) grid[y*w+x] = uint8_t(gap);
+        }
+        World world({w,h,grid.data(),nullptr,nullptr,1,nullptr,0,SBX_EMPREINTES}, nullptr);
+        const auto before = state(world);
+        const SbxAppuiSable foot{26, 35, surface, .45f, 1};
+        multi::require(world.loadSand(&foot, 1) == 1 && world.sandLoadEnergy().external_work > 0,
+                       "la semelle déforme le lit de gauche");
+        multi::require((state(world) != before) == (gap == SBX_SABLE),
+                       "seul le lien de sable transmet du travail au lit distant");
+    }
+}
+
+template<class World> void facePorteuse() {
+    // Both models have coarse physical cells here. The rock cover is only
+    // one source pixel thick. An actual host body occupies another contact.
+    constexpr int w = 240, h = 128, top = 64;
+    std::vector<uint8_t> grid(w*h, SBX_AIR);
+    std::fill(grid.begin() + top*w, grid.end(), SBX_SABLE);
+    std::fill_n(grid.begin() + (top-1)*w + 35, 18, SBX_ROCHE);
+    World world({w, h, grid.data(), nullptr, nullptr, 1, nullptr, 0, SBX_EMPREINTES}, nullptr);
+    const SbxAppuiSable inaccessible[] = {{38, 50, top, .3f, 0}, {90, 102, top+8, .3f, 0}};
+    const auto energy = world.budget().energy;
+    for (const auto &load : inaccessible)
+        multi::require(world.loadSand(&load, 1) == 0 && world.sandLoadEnergy().external_work == 0 &&
+                       world.budget().energy == energy, "aucun travail sous une dalle ou dans un lit enfoui");
+    const SbxBande foot{top-1, 142, 154, SBX_BANDE_MOBILE};
+    multi::require(multi::Bridge<World>::occupy(&world, &foot, 1) == 1, "pose de la semelle sur le lit");
+    const SbxAppuiSable contact{142, 154, top, .3f, 0};
+    multi::require(world.loadSand(&contact, 1) == 1 && world.sandLoadEnergy().external_work > 0,
+                   "le corps placé peut charger le sable directement sous sa semelle");
+}
+template<class World> void bordSuperieur() {
+    constexpr int w = 64, h = 32, first = 27, end = 37;
+    std::vector<uint8_t> grid(w*h, SBX_AIR);
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x)
+        if (x < 3 || y == h-1) grid[y*w+x] = SBX_ROCHE;
+        else if (y >= 2 || (x >= first && x < end)) grid[y*w+x] = SBX_SABLE;
+    World world({w,h,grid.data(),nullptr,nullptr,1,nullptr,0,SBX_EMPREINTES}, nullptr);
+    const SbxAppuiSable invalid[] = {{0,2,0,.4f,0}, {8,12,0,.4f,0}, {first,end,1,.4f,0},
+                                     {first,end,-1,.4f,0}, {first,end,h,.4f,0}};
+    multi::require(world.loadSand(invalid,5) == 0 && world.sandLoadEnergy().external_work == 0,
+                   "bord supérieur : roche, air, sable enfoui et coordonnées hors limites");
+    const SbxAppuiSable upper{first, end, 0, .4f, 0};
+    multi::require(world.loadSand(&upper, 1) == 1 && world.sandLoadEnergy().external_work > 0,
+                   "à la première ligne, le sable peut céder aux flancs de la semelle");
+}
 // Compare the work done *during each load* to independent native inventories.
 // The ordinary solver and capillary exchange advance only after that comparison.
 template<class World> double profondeurAppui(int width, float pressure, bool wet, double tolerance) {
@@ -66,6 +120,8 @@ template<class World> double profondeurAppui(int width, float pressure, bool wet
 }
 
 template<class World> void appuiGranulaire(double tolerance) {
+    facePorteuse<World>();
+    bordSuperieur<World>();
     const double light = profondeurAppui<World>(8, .04f, false, tolerance);
     const double heavy = profondeurAppui<World>(8, .15f, false, tolerance);
     const double wet = profondeurAppui<World>(8, .15f, true, tolerance);

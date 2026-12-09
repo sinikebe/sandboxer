@@ -1,6 +1,6 @@
 #ifndef SBX_MOUILLAGE_CELLULE_H
 #define SBX_MOUILLAGE_CELLULE_H
-#include "sandboxer/sandboxer.h"
+#include "../include/sandboxer/sandboxer.h"
 
 /* Capillary head of an empty pore, in cells. Suction decreases linearly to
  * zero at saturation: a dry grain has a finite surface energy, and a column

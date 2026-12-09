@@ -250,7 +250,7 @@ void releverAppuis(const Terrain& t, const Personnage& a, unsigned pas, std::vec
         const int y = pixel(a.y) + 1;
         if (y < 0 || y >= t.h) return;
         const int sh = a.parcours.hauteur;
-        parcourirLigne(a, dessin, (sh - 1) * dessin.h / sh, y, t.w, [&](int x, int, char) {
+        parcourirLigne(a, dessin, sh - 1, sh, y, t.w, semelleEffacee(a, dessin), [&](int x, int, char) {
             const int m = t.at(x, y);
             if (m == SBX_SABLE) { ++porteurs; charger(x, y); }
             else if (m == SBX_ROCHE || (m == SBX_CORPS && t.solide(x, y))) ++porteurs;

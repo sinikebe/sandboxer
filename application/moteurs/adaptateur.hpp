@@ -95,6 +95,10 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
         return e->sand_load_energy(m(monde), sortie);
     }
 
+    static int energieTransport(void* monde, SbxEnergieTransport* sortie) {
+        return e->retained_transport_energy(m(monde), sortie);
+    }
+
     // Remplit la table de l'application. Faux si la bibliothèque a été
     // construite pour une autre version du contrat.
     static bool remplir(SbxMoteur& t) {
@@ -138,6 +142,7 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
         t.bilan_eau_sable = e->water_storage ? bilanEauSable : nullptr;
         t.saturations_sable = e->read_sand_saturation ? saturationsSable : nullptr;
         t.energie_mouillage = e->wetting_energy ? energieMouillage : nullptr;
+        t.energie_transport = e->retained_transport_energy ? energieTransport : nullptr;
         t.appuyer_sable = e->apply_sand_loads ? appuyerSable : nullptr;
         t.energie_appuis = e->sand_load_energy ? energieAppuis : nullptr;
         return true;

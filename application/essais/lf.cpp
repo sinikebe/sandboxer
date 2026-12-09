@@ -200,6 +200,47 @@ void energyOfFootload() {
             "doubler la largeur portante à pression égale double l'impulsion reçue");
 }
 
+void exposedFootload() {
+    constexpr int w = 96, h = 64, surface = 34, left = 43, end = 51, middle = (left + end) / 2;
+    enum Cover { rock, buried, halfRock, water, foot };
+    for (Cover cover : {rock, buried, halfRock, water, foot}) {
+        std::vector<uint8_t> grid(w * h, SBX_AIR);
+        std::fill(grid.begin() + surface * w, grid.end(), SBX_SABLE);
+        if (cover == rock || cover == halfRock || cover == water)
+            std::fill(grid.begin() + (surface - 1) * w + left,
+                      grid.begin() + (surface - 1) * w + (cover == halfRock ? middle : end),
+                      cover == water ? SBX_EAU : SBX_ROCHE);
+        SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1, nullptr, 0, SBX_EMPREINTES};
+        liquid::World loaded(scene, nullptr), control(scene, nullptr);
+        if (cover == foot) {
+            const SbxBande sole{surface - 1, left, end, SBX_BANDE_MOBILE};
+            for (auto *world : {&loaded, &control})
+                require(multi::Bridge<liquid::World>::occupy(world, &sole, 1) &&
+                            world->domain.body((surface - 1) * w + middle),
+                        "le pied hôte occupe le pixel juste au-dessus du lit");
+        }
+        const SbxAppuiSable load{left, end, surface + (cover == buried ? 8 : 0), .18f, 0};
+        const bool accessible = cover != rock && cover != buried;
+        require(loaded.loadSand(&load, 1) == int(accessible),
+                "la roche et le lit enfoui interceptent l'appui, l'eau et le pied laissent le sable accessible");
+        if (cover == halfRock) {
+            const SbxAppuiSable exposed{middle, end, surface, load.pression, 0};
+            require(control.loadSand(&exposed, 1) == 1, "la moitié découverte reçoit l'appui");
+        }
+        advance(loaded, 8);
+        advance(control, 8);
+        const double work = loaded.sandLoadEnergy().external_work;
+        if (!accessible || cover == halfRock) {
+            std::vector<uint8_t> image(grid.size()), reference(grid.size());
+            loaded.draw(image.data());
+            control.draw(reference.data());
+            require(work == control.sandLoadEnergy().external_work && loaded.budget().energy == control.budget().energy &&
+                        image == reference, "une portion masquée ne produit ni travail ni variation du substrat");
+        }
+        if (accessible) require(work > 0, "une surface accessible reçoit du travail");
+    }
+}
+
 void dryPile() {
     const int w = 360, h = 180;
     std::vector<uint8_t> grid(w * h, SBX_AIR);
@@ -394,6 +435,7 @@ int main() {
     absorbedParticlesAndBrush();
     energyOfWetting();
     energyOfFootload();
+    exposedFootload();
     flatBed(96, 64, 32, 42);
     flatBed(1920, 1080, 540, 720);
     flatBed(144, 80, 60, 74); // Only three physical cells of sand, resting on the floor.

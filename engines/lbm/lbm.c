@@ -148,10 +148,7 @@ static void echanger_volume(void *p, int de, int vers) {
         memset(&s->thermique[a], 0, sizeof *s->thermique);
         if (s->t[b] == SABLE_L) {
             const int dx = b % s->L - a % s->L, dy = b / s->L - a / s->L;
-            SbxVitessePore *v = &s->thermique[b].vitesse;
-            v->x = ((dx > 0) - (dx < 0)) / (double)s->ca_chaque;
-            v->y = ((dy > 0) - (dy < 0)) / (double)s->ca_chaque;
-            v->pas = s->pas_ca; v->capture = 0;
+            lbm_arrivee_grain(s,b,dx,dy,1);
         }
     }
     s->t[a] = GAZ;
@@ -231,6 +228,11 @@ static int energie_appuis(void *p, SbxEnergieAppui *out) {
     *out = ((monde*)p)->s.energie_appuis;
     return 1;
 }
+static int energie_transport(void *p, SbxEnergieTransport *out) {
+    if (!out) return 0;
+    *out = lbm_energie_transport(&((monde *)p)->s);
+    return 1;
+}
 static void saturations_sable(void *p, uint8_t *out) {
     const lbm *s = &((monde *)p)->s;
     if (!s->pores) { memset(out, 0, (size_t)s->w * s->h); return; }
@@ -255,5 +257,5 @@ const SbxMoteur sbx_moteur_lbm = {
     SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "gravite 0.054 / hauteur ; cadence : 1, 2 ou 4 pas d eau par pas ; viscosite : tau 0.6, 1.0, 2.0 ; eau au repos non calculee",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau, NULL, NULL, remuer, occuper,
-    NULL, NULL, bilan_eau_sable, saturations_sable, energie_mouillage, appuyer_sable, energie_appuis
+    NULL, NULL, bilan_eau_sable, saturations_sable, energie_mouillage, appuyer_sable, energie_appuis, energie_transport
 };

@@ -1,8 +1,7 @@
 #pragma once
 
-#include "mouillage_cellule.h"
-#include "sbx_interne.h"
-#include "volumes_cellules.h"
+#include "../../common/mouillage_cellule.h"
+#include "../../common/volumes_cellules.h"
 
 #include <cstdint>
 #include <vector>
@@ -21,6 +20,7 @@ struct WaterContent {
     std::int32_t heat = 0;  // sensible heat of this parcel
     double grainHeat = 0.;  // contact heat on the solid matrix
     SbxVitessePore velocity{};
+    std::uint8_t inFlight = 0;
     std::uint8_t packing = 0;
 };
 
@@ -45,8 +45,10 @@ public:
     void waterStorage(std::int64_t& free, std::int64_t& retained) const;
     void step();
     const sbx_wetting_energy& wettingEnergy() const { return wetting_; }
-    void arrival(int from, int to);
-    int applySandLoads(const SbxAppuiSable* loads, int count, const SbxVolumesCellules* bodies = nullptr);
+    const sbx_retained_transport_energy& transportEnergy() const { return transport_; }
+    void arrival(int from, int to, bool imposed = false);
+    int applySandLoads(const SbxAppuiSable* loads, int count, const SbxVolumesCellules* bodies = nullptr,
+                       SbxCaseDeCorps occupied = nullptr);
     const SbxEnergieAppui& loadEnergy() const { return loadEnergy_; }
     // A subsequent solver can reserve cells already exchanged by gravity.
     bool copyLastMoveMask(std::vector<std::uint8_t>& mask) const;
@@ -64,6 +66,7 @@ private:
     int index(int x, int y) const;
     void wake(int minX, int minY, int maxX, int maxY, bool freeSurface = true);
     void update(int x, int y, int source);
+    void stopGrain(int cell);
     void wetGrain(int x, int y, int source);
     void takeWater(int x, int y, int source, int nx, int ny, int target, int amount);
     void levelRow(int y);
@@ -81,6 +84,7 @@ private:
     bool absorption_, footprints_;
     SbxEnergieAppui loadEnergy_{};
     sbx_wetting_energy wetting_{};
+    sbx_retained_transport_energy transport_{};
     std::vector<std::uint8_t> moved_;
     std::vector<Span> active_;
     std::vector<Span> pending_;

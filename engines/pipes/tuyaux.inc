@@ -33,13 +33,6 @@ int pousser(ivec4 amont, ivec4 aval, int debit) {
     return clamp(debit, -aval.y * 16, amont.y * 16);
 }
 
-// Passe 1 : débit des tuyaux de gauche (x) et du haut (y) de la maille.
-ivec4 passeDebits(ivec2 p) {
-    ivec4 moi = terrain(p);
-    ivec4 f = tuyaux(p);
-    return ivec4(pousser(terrain(p + ivec2(-1, 0)), moi, f.x), pousser(terrain(p + ivec2(0, -1)), moi, f.y), 0, 0);
-}
-
 // Fraction (sur 1024) de ses débits sortants qu'une maille peut honorer : elle
 // ne donne pas plus d'eau qu'elle n'en a.
 // Sur CPU, la fraction est calculée une fois par maille et gardée (plus un)
@@ -106,6 +99,21 @@ ivec2 poresEmportes(ivec4 m, int avant, int volume) {
 // conservent leurs quatre sorties simultanées. Un contact humide utilise la
 // face appariée du pas, afin de borner son travail sur deux colonnes réelles.
 int glisserSec(ivec4 a, ivec4 b) { return a.w == 0 && b.w == 0 ? glisser(a,b) : 0; }
+// F.w enregistre 1 + la hauteur minimale du sable qui n'a pas quitté
+// la colonne depuis le dernier appui. Un sable entrant simultanément par
+// une autre face ne reconstitue pas la couche qui vient d'être érodée.
+ivec4 passeDebits(ivec2 p) {
+    ivec4 moi = terrain(p);
+    ivec4 f = tuyaux(p);
+    int assise = f.w;
+    if (assise > 0) {
+        int reste = moi.x - glisserSec(moi,terrain(p+ivec2(-1,0))) - glisserSec(moi,terrain(p+ivec2(1,0)))
+                          - glisserSec(moi,terrain(p+ivec2(0,-1))) - glisserSec(moi,terrain(p+ivec2(0,1)));
+        assise = min(assise,reste+1);
+    }
+    return ivec4(pousser(terrain(p+ivec2(-1,0)),moi,f.x),pousser(terrain(p+ivec2(0,-1)),moi,f.y),0,assise);
+}
+
 ivec4 passeHauteurs(ivec2 p) {
     ivec4 moi = terrain(p);
     if (moi.z == MUR) return moi;
@@ -132,18 +140,25 @@ ReservePore reserveColonne(ivec4 t) {
 }
 struct GlissementPore {
     ivec4 source, cible;
-    int variationLiee, travailSolide;
+    int variationEau, travailSolide;
 };
 GlissementPore glissementPore(ivec4 a, ivec4 b) {
-    GlissementPore r; r.source=a; r.cible=b; r.variationLiee=0; r.travailSolide=0;
+    GlissementPore r; r.source=a; r.cible=b; r.variationEau=0; r.travailSolide=0;
     if ((a.w == 0 && b.w == 0) || a.x <= b.x) return r;
-    int q = min(glisser(a,b), min(1024, (2147483647 / max(1,a.x)) / 8)) / 8 * 8;
+    // La tête de liquide intervient par sa différence. La borne garantit
+    // les produits entiers même sous deux lacs hauts presque au même niveau.
+    int ecartLiquide = b.y - a.y;
+    int amplitude = max(max(1,a.x),max(ecartLiquide,-ecartLiquide));
+    int q = min(glisser(a,b), min(1024, (2147483647 / amplitude) / 8)) / 8 * 8;
     for (; q >= 8; q = (q / 16) * 8) {
         ivec2 pores = poresEmportes(a,0,q);
         int eau = pores.x + pores.y;
         // P_liee = R H, en demi-unités de hauteur. L'eau déjà dans les
         // colonnes change aussi d'altitude lorsque le lit change d'épaisseur.
-        int dp = q * ((b.w + eau) - (a.w - eau)) + eau * (b.x - a.x);
+        // Les tranches libres gardent leur épaisseur pendant le glissement.
+        // Leur base descend de q à la source, et monte d'autant à l'arrivée.
+        int dp = q * ((b.w + eau) - (a.w - eau)) + eau * (b.x - a.x)
+               + 2 * q * ecartLiquide;
         // Le poids sec est 2,5 fois celui de l'eau. La baisse effective de
         // 2,5 (Ha² + Hb²) peut lever la part liée ; son surplus appartient
         // à l'éboulement sec et ne chauffe pas le bilan du mouillage.
@@ -151,7 +166,7 @@ GlissementPore glissementPore(ivec4 a, ivec4 b) {
         if (dp > disponible) continue;
         r.source = ivec4(a.x-q,a.y,a.z-2*pores.y,a.w-eau);
         r.cible = ivec4(b.x+q,b.y,b.z+2*pores.y,b.w+eau);
-        r.variationLiee = dp; r.travailSolide = max(0,dp);
+        r.variationEau = dp; r.travailSolide = max(0,dp);
         break;
     }
     return r;
@@ -169,8 +184,10 @@ MouillagePore effetPores(ivec2 p) {
     v = recoitSable ? glisse.source : glisse.cible;
     MouillagePore r = echangePores(reserveColonne(m), reserveColonne(v),32);
     if (recoitSable) {
-        int dp = glisse.variationLiee - glisse.travailSolide;
-        r.energie = r.energie + ivec4(dp,0,0,-dp);
+        // Les deux couches d'eau (liée et surnageante) sont entraînées par
+        // le lit. Le travail de portage du sable est compté explicitement.
+        int dp = glisse.variationEau;
+        r.transport = ivec4(dp,0,glisse.travailSolide-dp,glisse.travailSolide);
     }
     // Avant l'échange, un site faible peut céder son eau à un site fort
     // laissé vacant par le mélange des sables. La relaxation libère de la
@@ -183,6 +200,7 @@ MouillagePore effetPores(ivec2 p) {
     return r;
 }
 ivec4 passePores(ivec2 p) { return effetPores(p).matiere; }
+ivec4 energieVol(ivec2 p) { return effetPores(p).transport; }
 
 // Après l'absorption, le liquide à l'entrée de chaque tuyau a perdu une
 // fraction de sa masse. Cette fraction de son débit est immobilisée dans
@@ -214,7 +232,8 @@ ivec4 passeFreinPores(ivec2 p) {
     ivec4 f = tuyaux(p);
     int fx = freinerFace(f.x > 0 ? p + ivec2(-1,0) : p, f.x);
     int fy = freinerFace(f.y > 0 ? p + ivec2(0,-1) : p, f.y);
-    return ivec4(fx, fy, f.z, f.w);
+    int assise = f.w > 0 ? min(f.w, texelFetch(N,p,0).x + 1) : 0;
+    return ivec4(fx, fy, f.z, assise);
 }
 // Pour un gain du débit de 5/16, l'énergie cinétique de chaque conduite
 // en demi-unités de hauteur est Q²/80 (Q a quatre bits fractionnaires).

@@ -49,6 +49,8 @@ def empreintes(rapport, attendus):
             assert (int(ligne["segments d’appui"]) > 0) == ("empreintes" in actives), ligne
             travail = float(ligne["travail des appuis"])
             assert math.isfinite(travail) and ("empreintes" in actives or travail == 0), ligne
+            if "empreintes" in actives and travail == 0:
+                assert "travail net nul" in ligne["remarque"], ligne
             energies = [float(ligne[f"Δ {forme}"]) for forme in ("pesanteur", "cinétique", "surface", "thermique")]
             assert all(math.isfinite(e) for e in energies), ligne
             assert (energies[2] < 0) == ("absorption" in ligne["interactions"]), ligne

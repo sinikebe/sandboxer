@@ -1,4 +1,4 @@
-#include "configuration.hpp"
+#include "banc.hpp"
 #include "formes_personnages.hpp"
 #include "personnages.hpp"
 #include "scenes.hpp"
@@ -293,7 +293,8 @@ struct SolInstrumente {
     const sbx::Scene& scene;
     std::vector<SbxAppuiSable> appuis;
     std::uint64_t soutenus = 0;
-    bool acceptePose = true, valide = true;
+    bool acceptePose = true, valide = true, enCoupe = false;
+    std::vector<SbxBande> occupation = {};
 };
 
 SbxMoteur instrumenterSol(bool enPlan) {
@@ -306,7 +307,14 @@ SbxMoteur instrumenterSol(bool enPlan) {
         return 1;
     };
     if (!enPlan)
-        m.occuper = [](void* monde, const SbxBande*, int) { return int(static_cast<SolInstrumente*>(monde)->acceptePose); };
+        m.occuper = [](void* monde, const SbxBande* bandes, int n) {
+            auto& sol = *static_cast<SolInstrumente*>(monde);
+            sol.enCoupe = true;
+            if (!sol.acceptePose) return 0;
+            sol.occupation.clear();
+            if (n) sol.occupation.assign(bandes, bandes + n);
+            return 1;
+        };
     m.appuyer_sable = [](void* monde, const SbxAppuiSable* appuis, int n) {
         auto& sol = *static_cast<SolInstrumente*>(monde);
         const auto& s = sol.scene;
@@ -319,6 +327,11 @@ SbxMoteur instrumenterSol(bool enPlan) {
                 continue;
             }
             sol.appuis.push_back(a);
+            for (int x = a.x0; sol.enCoupe && x < a.x1; ++x) {
+                if (std::none_of(sol.occupation.begin(), sol.occupation.end(), [&](SbxBande b) {
+                        return b.y + 1 == a.y && b.x0 <= x && x < b.x1;
+                    })) sol.valide = false;
+            }
             const auto ligne = s.materiaux.begin() + std::size_t(a.y) * s.largeur;
             acceptes += std::find(ligne + a.x0, ligne + a.x1, SBX_SABLE) != ligne + a.x1;
         }
@@ -328,9 +341,9 @@ SbxMoteur instrumenterSol(bool enPlan) {
     return m;
 }
 
-bool verifierAppuisEnCoupe() {
-    constexpr int w = 320, h = 180, solY = 130;
-    auto scene = sbx::construireScene(*sbx::trouverScene("personnages"), w, h);
+bool verifierAppuisEnCoupe(const char* decor, int w, int h) {
+    const int solY = h * 13 / 18;
+    auto scene = sbx::construireScene(*sbx::trouverScene(decor), w, h);
     auto m = instrumenterSol(false);
     for (auto route : scene.parcours) {
         std::fill(scene.materiaux.begin(), scene.materiaux.end(), SBX_AIR);
@@ -420,8 +433,32 @@ bool verifierAppuisEnPlan() {
 }
 
 bool verifierAppuis() {
-    if (!verifierAppuisEnCoupe()) { std::fputs("Charge, réception ou contour de la semelle en coupe\n", stderr); return false; }
+    if (!verifierAppuisEnCoupe("personnages", 320, 180)) {
+        std::fputs("Charge, réception ou contour de la semelle en coupe\n", stderr); return false;
+    }
     if (!verifierAppuisEnPlan()) { std::fputs("Appuis ou trajectoires comparées en vue de dessus\n", stderr); return false; }
+    // Le contrôleur doit charger sous un pixel à la fois dessiné et occupé,
+    // y compris si toute la silhouette tient dans un seul pixel. Le banc
+    // rejoue ensuite le décor complet en passant par le SDK de Pixels.
+    for (const int w : {96, 144, 160, 320}) {
+        const int h = w * 9 / 16;
+        if (!verifierAppuisEnCoupe("confluence", w, h)) {
+            std::fprintf(stderr, "Semelle sans support réel à %d × %d\n", w, h); return false;
+        }
+        sbx::ProtocoleBanc p;
+        p.largeur = w; p.hauteur = h; p.echauffement = 100; p.mesures = 300;
+        p.scenes = {"confluence"}; p.moteurs = {"cpp-pixels"};
+        p.interactions = {0, SBX_ABSORPTION, SBX_EMPREINTES, SBX_ABSORPTION | SBX_EMPREINTES};
+        sbx::Banc banc(p);
+        while (!banc.travailler(.1)) {}
+        if (!banc.reussi() || banc.resultats().size() != p.interactions.size()) return false;
+        for (const auto& r : banc.resultats())
+            if (!r.ok || (r.appuisMesures != 0) != ((r.interactions & SBX_EMPREINTES) != 0)) {
+                std::fprintf(stderr, "Appuis Confluence à %d × %d, interactions %u : %llu\n",
+                             w, h, r.interactions, static_cast<unsigned long long>(r.appuisMesures));
+                return false;
+            }
+    }
     return true;
 }
 } // namespace

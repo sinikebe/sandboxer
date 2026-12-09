@@ -20,6 +20,7 @@ typedef struct {
     void (*permuter)(void *, const int *, int);
     void (*durcir)(void *, int, unsigned, double);
     const SbxVolumesCellules *corps;
+    SbxCaseDeCorps corps_occupe;
 } SbxLitGrains;
 typedef struct { int cases[1 + SBX_CISAILLEMENT + SBX_BOURRELET], n; double levee, seuil; } SbxTrajetGrains;
 
@@ -27,7 +28,7 @@ static inline int sbx_porte_grain(const SbxLitGrains *s, int i) {
     if (s->matiere(s->monde, i) != SBX_SABLE) return 0;
     if (i >= s->w) {
         const int au_dessus = i - s->w, mat = s->matiere(s->monde, au_dessus);
-        if (mat == SBX_SABLE || (mat == SBX_ROCHE && !sbx_case_occupee(s->corps, au_dessus))) return 0;
+        if (mat == SBX_SABLE || (mat == SBX_ROCHE && !(s->corps_occupe && s->corps_occupe(s->corps, au_dessus)))) return 0;
     }
     return i / s->w == s->h - 1 || s->matiere(s->monde, i + s->w) >= SBX_SABLE;
 }

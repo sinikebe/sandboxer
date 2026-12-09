@@ -124,11 +124,16 @@ int energieMouillage(void* p, SbxEnergieMouillage* out) {
 }
 int appuyerSable(void* p, const SbxAppuiSable* appuis, int n) {
     auto* w = static_cast<W*>(p);
-    return w->applySandLoads(appuis,n,w->volumes);
+    return w->applySandLoads(appuis,n,w->volumes,sbx_case_occupee);
 }
 int energieAppuis(void* p, SbxEnergieAppui* out) {
     if (!out) return 0;
     *out = static_cast<W*>(p)->gravity().loadEnergy();
+    return 1;
+}
+int energieTransport(void* p, SbxEnergieTransport* out) {
+    if (!out) return 0;
+    *out = static_cast<W*>(p)->gravity().transportEnergy();
     return 1;
 }
 void saturationsSable(void* p, std::uint8_t* out) {
@@ -163,5 +168,5 @@ extern "C" const SbxMoteur sbx_moteur_pixels = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), 1, REGLAGES, 2, PREREGLAGES,
     "nappes et vases : periode 4, debit 1/8 ; passe suspendue au repos",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr, remuer, occuper,
-    nullptr, nullptr, bilanEauSable, saturationsSable, energieMouillage, appuyerSable, energieAppuis
+    nullptr, nullptr, bilanEauSable, saturationsSable, energieMouillage, appuyerSable, energieAppuis, energieTransport
 };

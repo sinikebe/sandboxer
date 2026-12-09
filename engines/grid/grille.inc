@@ -392,7 +392,7 @@ ivec4 passeTransport(ivec2 p) {
     else if (c0 < 0) eau -= traverse(-c0, c1, -cm, p + e, p, p - e);
     if (c1 > 0) eau -= traverse(c1, -c0, cp, p - e, p, p + e);
     else if (c1 < 0) eau += traverse(-c1, cp, -c0, p + e + e, p + e, p);
-    return ivec4(moi.x, eau, moi.z, 0);
+    return ivec4(moi.x, eau, moi.z, moi.w);
 }
 
 // La réserve de chaque grain reçoit au plus 1/4 de maille. L'eau propre à
@@ -405,8 +405,10 @@ ReservePore reserveGrille(ivec2 p, ivec4 m) {
         int vy = (v.y + vitesse(p + ivec2(0,1)).y) / 2;
         cin = (vx * vx + vy * vy) / (8 * gravite);
     }
-    return reservePore(m.x == ROCHE ? 0 : m.y, m.z, m.x == SABLE ? PLEIN / 4 : 0,
+    ReservePore r = reservePore(m.x == ROCHE ? 0 : m.y, m.z, m.x == SABLE ? PLEIN / 4 : 0,
                        -256 * p.y, -256 * p.y, 0, cin);
+    r.cinetiqueLiee = 256 * (m.w >> 3);
+    return r;
 }
 MouillagePore effetPores(ivec2 p) {
     ivec4 m = matiere(p);
@@ -416,7 +418,7 @@ MouillagePore effetPores(ivec2 p) {
     if ((m.x != SABLE && v.x != SABLE) || (m.y == 0 && v.y == 0 && m.z == 0 && v.z == 0))
         return mouillagePore(m, ivec4(0));
     MouillagePore r = echangePores(reserveGrille(p, m), reserveGrille(q, v), PLEIN / 32);
-    r.matiere = ivec4(m.x, r.matiere.x, r.matiere.y, 0);
+    r.matiere = ivec4(m.x, r.matiere.x, r.matiere.y, r.matiere.y > 0 ? m.w : (m.w & 7));
     return r;
 }
 ivec4 passePores(ivec2 p) { return effetPores(p).matiere; }
@@ -428,14 +430,7 @@ ivec4 energieAuPixel(ivec2 p) { return effetPores(p).energie; }
 // lieu de tomber le long de sa paroi) ; sinon il tombe dans la maille libre du
 // dessous, sinon il glisse en diagonale (talus à 45°). L'eau ne bouge pas avec lui : le grain
 // arrivé dans une maille d'eau la chasse ensuite par la pression (contenance).
-ivec4 passeSable(ivec2 p) {
-    ivec4 moi = matiere(p);
-    ivec2 b = p - ivec2((p.x - phase) & 1, (p.y - (phase >> 1)) & 1);
-    if (b.x < 0 || b.y < 0 || b.x + 1 >= taille.x || b.y + 1 >= taille.y) return moi;
-    ivec4 hg = matiere(b);
-    ivec4 hd = matiere(b + ivec2(1, 0));
-    ivec4 bg = matiere(b + ivec2(0, 1));
-    ivec4 bd = matiere(b + ivec2(1, 1));
+int sourceBlocSable(ivec2 p, ivec2 b, ivec4 hg, ivec4 hd, ivec4 bg, ivec4 bd) {
     uint alea = hacher(uint(b.y * taille.x + b.x) ^ sel);
     // origine de chaque place : 0 hg, 1 hd, 2 bg, 3 bd
     int oHG = 0;
@@ -452,18 +447,65 @@ ivec4 passeSable(ivec2 p) {
         if (chuteG) { oHG = 2; oBG = 0; }
         if (chuteD) { oHD = 3; oBD = 1; }
         if (!chuteG && !chuteD) {
-            if (hg.x == SABLE && bg.x != 0 && hd.x == 0 && bd.x == 0 && (hg.z == 0 || int(alea & 255u) >= hg.z * 3 / 4)) { oHG = 3; oBD = 0; }
-            else if (hd.x == SABLE && bd.x != 0 && hg.x == 0 && bg.x == 0 && (hd.z == 0 || int(alea & 255u) >= hd.z * 3 / 4)) { oHD = 2; oBG = 1; }
+            if (hg.x == SABLE && bg.x != 0 && hd.x == 0 && bd.x == 0 && (int(alea & 255u) >= min(248, hg.z * 3 / 4 + (hg.w & 7) * 24))) { oHG = 3; oBD = 0; }
+            else if (hd.x == SABLE && bd.x != 0 && hg.x == 0 && bg.x == 0 && (int(alea & 255u) >= min(248, hd.z * 3 / 4 + (hd.w & 7) * 24))) { oHD = 2; oBG = 1; }
         }
     }
     int place = (p.x - b.x) + 2 * (p.y - b.y);
-    int origine = place == 0 ? oHG : (place == 1 ? oHD : (place == 2 ? oBG : oBD));
+    return place == 0 ? oHG : (place == 1 ? oHD : (place == 2 ? oBG : oBD));
+}
+
+ivec2 origineSable(ivec2 p) {
+    ivec2 b = p - ivec2((p.x - phase) & 1, (p.y - (phase >> 1)) & 1);
+    if (b.x < 0 || b.y < 0 || b.x + 1 >= taille.x || b.y + 1 >= taille.y) return p;
+    ivec4 hg = matiere(b);
+    ivec4 hd = matiere(b + ivec2(1, 0));
+    ivec4 bg = matiere(b + ivec2(0, 1));
+    ivec4 bd = matiere(b + ivec2(1, 1));
+    int origine = sourceBlocSable(p, b, hg, hd, bg, bd);
+    return b + ivec2(origine & 1, origine >> 1);
+}
+
+ivec4 passeSable(ivec2 p) {
+    ivec4 moi = matiere(p);
+    ivec2 b = p - ivec2((p.x - phase) & 1, (p.y - (phase >> 1)) & 1);
+    if (b.x < 0 || b.y < 0 || b.x + 1 >= taille.x || b.y + 1 >= taille.y) return moi;
+    ivec4 hg = matiere(b);
+    ivec4 hd = matiere(b + ivec2(1, 0));
+    ivec4 bg = matiere(b + ivec2(0, 1));
+    ivec4 bd = matiere(b + ivec2(1, 1));
+    int place = (p.x - b.x) + 2 * (p.y - b.y);
+    int origine = sourceBlocSable(p, b, hg, hd, bg, bd);
     if (origine == place) return moi;
     ivec4 autre = origine == 0 ? hg : (origine == 1 ? hd : (origine == 2 ? bg : bd));
-    return ivec4(autre.x, moi.y, autre.z, 0);
+    // Le signe signale une chute effective jusqu'à la passe de contact. Les
+    // trois bits bas sont disponibles pour le tassement de la semelle.
+    int memoire = autre.x == SABLE && autre.z > 0 ? -(autre.w + 8) - 1 : autre.w;
+    return ivec4(autre.x, moi.y, autre.z, memoire);
 }
 
 // ---- Pinceau ----
+// K spécifique de l'eau portée = m·g fois le nombre de lignes réellement
+// descendues depuis le repos. Une file de grains qui tombe ensemble ne
+// dissipe rien avant d'être portée par de la roche, un corps ou le fond.
+MouillagePore effetVol(ivec2 p) {
+    ivec4 s = matiere(p);
+    if (s.x != SABLE || s.z == 0) return mouillagePore(s, ivec4(0));
+    bool descendu = s.w < 0;
+    int memoire = descendu ? -(s.w + 1) : s.w;
+    int hauteur = memoire >> 3;
+    if (hauteur == 0) return mouillagePore(s, ivec4(0));
+    int y = p.y + 1;
+    while (y < taille.y && matiere(ivec2(p.x,y)).x == SABLE) ++y;
+    bool pose = y == taille.y || matiere(ivec2(p.x,y)).x != 0;
+    int chute = descendu ? s.z : 0;
+    int choc = pose ? s.z * hauteur : 0;
+    s.w = pose ? (memoire & 7) : memoire;
+    return mouillagePore(s, ivec4(-chute,chute-choc,choc,0));
+}
+ivec4 passeVol(ivec2 p) { return effetVol(p).matiere; }
+ivec4 energieVol(ivec2 p) { return effetVol(p).energie; }
+
 ivec4 passeDepot(ivec2 p) {
     ivec4 moi = matiere(p);
     ivec2 e = p - centre;

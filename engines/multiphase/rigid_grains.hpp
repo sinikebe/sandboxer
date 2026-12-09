@@ -300,24 +300,42 @@ class Grains : public b2ContactListener {
             supports.assign(s.x1 - s.x0, nullptr);
             const double headPixels = std::min(double(domain.height), double(s.pression) * domain.height);
             const int reach = std::min(domain.height - s.y, int(std::ceil(headPixels)));
-            const double footWidth = s.x1 - s.x0;
             const double pressure = headPixels / domain.dy * density * gravity;
             for (int x = s.x0; x < s.x1; ++x) {
-                Grain *previous = nullptr;
-                for (int depth = 0; depth < reach; ++depth) {
-                    const int y = s.y + depth;
-                    if (domain.blocked(y * domain.width + x)) break;
-                    const auto *hit = at(domain.position(x, y));
-                    if (!hit) break; // an air gap or a fluid cell cannot carry grain contact stress
-                    auto *grain = static_cast<Grain *>(hit->body->GetUserData());
-                    if (!depth) supports[x - s.x0] = grain;
-                    if (grain == previous) continue;
-                    previous = grain;
-                    if (!grain->compressiveLoad) loadedGrains.push_back(grain);
-                    // The stress spreads and the overburden confines deeper layers.
-                    grain->compressiveLoad += pressure / domain.dx * footWidth / (footWidth + depth) *
-                                                (1. - depth / headPixels);
+                const int target = s.y * domain.width + x;
+                if (domain.blocked(target)) continue;
+                if (s.y > 0) {
+                    const int above = target - domain.width;
+                    // A host foot itself can occupy the pixel above the sand.
+                    // Rock or another sand layer here intercepts the pressure.
+                    if (domain.rock[above] || (!domain.body(above) && at(domain.position(x, s.y - 1))))
+                        continue;
                 }
+                if (const auto *g = at(domain.position(x, s.y)))
+                    supports[x - s.x0] = static_cast<Grain *>(g->body->GetUserData());
+            }
+            for (int start = s.x0; start < s.x1;) {
+                if (!supports[start - s.x0]) { ++start; continue; }
+                int end = start + 1;
+                while (end < s.x1 && supports[end - s.x0]) ++end;
+                const double footWidth = end - start;
+                for (int x = start; x < end; ++x) {
+                    Grain *previous = nullptr;
+                    for (int depth = 0; depth < reach; ++depth) {
+                        const int y = s.y + depth;
+                        if (domain.blocked(y * domain.width + x)) break;
+                        const auto *hit = at(domain.position(x, y));
+                        if (!hit) break; // an air gap or a fluid cell cannot carry grain contact stress
+                        auto *grain = static_cast<Grain *>(hit->body->GetUserData());
+                        if (grain == previous) continue;
+                        previous = grain;
+                        if (!grain->compressiveLoad) loadedGrains.push_back(grain);
+                        // The stress spreads from the exposed part of the footprint.
+                        grain->compressiveLoad += pressure / domain.dx * footWidth / (footWidth + depth) *
+                                                  (1. - depth / headPixels);
+                    }
+                }
+                start = end;
             }
             bool touched = false;
             for (int x = s.x0; x < s.x1;) {

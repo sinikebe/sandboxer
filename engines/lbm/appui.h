@@ -62,7 +62,7 @@ static void lbm_cisailler(void *p, const int *chemin, int n) {
 static int lbm_appuis(lbm *s, const SbxAppuiSable *contacts, int n, const SbxVolumesCellules *corps) {
     if (!s->empreintes || !contacts || n<=0) return 0;
     const SbxLitGrains lit = {s,s->w,s->h,s->g,2.*UN,lbm_mat_appui,lbm_masse_appui,
-        lbm_saturation_appui,lbm_tassement,lbm_cisailler,lbm_durcir,corps};
+        lbm_saturation_appui,lbm_tassement,lbm_cisailler,lbm_durcir,corps,sbx_case_occupee};
     int acceptes = 0;
     for (int i=0; i<n; ++i) acceptes += sbx_appui_grains(&lit,contacts[i],&s->energie_appuis);
     return acceptes;

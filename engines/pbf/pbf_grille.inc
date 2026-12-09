@@ -59,7 +59,9 @@ int sourcePore(ivec2 p) {
 // premier grain sur ce rayon, même quand plusieurs particules se superposent.
 ReservePore reserveGrain(ivec2 p, ivec4 s) {
     // Le centre d'un pixel se trouve un demi-pixel sous son bord supérieur.
-    return reservePore(0, s.y, s.x == SABLE ? 64 : 0, 0, -256 * p.y - 128, 0, 0);
+    ReservePore r = reservePore(0, s.y, s.x == SABLE ? 64 : 0, 0, -256 * p.y - 128, 0, 0);
+    r.cinetiqueLiee = 256 * (s.w >> 7);
+    return r;
 }
 MouillagePore effetPores(ivec2 p) {
     ivec4 s = solideEn(p);
@@ -70,7 +72,7 @@ MouillagePore effetPores(ivec2 p) {
     VersementPore sort = versementPore(a, b, true, capillarite(a.liee, a.capacite, b.liee, b.capacite, 8));
     a.liee += entre.q - sort.q;
     int id = a.liee < a.capacite ? sourcePore(p) : 0;
-    if (id == 0) return mouillagePore(ivec4(s.x, a.liee, 0, 0), entre.energie);
+    if (id == 0) return mouillagePore(ivec4(s.x, a.liee, 0, a.liee>0 ? (s.w & ~15) : (s.w & 112)), entre.energie);
     ivec2 adresse = ivec2((id - 1) % rangee, (id - 1) / rangee);
     ivec4 x = texelFetch(X, adresse, 0);
     int vx = (x.z / 64) * echelle, vy = (x.w / 64) * echelle;
@@ -80,7 +82,9 @@ MouillagePore effetPores(ivec2 p) {
     ReservePore particule = reservePore(texelFetch(W, adresse, 0).x, 0, 0,
                                          -(x.y * echelle / 256), 0, 0, cin);
     VersementPore recu = versementPore(particule, a, false, 8);
-    return mouillagePore(ivec4(s.x, a.liee + recu.q, id, recu.q), entre.energie + recu.energie);
+    int retenue = a.liee + recu.q;
+    int memoire = retenue > 0 ? (s.w & ~15) : (s.w & 112);
+    return mouillagePore(ivec4(s.x, retenue, id, memoire + recu.q), entre.energie + recu.energie);
 }
 ivec4 passePores(ivec2 p) { return effetPores(p).matiere; }
 ivec4 energieAuPixel(ivec2 p) { return effetPores(p).energie; }
@@ -95,7 +99,7 @@ ivec4 passePoids(ivec2 a) {
     for (int k = 0; k <= 1 + echelle / 2; k++) {
         ivec4 s = solideEn(q);
         if (s.x != 0) {
-            if (s.z == id && s.x == SABLE) poids -= s.w;
+            if (s.z == id && s.x == SABLE) poids -= s.w & 15;
             break;
         }
         q = q + direction;
@@ -105,10 +109,9 @@ ivec4 passePoids(ivec2 a) {
 
 // Sable : même règle que le moteur « grille » (vol, chute, glissement). L'eau
 // est faite de particules : elles sont chassées du pixel où un grain arrive.
-ivec4 passeSable(ivec2 p) {
-    ivec4 moi = solideEn(p);
+ivec2 origineSable(ivec2 p) {
     ivec2 b = p - ivec2((p.x - phase) & 1, (p.y - phase) & 1);
-    if (b.x < 0 || b.y < 0 || b.x + 1 >= taille.x || b.y + 1 >= taille.y) return moi;
+    if (b.x < 0 || b.y < 0 || b.x + 1 >= taille.x || b.y + 1 >= taille.y) return p;
     int hg = solideEn(b).x;
     int hd = solideEn(b + ivec2(1, 0)).x;
     int bg = solideEn(b + ivec2(0, 1)).x;
@@ -128,14 +131,41 @@ ivec4 passeSable(ivec2 p) {
         if (chuteG) { oHG = 2; oBG = 0; }
         if (chuteD) { oHD = 3; oBD = 1; }
         if (!chuteG && !chuteD) {
-            if (hg == SABLE && bg != 0 && hd == 0 && bd == 0 && int(alea & 255u) >= solideEn(b).y * 3) { oHG = 3; oBD = 0; }
-            else if (hd == SABLE && bd != 0 && hg == 0 && bg == 0 && int(alea & 255u) >= solideEn(b + ivec2(1, 0)).y * 3) { oHD = 2; oBG = 1; }
+            if (hg == SABLE && bg != 0 && hd == 0 && bd == 0 && int(alea & 255u) >= min(248, solideEn(b).y * 3 + ((solideEn(b).w >> 4) & 7) * 24)) { oHG = 3; oBD = 0; }
+            else if (hd == SABLE && bd != 0 && hg == 0 && bg == 0 && int(alea & 255u) >= min(248, solideEn(b + ivec2(1, 0)).y * 3 + ((solideEn(b + ivec2(1, 0)).w >> 4) & 7) * 24)) { oHD = 2; oBG = 1; }
         }
     }
     int place = (p.x - b.x) + 2 * (p.y - b.y);
     int origine = place == 0 ? oHG : (place == 1 ? oHD : (place == 2 ? oBG : oBD));
-    return solideEn(b + ivec2(origine & 1, origine >> 1));
+    return b + ivec2(origine & 1, origine >> 1);
 }
+ivec4 passeSable(ivec2 p) {
+    ivec2 origine = origineSable(p);
+    ivec4 grain = solideEn(origine);
+    if (p.y > origine.y && grain.x == SABLE && grain.y > 0) grain.w = -(grain.w + 128) - 1;
+    return grain;
+}
+
+// K spécifique de l'eau portée = m·g fois le nombre de lignes réellement
+// descendues depuis le repos. Une file de grains qui tombe ensemble ne
+// dissipe rien avant d'être portée par de la roche, un corps ou le fond.
+MouillagePore effetVol(ivec2 p) {
+    ivec4 s = solideEn(p);
+    if (s.x != SABLE || s.y == 0) return mouillagePore(s, ivec4(0));
+    bool descendu = s.w < 0;
+    int memoire = descendu ? -(s.w + 1) : s.w;
+    int hauteur = memoire >> 7;
+    if (hauteur == 0) return mouillagePore(s, ivec4(0));
+    int y = p.y + 1;
+    while (y < taille.y && solideEn(ivec2(p.x,y)).x == SABLE) ++y;
+    bool pose = y == taille.y || solideEn(ivec2(p.x,y)).x != 0;
+    int chute = descendu ? s.y : 0;
+    int choc = pose ? s.y * hauteur : 0;
+    s.w = pose ? (memoire & 127) : memoire;
+    return mouillagePore(s, ivec4(-chute,chute-choc,choc,0));
+}
+ivec4 passeVol(ivec2 p) { return effetVol(p).matiere; }
+ivec4 energieVol(ivec2 p) { return effetVol(p).energie; }
 
 ivec4 passeDepot(ivec2 p) {
     ivec4 moi = solideEn(p);

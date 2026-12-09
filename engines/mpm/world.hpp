@@ -2,6 +2,7 @@
 #include "../multiphase/wake.hpp"
 #include "../multiphase/points.hpp"
 #include "../multiphase/fluid_grid.hpp"
+#include "../multiphase/sand_contact.hpp"
 #include <array>
 #include "../multiphase/particle_raster.hpp"
 
@@ -654,11 +655,17 @@ class World {
         const double radius = std::max(.85, .5 * width);
         const double depth = std::max(1., std::min(3., radius));
         const double head = std::min(1., width / (2 * radius)) * pressure * domain.ny;
+        const int west = domain.pixelX(centre - 2.5 * radius), east = domain.pixelX(centre + 2.5 * radius);
+        const int up = std::max(0, y - int(std::ceil(domain.dy)));
+        const int bottom = std::min(domain.height-1, y + int(std::ceil(3. * depth * domain.dy)));
+        const multi::SandContact contact(west, up, east+1, bottom+1, first, end, y,
+            [&](int x, int row) { return raster.material[row * domain.width + x]; });
         for (size_t i = 0; i < points[1].size(); ++i) {
             Marker &p = points[1][i];
             const double u = (p.pos.x - centre) / radius, z = p.pos.y - (y + .5) / domain.dy;
             if (std::abs(u) > 2.5 || z < -1. || z > 3. * depth) continue;
             const int foot = std::clamp(domain.pixelX(p.pos.x), first, end - 1);
+            if (!contact.contains(domain.pixelX(p.pos.x), domain.pixelY(p.pos.y))) continue;
             if (!multi::visibleSegment(domain, domain.position(foot, y), p.pos)) continue;
             const double strength = 1. + .6 * saturation(p);
             const double target = std::min(3., 1.25 * std::log1p(head / strength)) *
@@ -728,8 +735,9 @@ class World {
             bool supported = false;
             auto carries = [&](int x) {
                 const int k = l.y * domain.width + x;
+                const int above = l.y ? raster.material[k - domain.width] : SBX_AIR;
                 return raster.material[k] == SBX_SABLE &&
-                       (l.y == 0 || raster.material[k - domain.width] != SBX_SABLE);
+                       (above == SBX_AIR || above == SBX_EAU || above == SBX_CORPS);
             };
             for (int x = l.x0; x < l.x1;) {
                 if (!carries(x)) { ++x; continue; }
