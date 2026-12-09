@@ -36,25 +36,28 @@ const int FROTTEMENTS[] = {7, 6, 4};  // le débit perd 1/128, 1/64 ou 1/16 par 
 struct Noyau {
     isampler2D T, F;
     ivec2 taille, centre;
+    int absorption = 0, phasePores = 0;
     int frottement = 6, talus = TALUS, seuil = SEUIL, rayon = 0, mince = NIVEAU / 8;
     ivec4 quantite;
 #define SBX_NOYAU(...) __VA_ARGS__
+#include "../gpu/pores.inc"
 #include "tuyaux.inc"
 #undef SBX_NOYAU
 };
 
 const char* const TEXTE =
 #define SBX_NOYAU(...) #__VA_ARGS__
+#include "../gpu/pores.inc"
 #include "tuyaux.inc"
 #undef SBX_NOYAU
     ;
 const char* const DECLARATIONS =
     "uniform isampler2D T; uniform isampler2D F; uniform ivec2 taille; uniform ivec2 centre;"
-    "uniform int frottement; uniform int talus; uniform int seuil; uniform int rayon; uniform int mince; uniform ivec4 quantite;";
+    "uniform int absorption; uniform int phasePores; uniform int frottement; uniform int talus; uniform int seuil; uniform int rayon; uniform int mince; uniform ivec4 quantite;";
 
 struct Programmes {
     bool essaye = false, ok = false;
-    GLuint debits = 0, hauteurs = 0, depot = 0, image = 0;
+    GLuint debits = 0, hauteurs = 0, pores = 0, depot = 0, image = 0;
 } programmes;
 
 bool preparerProgrammes() {
@@ -63,9 +66,10 @@ bool preparerProgrammes() {
     p.essaye = true;
     p.debits = compilerPasse(DECLARATIONS, TEXTE, "passeDebits");
     p.hauteurs = compilerPasse(DECLARATIONS, TEXTE, "passeHauteurs");
+    p.pores = compilerPasse(DECLARATIONS, TEXTE, "passePores");
     p.depot = compilerPasse(DECLARATIONS, TEXTE, "passeDepot");
     p.image = compilerPasse(DECLARATIONS, TEXTE, "passeImage", OCTETS);
-    return p.ok = p.debits && p.hauteurs && p.depot && p.image;
+    return p.ok = p.debits && p.hauteurs && p.pores && p.depot && p.image;
 }
 
 class Monde {
@@ -77,6 +81,7 @@ public:
         if (!v) v = defaut;
         if (v[R_GPU] < 0 || v[R_GPU] > 1 || v[R_FROTTEMENT] < 0 || v[R_FROTTEMENT] > 2) return false;
         w_ = s.largeur; h_ = s.hauteur;
+        absorption_ = (s.interactions & SBX_ABSORPTION) != 0;
         t_.creer(w_, h_);
         f_.creer(w_, h_);
         zone_.creer(w_, h_, false);
@@ -99,9 +104,12 @@ public:
             if (gpu_) {
                 lancer(programmes.debits, f_);
                 lancer(programmes.hauteurs, t_);
+                if (absorption_) lancer(programmes.pores, t_);
             } else {
                 pasCpu();
+                if (absorption_) poresCpu();
             }
+            phasePores_ = (phasePores_ + 1) & 3;
         }
         if (gpu_) glFinish();
         imageAJour_ = false;
@@ -130,7 +138,7 @@ public:
 
     // Matériau visible (et nuance, si demandée) de chaque pixel. L'image est
     // gardée tant que le monde ne change pas : la coquille demande les deux.
-    void image(std::uint8_t* materiaux, std::uint8_t* nuances) {
+    void image(std::uint8_t* materiaux, std::uint8_t* nuances, std::uint8_t* saturations = nullptr) {
         const std::size_t n = t_.lu.size();
         if (!imageAJour_) {
             if (gpu_) {
@@ -148,6 +156,7 @@ public:
                         const std::size_t i = std::size_t(y) * w_ + x;
                         image_[4 * i] = std::uint8_t(v.x);
                         image_[4 * i + 1] = std::uint8_t(v.y);
+                        image_[4 * i + 2] = std::uint8_t(v.z);
                     }
             }
             imageAJour_ = true;
@@ -155,6 +164,7 @@ public:
         for (std::size_t i = 0; i < n; ++i) {
             if (materiaux) materiaux[i] = image_[4 * i];
             if (nuances) nuances[i] = image_[4 * i + 1];
+            if (saturations) saturations[i] = image_[4 * i + 2];
         }
     }
 
@@ -164,13 +174,21 @@ public:
         const ivec4 v = t_.lu[std::size_t(y) * w_ + x];
         px->materiau = std::uint8_t(v.z ? SBX_ROCHE : v.y >= SEUIL ? SBX_EAU : v.x > 0 ? SBX_SABLE : SBX_AIR);
         px->a_etat = 0; px->temperature = 0; px->humidite = 0;
+        px->saturation = px->materiau == SBX_SABLE ? std::uint8_t(Noyau{}.saturationPores(v.w, v.x / 4)) : 0;
         return 1;
     }
 
     void sommes(std::int64_t& sable, std::int64_t& eau) {
         relire();
         sable = eau = 0;
-        for (const ivec4& v : t_.lu) { sable += v.x; eau += v.y; }
+        for (const ivec4& v : t_.lu) { sable += v.x; eau += std::int64_t(v.y) + v.w; }
+    }
+
+    SbxEauSable bilan() {
+        relire();
+        SbxEauSable b{};
+        for (const ivec4& v : t_.lu) { b.libre += v.y; b.retenue += v.w; }
+        return b;
     }
 
     // Écart entre la plus haute et la plus basse surface d'eau, en niveaux
@@ -226,7 +244,7 @@ private:
                 for (int x = x0; x < x1; ++x) {
                     const std::size_t c = std::size_t(y) * w_ + x;
                     const ivec4 n = k.passeDebits(ivec2(x, y));
-                    if (n.x != avant[c].x || n.y != avant[c].y) change[std::size_t(y / Tuiles::COTE) * tw + x / Tuiles::COTE] = 1;
+                    if (!(n == avant[c])) change[std::size_t(y / Tuiles::COTE) * tw + x / Tuiles::COTE] = 1;
                     apres[c] = n;
                 }
             });
@@ -248,7 +266,7 @@ private:
                 for (int x = x0; x < x1; ++x) {
                     const std::size_t c = std::size_t(y) * w_ + x;
                     const ivec4 n = k.passeHauteurs(ivec2(x, y));
-                    if (n.x != avant[c].x || n.y != avant[c].y) change[std::size_t(y / Tuiles::COTE) * tw + x / Tuiles::COTE] = 1;
+                    if (!(n == avant[c])) change[std::size_t(y / Tuiles::COTE) * tw + x / Tuiles::COTE] = 1;
                     apres[c] = n;
                 }
             });
@@ -259,9 +277,26 @@ private:
         }
     }
 
+    void poresCpu() {
+        Noyau k = noyau();
+        // Chaque tuile appartient à un seul fil, y compris pour le réveil.
+#pragma omp parallel for schedule(static)
+        for (int ty = 0; ty < change_.th; ++ty) {
+            for (int y = ty * Tuiles::COTE; y < std::min(h_, (ty + 1) * Tuiles::COTE); ++y)
+                for (int x = 0; x < w_; ++x) {
+                    const std::size_t i = std::size_t(y) * w_ + x;
+                    const ivec4 v = k.passePores(ivec2(x, y));
+                    if (!(v == t_.lu[i])) change_.actives[std::size_t(ty) * change_.tw + x / Tuiles::COTE] = 1;
+                    t_.ecrit[i] = v;
+                }
+        }
+        t_.echanger(false);
+    }
+
     Noyau noyau() const {
         Noyau k;
         k.T = t_.cpu(); k.F = f_.cpu();
+        k.absorption = absorption_; k.phasePores = phasePores_;
         k.taille = ivec2(w_, h_);
         k.centre = centre_; k.rayon = rayon_; k.quantite = quantite_;
         k.frottement = FROTTEMENTS[frottement_];
@@ -272,6 +307,8 @@ private:
         sbx::gpu::lier(p, "F", 1, f_.texture());
         glUniform2i(glGetUniformLocation(p, "taille"), w_, h_);
         glUniform2i(glGetUniformLocation(p, "centre"), centre_.x, centre_.y);
+        glUniform1i(glGetUniformLocation(p, "absorption"), absorption_);
+        glUniform1i(glGetUniformLocation(p, "phasePores"), phasePores_);
         glUniform1i(glGetUniformLocation(p, "frottement"), FROTTEMENTS[frottement_]);
         glUniform1i(glGetUniformLocation(p, "talus"), TALUS);
         glUniform1i(glGetUniformLocation(p, "seuil"), SEUIL);
@@ -314,6 +351,8 @@ private:
         cpuAJour_ = true;
     }
 
+    bool absorption_ = false;
+    int phasePores_ = 0;
     int w_ = 0, h_ = 0, frottement_ = 0, rayon_ = 0;
     ivec2 centre_;
     ivec4 quantite_;
@@ -344,6 +383,8 @@ void statistique(void* p, char* t, int n) { monde(p)->statistique(t, n); }
 int reglage(void* p, int i, int v) { return monde(p)->reglage(i, v); }
 std::int64_t masseEau(void* p) { std::int64_t s, e; monde(p)->sommes(s, e); return e; }
 std::int64_t masseSable(void* p) { std::int64_t s, e; monde(p)->sommes(s, e); return s; }
+int bilan(void* p, SbxEauSable* b) { if (!b) return 0; *b = monde(p)->bilan(); return 1; }
+void saturations(void* p, std::uint8_t* o) { monde(p)->image(nullptr, nullptr, o); }
 int reliefEau(void* p) { return monde(p)->relief(); }
 
 const char* const NON_OUI[] = {"non", "oui"};
@@ -364,5 +405,5 @@ extern "C" const SbxMoteur sbx_moteur_tuyaux = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "vue de dessus ; 256 unites par niveau ; eau 16 niveaux, sable 24 niveaux par pixel de scene ; talus 0.625 ; gain des tuyaux 5/16",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, masseSable,
-    nullptr, nullptr, reliefEau, nuances
+    nullptr, nullptr, reliefEau, nuances, bilan, saturations
 };

@@ -51,12 +51,14 @@ struct Noyau {
     int gravite = GRAVITE, amorti = AMORTI, omega = OMEGA, damier = 0, axe = 0, phase = 0, rayon = 0, depot = 0, prolonge = 0, neuf = 0;
     uint sel = 0;
 #define SBX_NOYAU(...) __VA_ARGS__
+#include "../gpu/pores.inc"
 #include "grille.inc"
 #undef SBX_NOYAU
 };
 
 const char* const TEXTE =
 #define SBX_NOYAU(...) #__VA_ARGS__
+#include "../gpu/pores.inc"
 #include "grille.inc"
 #undef SBX_NOYAU
     ;
@@ -66,10 +68,10 @@ const char* const DECLARATIONS =
     "uniform int gravite; uniform int amorti; uniform int omega; uniform int damier; uniform int axe; uniform int phase; uniform int rayon; uniform int depot; uniform int prolonge; uniform int neuf; uniform uint sel;";
 
 enum { P_VITESSES, P_SECOND, P_JACOBI, P_PROJECTION, P_TRANSPORT, P_SABLE, P_DEPOT, P_IMAGE,
-       P_RESTREINDRE_FIN, P_RESTREINDRE, P_LISSER_DEUX, P_PROLONGER_FIN_DAMIER0, NB_PASSES };
+       P_RESTREINDRE_FIN, P_RESTREINDRE, P_LISSER_DEUX, P_PROLONGER_FIN_DAMIER0, P_PORES, NB_PASSES };
 const char* const FONCTIONS[NB_PASSES] = {"passeVitesses", "passeSecondMembre", "passePression", "passeProjection",
                                           "passeTransport", "passeSable", "passeDepot", "passeImage",
-                                          "passeRestreindreFin", "passeRestreindre", "passeLisserDeux", "passeProlongerFinDamier0"};
+                                          "passeRestreindreFin", "passeRestreindre", "passeLisserDeux", "passeProlongerFinDamier0", "passePores"};
 // Emplacements des uniformes, demandés une fois par programme (les redemander
 // à chaque passe coûte sur les pilotes de téléphone).
 enum { U_TAILLE_C, U_TAILLE, U_CENTRE, U_GRAVITE, U_AMORTI, U_OMEGA, U_DAMIER, U_AXE, U_PHASE, U_RAYON, U_DEPOT, U_PROLONGE, U_NEUF, U_SEL, NB_UNIFORMES };
@@ -114,6 +116,7 @@ public:
         if (!v) v = defaut;
         if (v[R_GPU] < 0 || v[R_GPU] > 1) return false;
         w_ = s.largeur; h_ = s.hauteur;
+        absorption_ = (s.interactions & SBX_ABSORPTION) != 0;
         graine_ = s.graine;
         m_.creer(w_, h_);
         v_.creer(w_, h_);
@@ -151,6 +154,10 @@ public:
     void avancer(int n) {
         sbx::gpu::Session session;
         for (int i = 0; i < n; ++i, ++pas_) {
+            if (absorption_) {
+                phase_ = int(pas_ & 3);
+                passe(P_PORES, m_);
+            }
             if (!gpu_) { pasCpu(); continue; }
             passe(P_VITESSES, v_);
             passe(P_SECOND, p_);
@@ -209,7 +216,7 @@ public:
         passe(P_DEPOT, m_);
     }
 
-    void materiaux(std::uint8_t* sortie) {
+    void image(std::uint8_t* sortie, bool saturation) {
         const std::size_t n = m_.lu.size();
         if (gpu_) {
             if (!imageAJour_) {
@@ -220,15 +227,15 @@ public:
                 sbx::gpu::relire(image8_, image_.data());
                 imageAJour_ = true;
             }
-            for (std::size_t i = 0; i < n; ++i) sortie[i] = image_[4 * i];
-            sbx_marquer_corps(volumes_, sortie);
+            for (std::size_t i = 0; i < n; ++i) sortie[i] = image_[4 * i + (saturation ? 1 : 0)];
+            if (!saturation) sbx_marquer_corps(volumes_, sortie);
             return;
         }
         for (std::size_t i = 0; i < n; ++i) {
             const ivec4& c = m_.lu[i];
-            sortie[i] = std::uint8_t(c.x ? c.x : c.y >= UNITE / 2 ? SBX_EAU : SBX_AIR);
+            sortie[i] = saturation ? std::uint8_t(c.z * 255 / (UNITE / 4)) : std::uint8_t(c.x ? c.x : c.y >= UNITE / 2 ? SBX_EAU : SBX_AIR);
         }
-        sbx_marquer_corps(volumes_, sortie);
+        if (!saturation) sbx_marquer_corps(volumes_, sortie);
     }
 
     // ---- Personnages ----
@@ -303,15 +310,17 @@ public:
         const ivec4 c = m_.lu[std::size_t(y) * w_ + x];
         px->materiau = std::uint8_t(sbx_case_occupee(volumes_, y * w_ + x) ? SBX_CORPS : c.x ? c.x : c.y >= UNITE / 2 ? SBX_EAU : SBX_AIR);
         px->a_etat = 0; px->temperature = 0; px->humidite = 0;
+        px->saturation = std::uint8_t(c.z * 255 / (UNITE / 4));
         return 1;
     }
 
-    std::int64_t eau() {
+    SbxEauSable bilan() {
         relire();
-        std::int64_t e = 0;
-        for (const ivec4& c : m_.lu) e += c.y;
-        return e;
+        SbxEauSable b{};
+        for (const ivec4& c : m_.lu) { b.libre += c.y; b.retenue += c.z; }
+        return b;
     }
+    std::int64_t eau() { const auto b = bilan(); return b.libre + b.retenue; }
 
     void statistique(char* t, int n) {
         if (demande_) std::snprintf(t, std::size_t(n), "%s", gpu_ ? sbx::gpu::description() : sbx::gpu::disponible() ? "GPU REFUSE" : sbx::gpu::description());
@@ -393,7 +402,7 @@ private:
                     int acc = 0;
                     for (int x = tx * Tuiles::COTE; x < x1; ++x) {
                         const std::size_t c = std::size_t(y) * w_ + x;
-                        acc |= m[c].y | v[c].x | v[c].y;
+                        acc |= m[c].y | m[c].z | v[c].x | v[c].y;
                     }
                     trouve = acc != 0;
                 }
@@ -519,6 +528,7 @@ private:
         case P_SECOND: passer(sortie, [&](ivec2 p) { return k.passeSecondMembre(p); }); break;
         case P_JACOBI: passer(sortie, [&](ivec2 p) { return k.passePression(p); }); break;
         case P_PROJECTION: passer(sortie, [&](ivec2 p) { return k.passeProjection(p); }); break;
+        case P_PORES: passer(sortie, [&](ivec2 p) { return k.passePores(p); }); break;
         case P_TRANSPORT: passer(sortie, [&](ivec2 p) { return k.passeTransport(p); }); break;
         case P_SABLE: passer(sortie, [&](ivec2 p) { return k.passeSable(p); }); break;
         case P_DEPOT: passer(sortie, [&](ivec2 p) { return k.passeDepot(p); }); break;
@@ -573,6 +583,7 @@ private:
     // relaxation ne change pas (second membre, diagonale, liens).
     ChampCourt nx_[NIVEAUX], ns_[NIVEAUX];
     Tuiles brut_, zone_, calcul_, precedente_;
+    bool absorption_ = false;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, imageAJour_ = false;
     sbx::gpu::Cible image8_;
     SbxVolumesCellules* volumes_ = nullptr;
@@ -592,13 +603,16 @@ void* creer(const SbxScene* s, const int* v) {
 void detruire(void* p) { delete monde(p); }
 void avancer(void* p, int n) { monde(p)->avancer(n); }
 void deposer(void* p, int x, int y, int r, int m) { monde(p)->deposer(x, y, r, m); }
-void materiaux(void* p, std::uint8_t* s) { monde(p)->materiaux(s); }
+void materiaux(void* p, std::uint8_t* s) { monde(p)->image(s, false); }
 int inspecter(void* p, int x, int y, SbxPixel* px) { return monde(p)->inspecter(x, y, px); }
 void statistique(void* p, char* t, int n) { monde(p)->statistique(t, n); }
 int reglage(void* p, int i, int v) { return monde(p)->reglage(i, v); }
 std::int64_t masseEau(void* p) { return monde(p)->eau(); }
 void remuer(void* p, const SbxContactEau* c, int n) { monde(p)->remuer(c, n); }
 int occuper(void* p, const SbxBande* b, int n) { return monde(p)->occuper(b, n); }
+
+int bilan(void* p, SbxEauSable* b) { if (!b) return 0; *b = monde(p)->bilan(); return 1; }
+void saturations(void* p, std::uint8_t* o) { monde(p)->image(o, true); }
 
 const char* const NON_OUI[] = {"non", "oui"};
 const char* const L_NON_OUI[] = {"NON", "OUI"};
@@ -615,5 +629,5 @@ extern "C" const SbxMoteur sbx_moteur_grille = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "grille MAC ; 1024 unites d eau par maille ; gravite 24/1024 ; vitesse max 960/1024 ; pression : multigrille, 2 cycles de 4 niveaux grossiers et 2 iterations fines par pas ; amorti 1/64",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr,
-    remuer, occuper
+    remuer, occuper, nullptr, nullptr, bilan, saturations
 };

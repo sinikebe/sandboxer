@@ -24,11 +24,12 @@ public:
     // « union » pass of the Margolus engine.
     static constexpr int kPeriod = 4, kRateDivisor = 8;
 
-    World(int width, int height);
+    World(int width, int height, bool absorption = false);
     int width() const { return gravity_.width(); }
     int height() const { return gravity_.height(); }
     Material at(int x, int y) const { return gravity_.at(x, y); }
     State state(int x, int y) const { return gravity_.state(x, y); }
+    const sandboxer::World& gravity() const { return gravity_; }
     void set(int x, int y, Material material, State state = {}) {
         gravity_.set(x, y, material, state);
         calm_ = false;

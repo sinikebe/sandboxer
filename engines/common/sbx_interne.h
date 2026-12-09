@@ -27,6 +27,7 @@ extern "C" {
 /* Valeur de lecture d’une case réservée par un corps extérieur. */
 #define SBX_CORPS SBX_BODY
 #define SBX_TOUS_MATERIAUX SBX_ALL_MATERIALS
+#define SBX_ABSORPTION SBX_SAND_ABSORPTION
 
 /* Parcours des personnages de l'application de test : les moteurs les
  * ignorent, ils ne font pas partie du contrat public.
@@ -63,6 +64,7 @@ typedef struct {
     uint32_t graine;
     const SbxParcours *parcours;
     int nb_parcours;
+    unsigned interactions;
 } SbxScene;
 
 typedef struct {
@@ -70,7 +72,10 @@ typedef struct {
     int a_etat;            /* 1 si le moteur porte un état local (température, humidité) */
     int16_t temperature;
     uint8_t humidite;
+    uint8_t saturation;
 } SbxPixel;
+
+typedef struct { int64_t libre, retenue; } SbxEauSable;
 
 /* Capacités */
 enum {
@@ -158,6 +163,8 @@ typedef struct SbxMoteur {
      * normale du matériau, moins = plus sombre), pour montrer une hauteur ou une
      * profondeur. */
     void  (*nuances)(void *monde, uint8_t *sortie);
+    int (*bilan_eau_sable)(void *monde, SbxEauSable *bilan);
+    void (*saturations_sable)(void *monde, uint8_t *sortie);
 } SbxMoteur;
 
 /* Nombre de fils de calcul (OpenMP si disponible, sinon 1). */

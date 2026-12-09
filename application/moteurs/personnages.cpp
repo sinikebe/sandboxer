@@ -174,10 +174,12 @@ const char* Personnage::etat() const {
     return mouille ? "DANS L EAU" : appui ? "POSEE" : "SAUTE";
 }
 
-void Personnages::charger(const SbxScene& s) {
+void Personnages::charger(const SbxScene& s, const SbxMoteur* moteur) {
     largeur_ = s.largeur; hauteur_ = s.hauteur; pas_ = 0;
     volumesAPlacer_ = !acteurs_.empty() || !objets_.empty() || s.nb_parcours > 0;
     objets_.clear(); acteurs_.clear(); contacts_.clear(); lecture_.clear(); bandes_.clear(); proposes_.clear();
+    decorSeul_ = s.nb_parcours > 0 && moteur && (moteur->capacites & SBX_VUE_DESSUS) && !moteur->occuper;
+    if (decorSeul_) return;
     for (int i = 0; i < s.nb_parcours; ++i) {
         const auto& p = s.parcours[i];
         if (p.largeur <= 0 || p.hauteur <= 0 || p.nb_points < 2 || p.nb_points > SBX_MAX_POINTS) continue;

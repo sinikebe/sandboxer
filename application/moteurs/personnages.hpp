@@ -18,7 +18,10 @@ struct Personnage {
 
 class Personnages {
 public:
-    void charger(const SbxScene& scene);
+    // Sans occupation volumique, une vue de dessus utilise le décor seul :
+    // les parcours définis en coupe ne sont pas des parcours sur le plan.
+    void charger(const SbxScene& scene, const SbxMoteur* moteur = nullptr);
+    bool decorSeulEnVueDeDessus() const { return decorSeul_; }
     // Les objets extérieurs et les acteurs utilisent une seule union de volumes.
     void fixerObjets(std::vector<SbxBande> objets);
     bool placer(const SbxMoteur& moteur, void* monde);
@@ -34,7 +37,7 @@ private:
     std::vector<Personnage> acteurs_;
     std::vector<SbxContactEau> contacts_;
     std::vector<SbxBande> bandes_, objets_, objetsEnPlace_;
-    bool volumesAPlacer_ = false;
+    bool volumesAPlacer_ = false, decorSeul_ = false;
     std::vector<Personnage> proposes_;
     std::vector<uint8_t> lecture_;  // repli pour un moteur sans inspection locale
 };

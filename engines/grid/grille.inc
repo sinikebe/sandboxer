@@ -1,5 +1,5 @@
 // Noyau du moteur « grille » (voir grille.cpp et noyau.hpp), commun au CPU et au GPU.
-// Texture M (matière)  : x = solide (0 rien, 2 sable, 3 roche), y = eau de la maille (PLEIN = pleine).
+// Texture M (matière)  : x = solide (0 rien, 2 sable, 3 roche), y = eau libre de la maille (PLEIN = pleine), z = eau retenue par son grain.
 // Texture V (vitesses) : x = vitesse à travers la face gauche (positive vers la droite),
 //                        y = vitesse à travers la face du haut (positive vers le bas), en 1/1024 de maille par pas.
 // Texture P (pression) : x = pression (en 1/16 d'unité de vitesse), part basse (15 bits), y = second membre,
@@ -392,7 +392,19 @@ ivec4 passeTransport(ivec2 p) {
     else if (c0 < 0) eau -= traverse(-c0, c1, -cm, p + e, p, p - e);
     if (c1 > 0) eau -= traverse(c1, -c0, cp, p - e, p, p + e);
     else if (c1 < 0) eau += traverse(-c1, cp, -c0, p + e + e, p + e, p);
-    return ivec4(moi.x, eau, 0, 0);
+    return ivec4(moi.x, eau, moi.z, 0);
+}
+
+// La réserve de chaque grain reçoit au plus 1/4 de maille. L'eau propre à
+// la maille et l'eau qui touche la face active alimentent les pores.
+ivec4 passePores(ivec2 p) {
+    ivec4 moi = matiere(p);
+    if (moi.x == ROCHE) return moi;
+    ivec4 v = matiere(voisinePores(p, phase));
+    if (v.x == ROCHE) v.y = 0;
+    ivec2 eau = echangePores(moi.y, moi.z, moi.x == SABLE ? PLEIN / 4 : 0,
+                            v.y, v.z, v.x == SABLE ? PLEIN / 4 : 0, PLEIN / 32);
+    return ivec4(moi.x, eau.x, eau.y, 0);
 }
 
 // ---- Passe 6 : le sable, par blocs de 2 × 2 (règle de Margolus) ----
@@ -425,15 +437,15 @@ ivec4 passeSable(ivec2 p) {
         if (chuteG) { oHG = 2; oBG = 0; }
         if (chuteD) { oHD = 3; oBD = 1; }
         if (!chuteG && !chuteD) {
-            if (hg.x == SABLE && bg.x != 0 && hd.x == 0 && bd.x == 0) { oHG = 3; oBD = 0; }
-            else if (hd.x == SABLE && bd.x != 0 && hg.x == 0 && bg.x == 0) { oHD = 2; oBG = 1; }
+            if (hg.x == SABLE && bg.x != 0 && hd.x == 0 && bd.x == 0 && (hg.z == 0 || int(alea & 255u) >= hg.z * 3 / 4)) { oHG = 3; oBD = 0; }
+            else if (hd.x == SABLE && bd.x != 0 && hg.x == 0 && bg.x == 0 && (hd.z == 0 || int(alea & 255u) >= hd.z * 3 / 4)) { oHD = 2; oBG = 1; }
         }
     }
     int place = (p.x - b.x) + 2 * (p.y - b.y);
     int origine = place == 0 ? oHG : (place == 1 ? oHD : (place == 2 ? oBG : oBD));
     if (origine == place) return moi;
     ivec4 autre = origine == 0 ? hg : (origine == 1 ? hd : (origine == 2 ? bg : bd));
-    return ivec4(autre.x, moi.y, 0, 0);
+    return ivec4(autre.x, moi.y, autre.z, 0);
 }
 
 // ---- Pinceau ----
@@ -449,7 +461,7 @@ ivec4 passeDepot(ivec2 p) {
 // ---- Image : matériau visible ----
 ivec4 passeImage(ivec2 p) {
     ivec4 moi = matiere(p);
-    return ivec4(moi.x != 0 ? moi.x : (moi.y >= DEMI ? 1 : 0), 0, 0, 255);
+    return ivec4(moi.x != 0 ? moi.x : (moi.y >= DEMI ? 1 : 0), saturationPores(moi.z, PLEIN / 4), 0, 255);
 }
 
 )

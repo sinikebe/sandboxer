@@ -14,11 +14,29 @@ double maintenant() {
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
+const char* nomInteractions(unsigned interactions) {
+    return interactions & SBX_ABSORPTION ? "absorption" : "temoin";
+}
+
+std::string cle(const std::string& moteur, const std::string& scene, unsigned interactions) {
+    return moteur + "\t" + scene + "\t" + nomInteractions(interactions);
+}
+
+ResultatBanc ligne(const std::string& moteur, const std::string& reglages,
+                   const std::string& scene, unsigned interactions, const std::string& remarque = {}) {
+    ResultatBanc r{moteur, reglages, scene, remarque};
+    r.interactions = interactions;
+    return r;
+}
 }
 
 InfoVersion infoVersion() { return {SBX_BUILD, SBX_BRANCHE, SBX_COMMIT, SBX_PLATEFORME}; }
 
 Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
+    if (p_.interactions.empty()) {
+        if (p_.matrice) p_.interactions.push_back(0);
+        p_.interactions.push_back(SBX_ABSORPTION);
+    }
     std::vector<Configuration> configs;
     if (p_.matrice) configs = matrice();
     else if (p_.moteurs.empty()) configs = prereglages();
@@ -27,24 +45,26 @@ Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
         std::string erreur;
         if (lireConfiguration(id, c, &erreur)) configs.push_back(c);
         else {
-            for (const auto& s : p_.scenes) {
-                attendus_.push_back(id + "\t" + s);
-                resultats_.push_back({id, "", s, "CONFIGURATION INCONNUE (" + erreur + ")"});
-            }
+            for (const auto& s : p_.scenes)
+                for (unsigned interaction : p_.interactions) {
+                    attendus_.push_back(cle(id, s, interaction));
+                    resultats_.push_back(ligne(id, "", s, interaction, "CONFIGURATION INCONNUE (" + erreur + ")"));
+                }
         }
     }
     for (const auto& c : configs)
-        for (const auto& id : p_.scenes) {
-            attendus_.push_back(c.id() + "\t" + id);
-            if (auto* s = trouverSceneBanc(id)) taches_.push_back({c, s});
-            else resultats_.push_back({c.id(), c.reglages(), id, "SCENE INCONNUE"});
-        }
+        for (const auto& id : p_.scenes)
+            for (unsigned interaction : p_.interactions) {
+                attendus_.push_back(cle(c.id(), id, interaction));
+                if (auto* s = trouverSceneBanc(id)) taches_.push_back({c, s, interaction});
+                else resultats_.push_back(ligne(c.id(), c.reglages(), id, interaction, "SCENE INCONNUE"));
+            }
 }
 
 std::vector<std::string> Banc::manquants() const {
     std::multiset<std::string> absents(attendus_.begin(), attendus_.end());
     for (const auto& r : resultats_) {
-        const auto ligne = absents.find(r.moteur + "\t" + r.scene);
+        const auto ligne = absents.find(cle(r.moteur, r.scene, r.interactions));
         if (ligne != absents.end()) absents.erase(ligne);
     }
     return {absents.begin(), absents.end()};
@@ -76,8 +96,8 @@ std::string Banc::etape() const {
 void Banc::demarrer() {
     const auto& t = taches_[courante_];
     const Scene scene = construireScene(*t.scene, p_.largeur, p_.hauteur, p_.graine);
-    const SbxScene contrat = scene.contrat();
-    personnages_.charger(contrat);
+    const SbxScene contrat = scene.contrat(t.interactions);
+    personnages_.charger(contrat, t.config.moteur);
     monde_ = t.config.creer(contrat);
     pas_ = 0;
     temps_.clear();
@@ -85,7 +105,8 @@ void Banc::demarrer() {
     if (monde_ && !personnages_.placer(*t.config.moteur, monde_)) {
         t.config.moteur->detruire(monde_);
         monde_ = nullptr;
-        resultats_.push_back({t.config.id(), t.config.reglages(), t.scene->id, "VOLUME INDISPONIBLE POUR LES CORPS"});
+        resultats_.push_back(ligne(t.config.id(), t.config.reglages(), t.scene->id, t.interactions,
+                                   "VOLUME INDISPONIBLE POUR LES CORPS"));
         // Un moteur sans la fonction `occuper` (vue de dessus) ne peut pas
         // recevoir de corps : la ligne est notée indisponible, pas en échec.
         // Le refus d'un moteur qui a cette fonction reste un échec.
@@ -97,8 +118,8 @@ void Banc::demarrer() {
         return;
     }
     if (!monde_) {
-        resultats_.push_back({t.config.id(), t.config.reglages(), t.scene->id,
-                              "CREATION IMPOSSIBLE (MEMOIRE OU TAILLE NON PRISE EN CHARGE PAR CES REGLAGES)"});
+        resultats_.push_back(ligne(t.config.id(), t.config.reglages(), t.scene->id, t.interactions,
+                                   "CREATION IMPOSSIBLE (MEMOIRE OU TAILLE NON PRISE EN CHARGE PAR CES REGLAGES)"));
         ++courante_;
         return;
     }
@@ -107,7 +128,7 @@ void Banc::demarrer() {
     const SbxMoteur& m = *t.config.moteur;
     for (int i = 0; m.reglage && i < m.nb_reglages; ++i) {
         if (std::string(m.reglages[i].id) != "gpu" || m.reglage(monde_, i, -1) == t.config.valeurs[std::size_t(i)]) continue;
-        ResultatBanc r{t.config.id(), t.config.reglages(), t.scene->id, gpu::description()};
+        auto r = ligne(t.config.id(), t.config.reglages(), t.scene->id, t.interactions, gpu::description());
         r.indisponible = true;
         resultats_.push_back(r);
         m.detruire(monde_);
@@ -115,15 +136,19 @@ void Banc::demarrer() {
         ++courante_;
         return;
     }
+    bilanInitial_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauInitiale_);
+    bilanEchauffe_ = false;
 }
 
 void Banc::terminer() {
     const auto& t = taches_[courante_];
     const SbxMoteur& moteur = *t.config.moteur;
-    ResultatBanc r{t.config.id(), t.config.reglages(), t.scene->id, ""};
+    auto r = ligne(t.config.id(), t.config.reglages(), t.scene->id, t.interactions);
     std::vector<std::uint8_t> m(std::size_t(p_.largeur) * p_.hauteur);
     moteur.materiaux(monde_, m.data());
     r.empreinte = empreinte(m.data(), m.size());
+    r.debut = eauApresEchauffement_;
+    r.bilanEau = bilanInitial_ && bilanEchauffe_ && moteur.bilan_eau_sable(monde_, &r.fin);
     const SbxGrille grille = moteur.grille_physique ? moteur.grille_physique(monde_) : SbxGrille{};
     // Avec le réglage « gpu » : quelques pas de plus, hors mesure et après
     // l'empreinte, où chaque passe est attendue une à une pour dire où part le
@@ -150,6 +175,7 @@ void Banc::terminer() {
     }
     const Scene scene = construireScene(*t.scene, p_.largeur, p_.hauteur, p_.graine);
     r.remarque = decrireIncompatibilites(moteur, incompatibilites(scene, moteur));
+    if (personnages_.decorSeulEnVueDeDessus()) r.remarque += "Vue de dessus, decor sans personnages";
     if (!personnages_.liste().empty() && !moteur.remuer_eau)
         r.remarque += "SILLAGE INDISPONIBLE";
     if (grille.largeur > 0 && grille.hauteur > 0) {
@@ -164,6 +190,15 @@ void Banc::terminer() {
         if (!r.remarque.empty()) r.remarque += " / ";
         r.remarque += passes;
     }
+    const auto conserve = [&](const SbxEauSable& e) {
+        return e.libre >= 0 && e.retenue >= 0 &&
+               eauInitiale_.libre - e.libre == e.retenue - eauInitiale_.retenue;
+    };
+    if (!r.bilanEau || !conserve(r.debut) || !conserve(r.fin)) {
+        if (!r.remarque.empty()) r.remarque += " / ";
+        r.remarque += r.bilanEau ? "BILAN EAU NON CONSERVE" : "BILAN EAU INDISPONIBLE";
+        r.ok = false;
+    }
     resultats_.push_back(r);
     ++courante_;
 }
@@ -174,6 +209,10 @@ bool Banc::travailler(double budget) {
         if (!monde_) { demarrer(); if (!monde_) continue; }
         const auto& t = taches_[courante_];
         while (pas_ < p_.echauffement + p_.mesures) {
+            if (pas_ == p_.echauffement) {
+                const SbxMoteur& m = *t.config.moteur;
+                bilanEchauffe_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauApresEchauffement_);
+            }
             const double a = maintenant();
             personnages_.avancer(*t.config.moteur, monde_);
             const double b = maintenant();
@@ -203,15 +242,22 @@ std::string Banc::rapport() const {
     if (aGpu && !gpu::sonde().empty()) t += "Sonde GPU, ms par passe (64 passes enchainees, cible, format, lectures) : " + gpu::sonde() + "\n";
     for (int k = 0; k < sbx_nb_moteurs; ++k)
         if (sbx_moteurs[k]->parametres) t += std::string("Paramètres ") + sbx_moteurs[k]->id + " : " + sbx_moteurs[k]->parametres + "\n";
-    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\n";
+    t += "\nEau libre et retenue en unites natives de chaque moteur, relevees hors chronometrage.\n";
+    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\n";
     for (const auto& r : resultats_) {
         if (r.ok)
-            std::snprintf(ligne, sizeof ligne, "%s\t%s\t%s\t%.3f\t%.3f\t%.3f\t%08x\t%s\n", r.moteur.c_str(), r.reglages.c_str(),
+            std::snprintf(ligne, sizeof ligne, "%s\t%s\t%s\t%.3f\t%.3f\t%.3f\t%08x\t%s", r.moteur.c_str(), r.reglages.c_str(),
                           r.scene.c_str(), r.mediane, r.p95, r.moyenne, unsigned(r.empreinte), r.remarque.c_str());
         else
-            std::snprintf(ligne, sizeof ligne, "%s\t%s\t%s\t-\t-\t-\t-\t%s\n", r.moteur.c_str(), r.reglages.c_str(),
+            std::snprintf(ligne, sizeof ligne, "%s\t%s\t%s\t-\t-\t-\t-\t%s", r.moteur.c_str(), r.reglages.c_str(),
                           r.scene.c_str(), r.remarque.c_str());
         t += ligne;
+        t += "\t";
+        t += nomInteractions(r.interactions);
+        if (r.bilanEau)
+            t += "\t" + std::to_string(r.debut.libre) + "\t" + std::to_string(r.debut.retenue)
+               + "\t" + std::to_string(r.fin.libre) + "\t" + std::to_string(r.fin.retenue) + "\n";
+        else t += "\t-\t-\t-\t-\n";
     }
     const auto absents = manquants();
     if (const auto n = echecs()) t += "\nMesures en échec : " + std::to_string(n) + "\n";

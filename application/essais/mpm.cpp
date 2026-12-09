@@ -36,6 +36,36 @@ std::vector<uint8_t> flatBed(int w, int h, bool wet) {
     return grid;
 }
 
+void wettingEnergy() {
+    constexpr int w = 96, h = 54;
+    auto bed = flatBed(w, h, true);
+    SbxScene scene{w, h, bed.data(), nullptr, nullptr, 1, nullptr, 0, SBX_ABSORPTION};
+    mpm::World world(scene, nullptr);
+    const auto initial = world.budget();
+    for (int step = 0; step < 80; ++step) {
+        world.step();
+        conserved(world, initial);
+        const auto water = world.waterStorage();
+        int64_t carried = 0;
+        world.visitMaterial(SBX_SABLE, [&](const mpm::Marker &grain) {
+            multi::require(grain.retained >= 0 &&
+                               grain.retained <= std::llround(grain.pixels * (multi::quantum / 4)),
+                           "capacité des pores du marqueur");
+            const double expected = (2.65 * grain.pixels + double(grain.retained) / multi::quantum) /
+                                    world.domain.area;
+            multi::require(std::abs(grain.mass - expected) < 1e-10,
+                           "le marqueur porte l’inertie de l’eau captée");
+            carried += grain.retained;
+        });
+        multi::require(water.retenue == carried && water.libre + carried == initial.water,
+                       "eau libre et eau liée des marqueurs");
+    }
+    const auto b = world.budget();
+    multi::require(world.waterStorage().retenue > 0 &&
+                       b.energy < b.thermal + b.elastic + b.kinetic + b.potential,
+                   "le mouillage libère de l’énergie de surface");
+}
+
 void restingBed(bool wet) {
     constexpr int w = 960, h = 540;
     auto grid = flatBed(w, h, wet);
@@ -310,6 +340,7 @@ void fallingAlongWall() {
 } // namespace
 
 int main() {
+    wettingEnergy();
     multi::verify<mpm::World>();
     fallingGrainEnergy();
     thinWall(1);

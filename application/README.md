@@ -100,6 +100,10 @@ Dans **Confluence**, un nuage de sable et d’eau tombe sur la rive gauche, un j
 
 Dans **Personnages**, un humain traverse le gué à pied et revient, une grenouille le franchit par bonds et une libellule suit quatre points dont un à la surface. Le sable porte et bloque les acteurs. L’eau ralentit les déplacements terrestres. La partie immergée de chaque silhouette déplace l’eau et continue d’occuper sa place à l’arrêt. À sa sortie, l’eau reprend la place libérée. Les personnages peuvent se croiser. Une zone qu’ils occupent ensemble déplace l’eau une seule fois. Leurs silhouettes, leur état et leur déplacement suivent la pause, le pas unique, la vitesse et le zoom.
 
+## Sable humide
+
+Dans Confluence, observer le bord du gué ou déposer de l’eau sur la rive. Le sable s’assombrit selon la part de ses pores remplie et l’inspecteur donne la saturation en pourcentage. Le moteur débite le stock d’eau libre et transporte l’eau retenue avec le sable. La vitesse d’absorption et l’aspect du front dépendent du modèle et de sa résolution.
+
 ## Utilisation
 
 - Boutons du haut : pause, un pas, vitesse, matériau du pinceau, taille de la grille, mesure.
@@ -107,7 +111,7 @@ Dans **Personnages**, un humain traverse le gué à pied et revient, une grenoui
 - Clic ou glisser dans la vue : déposer le matériau dans l’air. Molette : zoom. Touches : espace, N, R, M (mise à niveau suivante), G (GPU oui / non), 0, 1, 2.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- « Mesurer » compare toutes les combinaisons de réglages de tous les moteurs sur Confluence, quelle que soit la scène affichée. Il mesure les lignes `gpu=oui` si une carte est disponible et copie le rapport dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
+- « Mesurer » compare toutes les combinaisons de réglages de tous les moteurs sur Confluence, quelle que soit la scène affichée. Il compare le témoin et l’absorption sur le même décor, avec les mêmes commandes. Il mesure les lignes `gpu=oui` si une carte est disponible et copie le rapport dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--matrice --echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. Le bouton affiche « Mesure incomplète » si une ligne manque ou si une mesure échoue. Le rapport reste disponible dans ce cas.
 
 Ligne de commande : `sandboxer [--moteur configuration] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
@@ -140,12 +144,14 @@ Les APK sont signés par une clé privée gardée dans les secrets de l’intég
 ```sh
 sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000] \
                [--scenes confluence] [--matrice | --moteurs claude-margolus,margolus:etat=oui+niveau=union] \
-               [--fils N] [--graine 1] [--liste]
+               [--interactions temoin,absorption] [--fils N] [--graine 1] [--liste]
 ```
 
-`--matrice` mesure toutes les combinaisons de réglages de tous les moteurs. Le nombre de lignes dépend des moteurs et des réglages proposés dans le build. Les moteurs à maillage grossier indiquent leur résolution physique. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.
+`--matrice` mesure toutes les combinaisons de réglages de tous les moteurs. Le nombre de lignes dépend des moteurs et des réglages proposés dans le build. Les moteurs à maillage grossier indiquent leur résolution physique. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène × interactions) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.
 
-L’option `--scenes` remplace la sélection par défaut. Utiliser `--scenes chute,nuage` pour comparer un ancien relevé, `--scenes confluence-temoin,confluence` pour mesurer le coût des trois personnages dans le même décor, ou `--scenes personnages-temoin,personnages` pour le mesurer sur la berge. Le moteur Tuyaux, en vue de dessus, peut mesurer les témoins. Sur les scènes avec personnages, chacune de ses combinaisons figure dans le rapport avec le motif « Corps non pris en charge ».
+L’option `--scenes` remplace la sélection par défaut. Utiliser `--scenes chute,nuage` pour comparer un ancien relevé, `--scenes confluence-temoin,confluence` pour mesurer le coût des trois personnages dans le même décor, ou `--scenes personnages-temoin,personnages` pour le mesurer sur la berge. Pour comparer les anciens relevés, sélectionner aussi `--interactions temoin`. En vue de dessus, Tuyaux mesure l’absorption et son témoin sur le décor de Confluence. Le rapport indique que les parcours latéraux sont écartés.
+
+Les colonnes d’eau libre et d’eau retenue sont relevées avant et après la période chronométrée. Leur somme doit rester constante. Les quantités utilisent les unités natives de chaque moteur.
 
 ## Empreintes des préréglages
 

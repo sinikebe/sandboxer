@@ -37,6 +37,136 @@ class World {
     mutable std::vector<uint8_t> frame, valid;
     std::vector<SbxContactEau> wakes;
     unsigned tick = 0;
+    // A mobile pore holds one whole LGCA water packet. One of every four
+    // injected dry grains carries a pore, so the bed capacity is 1/4 to the
+    // nearest lattice packet. Dry worlds do not allocate these channels.
+    struct Pores {
+        int capacity = 0, filled = 0;
+        Pores share(int n, int grains) const {
+            const int c = int(int64_t(capacity) * n / grains);
+            return {c, capacity ? int(int64_t(filled) * c / capacity) : 0};
+        }
+        void add(Pores p) { capacity += p.capacity; filled += p.filled; }
+        void remove(Pores p) { capacity -= p.capacity; filled -= p.filled; }
+    };
+    using PoreChannels = std::array<Pores, 5>;
+    bool wetting;
+    std::vector<PoreChannels> pores, nextPores;
+    std::vector<int> seen, capillaryQueue;
+    unsigned injectedSand = 0;
+    static constexpr int bindingEnergy = 8; // gravitational cost of four native links
+    static int64_t shareHeat(int64_t heat, int64_t mass, int64_t total) {
+        return (heat / total) * mass + (heat % total) * mass / total;
+    }
+    Pores totalPores(int k) const {
+        Pores total;
+        for (const auto &p : pores[k]) total.add(p);
+        return total;
+    }
+    // Material at the actual pixel on an open face after streaming. The
+    // phase intervals are the same as refresh(), including its partial rows.
+    int faceMaterial(int k, int x, int y) const {
+        const auto &r = mesh.patches[k];
+        const int offset = (r.y1 - 1 - y) * cells[k].width + x - r.x0;
+        return offset < grid[k].ns ? SBX_SABLE : offset < grid[k].ns + grid[k].nw ? SBX_EAU : SBX_AIR;
+    }
+    bool touching(int k, int type, int j, int other, int direction) const {
+        const auto &a = mesh.patches[k], &b = mesh.patches[j];
+        const auto has = [&](int ax, int ay, int bx, int by) {
+            return faceMaterial(k, ax, ay) == type && faceMaterial(j, bx, by) == other;
+        };
+        if (direction == south || direction == north) {
+            const int ay = direction == south ? a.y1 - 1 : a.y0;
+            const int by = direction == south ? b.y0 : b.y1 - 1;
+            for (int x = std::max(a.x0, b.x0); x < std::min(a.x1, b.x1); ++x)
+                if (has(x, ay, x, by)) return true;
+        } else {
+            const int ax = direction == east ? a.x1 - 1 : a.x0;
+            const int bx = direction == east ? b.x0 : b.x1 - 1;
+            for (int y = std::max(a.y0, b.y0); y < std::min(a.y1, b.y1); ++y)
+                if (has(ax, y, bx, y)) return true;
+        }
+        return false;
+    }
+    // The energy released by wetting a pore is a decrease in surface energy.
+    // The arriving water contributes its own heat, mass and mechanical energy.
+    int takeWater(int src, int dst, int requested, bool fromPore) {
+        int left = requested;
+        for (int a = 0; a < 5 && left; ++a) {
+            auto &donor = fromPore ? grid[src].sand[a] : grid[src].water[a];
+            int &available = fromPore ? pores[src][a].filled : donor.count;
+            for (int b = 0; b < 5 && left && available; ++b) {
+                auto &receiver = pores[dst][b];
+                const int n = std::min({left, available, receiver.capacity - receiver.filled});
+                if (!n) continue;
+                const int release = level(src, a) - level(dst, b) + (fromPore ? 0 : bindingEnergy);
+                if (release < 0) continue;
+                const int64_t totalMass = fromPore ? 3LL * donor.count + available : available;
+                const int64_t heat = shareHeat(donor.heat, n, totalMass);
+                donor.heat -= heat;
+                available -= n;
+                if (!fromPore) grid[src].nw -= n;
+                grid[dst].sand[b].heat += heat + int64_t(n) * release;
+                receiver.filled += n;
+                left -= n;
+            }
+        }
+        return requested - left;
+    }
+    void soak() {
+        // Reach a pore through at most four contacting patches of sand. This
+        // represents capillary bridges even on a lattice with a single dry
+        // grain per site and discrete pores on only one grain in four.
+        seen.assign(mesh.size(), -1);
+        for (int src = 0; src < mesh.size(); ++src) {
+            if (!grid[src].nw) continue;
+            capillaryQueue.clear();
+            auto seed = [&](int k) {
+                if (seen[k] == src) return;
+                seen[k] = src;
+                capillaryQueue.push_back(k);
+            };
+            if (grid[src].ns) seed(src);
+            for (int q = 1; q <= 4; ++q)
+                for (int i = cells[src].first[q]; i >= 0; i = links[i].next) {
+                    const int j = links[i].to;
+                    if (grid[j].ns && touching(src, SBX_EAU, j, SBX_SABLE, q)) seed(j);
+                }
+            int left = std::min(grid[src].nw, std::max(1, cells[src].width / 4));
+            size_t begin = 0;
+            for (int depth = 1; depth <= 4 && begin < capillaryQueue.size() && left; ++depth) {
+                const size_t end = capillaryQueue.size();
+                for (; begin < end && left; ++begin) {
+                    const int k = capillaryQueue[begin];
+                    left -= takeWater(src, k, left, false);
+                    if (depth == 4 || !left) continue;
+                    for (int q = 1; q <= 4; ++q)
+                        for (int i = cells[k].first[q]; i >= 0; i = links[i].next) {
+                            const int j = links[i].to;
+                            if (seen[j] != src && grid[j].ns &&
+                                touching(k, SBX_SABLE, j, SBX_SABLE, q)) seed(j);
+                        }
+                }
+            }
+        }
+        // Transport retained water further through a concentration gradient.
+        // Each face is visited once, bottom first; gravity may empty a single
+        // saturated pore downwards without alternating it back on the next step.
+        for (const auto &face : mesh.faces) {
+            if (!grid[face.a].ns || !grid[face.b].ns) continue;
+            const auto a = totalPores(face.a), b = totalPores(face.b);
+            if (!a.capacity || !b.capacity) continue;
+            const int64_t gradient = int64_t(a.filled) * b.capacity - int64_t(b.filled) * a.capacity;
+            if (!gradient) continue;
+            const int src = gradient > 0 ? face.a : face.b, dst = gradient > 0 ? face.b : face.a;
+            const int64_t denominator = int64_t(a.capacity) + b.capacity;
+            const bool downhill = cells[src].potential > cells[dst].potential;
+            const int n = int((std::abs(gradient) + (downhill ? denominator - 1 : 0)) / denominator);
+            const int dir = face.normal.x != 0 ? east : south;
+            if (n && touching(face.a, SBX_SABLE, face.b, SBX_SABLE, dir))
+                takeWater(src, dst, std::min(n, std::max(1, cells[src].width / 4)), true);
+        }
+    }
     static constexpr int heatScale = 16, kelvinOffset = 2732;
     static int density(int m) { return m == SBX_SABLE ? 3 : 1; }
     int level(int k, int d) const { return cells[k].potential + (d != rest); }
@@ -51,15 +181,25 @@ class World {
         const int n = std::min(requested, from.count);
         if (n <= 0)
             return 0;
-        const int cost = density(m) * (level(dst, dir) - level(src, q)) - work;
-        const int64_t heat = (from.heat / from.count) * n + (from.heat % from.count) * n / from.count;
-        if (heat < int64_t(cost) * n)
-            return 0;
+        Pores carried;
+        auto &reservoir = &a == &grid ? pores : nextPores;
+        const bool grain = wetting && m == SBX_SABLE;
+        if (grain) carried = reservoir[src][q].share(n, from.count);
+        const int64_t mass = int64_t(n) * density(m) + carried.filled;
+        const int64_t totalMass = int64_t(from.count) * density(m) + (grain ? reservoir[src][q].filled : 0);
+        const int64_t cost = mass * (level(dst, dir) - level(src, q)) - int64_t(n) * work;
+        const int64_t heat = grain ? shareHeat(from.heat, mass, totalMass)
+                                   : shareHeat(from.heat, n, from.count);
+        if (heat < cost) return 0;
+        if (grain) {
+            reservoir[src][q].remove(carried);
+            reservoir[dst][dir].add(carried);
+        }
         from.count -= n;
         from.heat -= heat;
         Packet &to = phase(a[dst], m)[dir];
         to.count += n;
-        to.heat += heat - int64_t(cost) * n;
+        to.heat += heat - cost;
         count(a[src], m) -= n;
         count(a[dst], m) += n;
         return n;
@@ -67,6 +207,8 @@ class World {
     void inject(int k, int m, int temperature) {
         Packet &p = phase(grid[k], m)[rest];
         ++p.count;
+        if (wetting && m == SBX_SABLE && (injectedSand++ % 4) == 0)
+            ++pores[k][rest].capacity;
         p.heat += int64_t(std::max(0, temperature + kelvinOffset)) * density(m) * heatScale;
         ++count(grid[k], m);
     }
@@ -108,8 +250,16 @@ class World {
                 const int to = face.to;
                 if (s.sand[rest].count && (q == south || downhill(to))) {
                     int n = std::min(cells[to].capacity - grid[to].ns, face.limit);
-                    if (q != south)
+                    if (q != south) {
                         n = std::min(n, (s.ns + 2) / 3);
+                        // Liquid bridges slow side shear in an avalanche; they
+                        // do not suspend unsupported sand above an empty site.
+                        if (wetting && n && pores[k][rest].filled) {
+                            const auto &p = pores[k][rest];
+                            const int resisted = int(int64_t(n) * p.filled / p.capacity);
+                            n -= (resisted + int((tick + k) & 1)) / 2;
+                        }
+                    }
                     move(grid, k, rest, k, q, SBX_SABLE, n);
                 }
                 if (!s.water[rest].count)
@@ -325,7 +475,8 @@ class World {
     World(const SbxScene &s, const int *)
         : domain(s, 160, 90), mesh(domain, 0), cells(mesh.size()), grid(mesh.size()), next(mesh.size()),
           parent(mesh.size()), depth(mesh.size()), parentLimit(mesh.size()), frame(domain.rock.size()),
-          valid(mesh.size(), 1) {
+          valid(mesh.size(), 1), wetting((s.interactions & SBX_ABSORPTION) != 0) {
+        if (wetting) pores.resize(mesh.size());
         buildLinks();
         for (int y = 0; y < domain.height; ++y)
             for (int x = 0; x < domain.width; ++x) {
@@ -338,6 +489,7 @@ class World {
     void updateBodies() {
         multi::FluidGrid updated(domain, 0);
         std::vector<Site> target(updated.size());
+        std::vector<PoreChannels> relocated(wetting ? updated.size() : 0);
         for (int k = 0; k < mesh.size(); ++k) {
             auto &site = grid[k];
             if (!site.nw && !site.ns) continue;
@@ -352,6 +504,7 @@ class World {
                         const auto &src = phase(site, m)[q];
                         dest.count += src.count;
                         dest.heat += src.heat;
+                        if (wetting && m == SBX_SABLE) relocated[whole][q].add(pores[k][q]);
                     }
                 }
                 continue;
@@ -363,11 +516,20 @@ class World {
                     if (m != SBX_SABLE && m != SBX_EAU) continue;
                     const int dst = domain.transport(p);
                     if (dst < 0) throw std::logic_error("paquet enferme");
-                    auto &to = target[updated.at(dst % domain.width, dst / domain.width)];
+                    const int newCell = updated.at(dst % domain.width, dst / domain.width);
+                    auto &to = target[newCell];
                     auto &pop = phase(site, m);
                     for (int q = 0; q < 5; ++q)
                         if (pop[q].count) {
-                            const int64_t heat = pop[q].heat / pop[q].count;
+                            int64_t heat = pop[q].heat / pop[q].count;
+                            if (wetting && m == SBX_SABLE) {
+                                auto &source = pores[k][q];
+                                const auto share = source.share(1, pop[q].count);
+                                heat = shareHeat(pop[q].heat, 3 + share.filled,
+                                                 3LL * pop[q].count + source.filled);
+                                source.remove(share);
+                                relocated[newCell][q].add(share);
+                            }
                             --pop[q].count;
                             pop[q].heat -= heat;
                             auto &dest = phase(to, m)[q];
@@ -380,6 +542,7 @@ class World {
         }
         mesh.replace(std::move(updated));
         grid.swap(target);
+        pores.swap(relocated);
         cells.assign(mesh.size(), {});
         links.clear();
         buildLinks();
@@ -415,6 +578,7 @@ class World {
         }
         wakes.clear();
         next = grid;
+        if (wetting) nextPores = pores;
         const auto side = (tick & 1) ? east : west;
         for (int y = domain.ny - 1; y >= 0; --y)
             for (int col = 0; col < domain.nx; ++col) {
@@ -432,7 +596,9 @@ class World {
                 }
             }
         grid.swap(next);
+        if (wetting) pores.swap(nextPores);
         pressure();
+        if (wetting && (tick & 3) == 0) soak();
         std::fill(valid.begin(), valid.end(), 0);
         ++tick;
     }
@@ -450,10 +616,11 @@ class World {
         for (const auto &p : pop)
             heat += p.heat;
         const int n = m == SBX_EAU ? s.nw : s.ns;
+        const auto moisture = wetting && m == SBX_SABLE ? totalPores(k) : Pores{};
         return {uint8_t(m), 1,
-                int16_t(std::clamp<int64_t>(heat / (int64_t(n) * density(m) * heatScale) - kelvinOffset,
+                int16_t(std::clamp<int64_t>(heat / ((int64_t(n) * density(m) + moisture.filled) * heatScale) - kelvinOffset,
                                             -32768, 32767)),
-                0};
+                0, uint8_t(moisture.capacity ? int64_t(255) * moisture.filled / moisture.capacity : 0)};
     }
     void draw(uint8_t *out) const {
         for (int k = 0; k < mesh.size(); ++k)
@@ -473,6 +640,30 @@ class World {
             inject(k, m, m == SBX_EAU ? 180 : 220);
         });
     }
+    SbxEauSable waterStorage() const {
+        SbxEauSable result{};
+        for (int k = 0; k < mesh.size(); ++k) {
+            result.libre += int64_t(grid[k].nw) * multi::quantum;
+            if (wetting) result.retenue += int64_t(totalPores(k).filled) * multi::quantum;
+        }
+        return result;
+    }
+    void readSaturation(uint8_t *out) const {
+        std::fill_n(out, domain.rock.size(), 0);
+        if (!wetting) return;
+        for (int k = 0; k < mesh.size(); ++k) {
+            const auto pore = totalPores(k);
+            if (!pore.filled) continue;
+            refresh(k);
+            const auto &p = mesh.patches[k];
+            const uint8_t saturation = uint8_t(int64_t(255) * pore.filled / pore.capacity);
+            for (int y = p.y0; y < p.y1; ++y)
+                for (int x = p.x0; x < p.x1; ++x) {
+                    const int i = y * domain.width + x;
+                    if (frame[i] == SBX_SABLE) out[i] = saturation;
+                }
+        }
+    }
     multi::Budget budget() const {
         multi::Budget result;
         int64_t energy = 0;
@@ -480,9 +671,13 @@ class World {
             const Site &s = grid[k];
             result.water += int64_t(s.nw) * multi::quantum;
             result.sand += int64_t(s.ns) * multi::quantum;
-            for (int q = 0; q < 5; ++q)
+            for (int q = 0; q < 5; ++q) {
+                const int held = wetting ? pores[k][q].filled : 0;
+                result.water += int64_t(held) * multi::quantum;
                 energy += s.water[q].heat + s.sand[q].heat +
-                          (int64_t(s.water[q].count) + 3LL * s.sand[q].count) * level(k, q);
+                          (int64_t(s.water[q].count) + 3LL * s.sand[q].count + held) * level(k, q)
+                          - int64_t(held) * bindingEnergy;
+            }
         }
         result.energy = double(energy);
         return result;

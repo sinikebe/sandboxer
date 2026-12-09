@@ -57,6 +57,43 @@ void thinLayers() {
     conserved(world, initial);
 }
 
+void absorbedParticlesAndBrush() {
+    constexpr int w = 96, h = 64;
+    std::vector<uint8_t> grid(w * h, SBX_AIR);
+    for (int y = 0; y < h; ++y) {
+        grid[y * w + 62] = SBX_ROCHE;
+        if (y >= 42)
+            std::fill_n(grid.begin() + y * w, 62, SBX_SABLE);
+    }
+    SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1, nullptr, 0, SBX_ABSORPTION};
+    liquid::World world(scene, nullptr);
+    // The first native particle disappears into the bed while the rest stay
+    // behind the wall. Their payloads must follow LiquidFun's new indices.
+    world.add(43, 41, 0, SBX_EAU);
+    world.add(76, 20, 1, SBX_EAU);
+    const int isolatedParticles = world.waterParticleCount() - 1;
+    require(isolatedParticles > 0 && world.budget().water == 6 * multi::quantum, "gouttes initiales");
+    for (int drops = 1; drops <= 2; ++drops) {
+        if (drops == 2)
+            world.add(36, 34, 0, SBX_EAU);
+        const auto initial = world.budget();
+        for (int i = 0; i < 160; ++i) {
+            world.step();
+            conserved(world, initial);
+        }
+        const auto inventory = world.waterStorage();
+        require(inventory.libre == 5 * multi::quantum && inventory.retenue == drops * multi::quantum &&
+                    world.waterParticleCount() == isolatedParticles,
+                "chaque goutte versée dans le sable disparaît du solveur liquide après absorption");
+        double isolatedVolume = 0;
+        world.visitWater([&](int, multi::Vec p, double pixels) {
+            require(p.x * world.domain.dx > 62 && pixels > 0, "chaque paquet survivant garde son volume et son côté");
+            isolatedVolume += pixels;
+        });
+        require(isolatedVolume == 5, "volume libre derrière la cloison après chaque redépôt");
+    }
+}
+
 void dryPile() {
     const int w = 360, h = 180;
     std::vector<uint8_t> grid(w * h, SBX_AIR);
@@ -248,6 +285,7 @@ int main() {
     multi::verify<liquid::World>();
     weightedImpact();
     singlePixelBrush();
+    absorbedParticlesAndBrush();
     flatBed(96, 64, 32, 42);
     flatBed(1920, 1080, 540, 720);
     flatBed(144, 80, 60, 74); // Only three physical cells of sand, resting on the floor.

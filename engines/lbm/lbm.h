@@ -44,6 +44,7 @@ enum { REMPLIE = 1, VIDEE = 2 };
 #define UN (1 << 20)
 #define UNF ((float)UN)
 #define KAPPA 1e-3f
+enum { CAPACITE_PORES = UN / 4, DEBIT_PORES = UN / 16 };
 
 static const int CX[9] = {0, 1, 0, -1, 0, 1, -1, -1, 1};
 static const int CY[9] = {0, 0, 1, 0, -1, 1, 1, -1, -1}; /* y vers le bas */
@@ -61,6 +62,7 @@ typedef struct {
     uint8_t *garde;      /* C3 : cellules converties qui restent interface */
     uint8_t *ligne_don;  /* lignes qui ont un grain donneur (rend_eau_des_grains) */
     int32_t *m, *exc;
+    int32_t *pores;      /* eau capillaire attachée au grain, distincte de l'eau déplacée en transit dans m */
     uint8_t *nrec;
     float *rho, *eps, *epsn, *f[2];
     int cur;
@@ -107,7 +109,7 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
 static void lbm_libere(lbm *s) {
     free(s->t); free(s->nt); free(s->drap); free(s->pres); free(s->mob); free(s->ligne_conv); free(s->ligne_ca); free(s->ligne_eau); free(s->act);
     free(s->leve); free(s->relie); free(s->ligne_leve); free(s->garde); free(s->col3); free(s->noy); free(s->ligne_don);
-    free(s->m); free(s->exc); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
+    free(s->m); free(s->exc); free(s->pores); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
 }
 static inline int idx(const lbm *s, int x, int y) { return (y + 1) * s->L + (x + 1); }
 /* Distributions rangées par ligne : pour chaque ligne y, les 9 directions
@@ -455,6 +457,11 @@ static inline void deplace_etat(lbm *s, const int ci[4], const int p[4]) {
     float *F = s->f[s->cur];
     uint8_t t[4]; int32_t m[4]; float r[4], e[4], f[4][9];
     const int L = s->L, y0 = ci[0] / L;
+    if (s->pores) {
+        int32_t avant[4];
+        for (int k = 0; k < 4; ++k) avant[k] = s->pores[ci[k]];
+        for (int k = 0; k < 4; ++k) s->pores[ci[k]] = avant[p[k]];
+    }
     for (int k = 0; k < 4; k++) {
         int i = ci[k], yi = y0 + (k >> 1);
         t[k] = s->t[i]; m[k] = s->m[i]; r[k] = s->rho[i]; e[k] = s->eps[i];
@@ -845,7 +852,16 @@ static int phase_ca(lbm *s) {
                 bulle = 1;
                 for (int q = 1; q < 9; q++) if (s->t[x + s->off[q]] == GAZ) { bulle = 0; break; }
             }
-            s->mob[x] = (uint8_t)(mb | (t == FLUIDE && s->rho[x] < 1.08f) << 1 | bord << 2 | bulle << 3);
+            /* Deux grains humides en appui tiennent une marche de plus.
+             * Ces deux bits sont calculés avant tout mouvement des blocs.
+             * Ils ferment une diagonale peu profonde, la chute libre reste possible. */
+            uint8_t cohesion = 0;
+            if (mb && t == SABLE_L && s->pores && s->pores[x] >= CAPACITE_PORES / 4 &&
+                s->t[x + L] == SABLE_L && s->pores[x + L] >= CAPACITE_PORES / 4) {
+                if (y + 2 >= s->hp - 1 || s->t[x + 2 * L - 1] >= SABLE_L) cohesion |= 16;
+                if (y + 2 >= s->hp - 1 || s->t[x + 2 * L + 1] >= SABLE_L) cohesion |= 32;
+            }
+            s->mob[x] = (uint8_t)(mb | (t == FLUIDE && s->rho[x] < 1.08f) << 1 | bord << 2 | bulle << 3 | cohesion);
         }
     }
     int o = (int)(s->pas_ca & 1u);
@@ -929,8 +945,8 @@ static int phase_ca(lbm *s) {
             if (p[0] == 0 && p[1] == 1 && p[2] == 2) {
             if (MB(0) && WT(0) > WT(2)) TOMBE(0, 2, 3, 1);
             if (MB(1) && WT(1) > WT(3)) TOMBE(1, 3, 2, 1);
-            if (MB(0) && WT(0) > WT(3) && WT(0) > WT(1)) TOMBE(0, 3, 2, 0);
-            else if (MB(1) && WT(1) > WT(2) && WT(1) > WT(0)) TOMBE(1, 2, 3, 0);
+            if ((s->mob[ci[p[0]]] & (32 | 1)) == 1 && WT(0) > WT(3) && WT(0) > WT(1)) TOMBE(0, 3, 2, 0);
+            else if ((s->mob[ci[p[1]]] & (16 | 1)) == 1 && WT(1) > WT(2) && WT(1) > WT(0)) TOMBE(1, 2, 3, 0);
             }
 #undef LIBRE
 #undef VOL
@@ -995,6 +1011,56 @@ static double lbm_h(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t
 #define CALME_PAS 256
 /* Réveille l'eau (dépôt de matière, changement de réglage). */
 static void lbm_reveille(lbm *s) { s->dort = 0; s->calme = 0; }
+
+/* La masse m de Körner règle la fraction remplie ; les distributions portent
+ * la densité et la vitesse intrinsèques de la phase liquide. En retirant un
+ * volume à une cellule, l'eau libre restante garde donc sa vitesse et sa
+ * densité. L'eau prélevée reste liée au grain lors des permutations suivantes. */
+static void mouiller_face(lbm *s, int a, int b) {
+    if (s->t[a] != SABLE_L) {
+        if (s->t[b] != SABLE_L) return;
+        const int tmp = a; a = b; b = tmp;
+    }
+    if (s->t[b] == SABLE_L) {
+        int32_t q = (s->pores[b] - s->pores[a]) / 2;
+        if (q > DEBIT_PORES) q = DEBIT_PORES;
+        if (q < -DEBIT_PORES) q = -DEBIT_PORES;
+        if (!q) return;
+        s->pores[a] += q;
+        s->pores[b] -= q;
+    } else {
+        if (!est_eau(s->t[b]) || s->m[b] <= 0) return;
+        int32_t q = CAPACITE_PORES - s->pores[a];
+        if (q > DEBIT_PORES) q = DEBIT_PORES;
+        if (q > s->m[b]) q = s->m[b];
+        if (!q) return;
+        s->pores[a] += q;
+        s->m[b] -= q;
+        s->t[b] = s->m[b] ? INTERF : GAZ;
+        s->eps[b] = s->m[b] ? fminf(1.f, s->m[b] / (s->rho[b] * UNF)) : 0.f;
+        if (!s->m[b]) {
+            for (int k = 1; k < 9; ++k) {
+                const int v = b + s->off[k];
+                if (s->t[v] == FLUIDE) s->t[v] = INTERF;
+            }
+        }
+        s->ligne_eau[b / s->L] = 1;
+        lbm_reveille(s);
+    }
+    s->ligne_ca[a / s->L] = s->ligne_ca[b / s->L] = 2;
+}
+
+/* Une face sur quatre par pas de sable : toutes les faces cardinales sont
+ * parcourues en quatre pas, sans propagation instantanée à travers un massif. */
+static void mouiller_sable(lbm *s) {
+    const int vertical = s->pas_ca & 1u, decalage = (s->pas_ca >> 1) & 1u;
+    const int dx = !vertical, dy = vertical, voisin = dx + dy * s->L;
+    for (int y = 1 + dy * decalage; y <= s->h - dy; y += 1 + dy)
+        for (int x = 1 + dx * decalage; x <= s->w - dx; x += 1 + dx) {
+            const int a = y * s->L + x;
+            mouiller_face(s, a, a + voisin);
+        }
+}
 /* Un pas d'eau (LBM). Sans effet quand l'eau dort. */
 static void lbm_pas_eau(lbm *s) {
     if (s->dort) return;
@@ -1007,6 +1073,7 @@ static void lbm_pas_eau(lbm *s) {
 /* Un pas de sable, de gouttes et de bulles (blocs de Margolus). */
 static void lbm_pas_sable(lbm *s) {
     int pres;
+    if (s->pores) mouiller_sable(s);
     LBM_T(2, pres = phase_ca(s));
     if (pres) lbm_reveille(s);
     else if (s->calme >= CALME_PAS) s->dort = 1;
@@ -1040,10 +1107,18 @@ static void lbm_matiere(const lbm *s, uint8_t *c) {
             c[y * s->w + x] = t == ROCHE_L ? 3 : t == SABLE_L ? 2 : (t == FLUIDE || (t == INTERF && s->eps[i] >= 0.5f)) ? 1 : 0;
         }
 }
-static int64_t lbm_masse(const lbm *s) {   /* somme exacte, en unités de UN */
+static int64_t lbm_masse_libre(const lbm *s) {
     int64_t t = 0;
     for (int i = 0; i < s->n; i++) t += s->m[i];
     return t;
+}
+static int64_t lbm_masse_retenue(const lbm *s) {
+    int64_t t = 0;
+    if (s->pores) for (int i = 0; i < s->n; ++i) t += s->pores[i];
+    return t;
+}
+static int64_t lbm_masse(const lbm *s) {   /* somme exacte, en unités de UN */
+    return lbm_masse_libre(s) + lbm_masse_retenue(s);
 }
 static long lbm_compte(const lbm *s, uint8_t type) {
     long k = 0;

@@ -31,7 +31,8 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
     static sbx_world* m(void* monde) { return static_cast<sbx_world*>(monde); }
     static void* creer(const SbxScene* s, const int* valeurs) {
         if (!s) return nullptr;
-        const sbx_scene scene{s->largeur, s->hauteur, s->materiaux, s->temperature, s->humidite, s->graine};
+        const sbx_scene scene{s->largeur, s->hauteur, s->materiaux, s->temperature, s->humidite,
+                              s->graine, s->interactions};
         return e->world_create(&scene, valeurs);
     }
     static void detruire(void* monde) { e->world_destroy(m(monde)); }
@@ -42,7 +43,7 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
         if (!p) return 0;
         sbx_pixel q{};
         const int r = e->inspect(m(monde), x, y, &q);
-        if (r) *p = SbxPixel{q.material, q.has_state, q.temperature, q.humidity};
+        if (r) *p = SbxPixel{q.material, q.has_state, q.temperature, q.humidity, q.sand_saturation};
         return r;
     }
     static void statistique(void* monde, char* texte, int taille) { e->statistics(m(monde), texte, taille); }
@@ -66,6 +67,13 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
     static int occuper(void* monde, const SbxBande* bandes, int nombre) { return e->occupy(m(monde), bandes, nombre); }
     static int reliefEau(void* monde) { return e->water_relief(m(monde)); }
     static void nuances(void* monde, std::uint8_t* sortie) { e->read_shades(m(monde), sortie); }
+    static int bilanEauSable(void* monde, SbxEauSable* sortie) {
+        sbx_water_storage b{};
+        if (!sortie || !e->water_storage(m(monde), &b)) return 0;
+        *sortie = {b.free_water, b.retained_water};
+        return 1;
+    }
+    static void saturationsSable(void* monde, std::uint8_t* sortie) { e->read_sand_saturation(m(monde), sortie); }
 
     // Remplit la table de l'application. Faux si la bibliothèque a été
     // construite pour une autre version du contrat.
@@ -107,6 +115,8 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
         t.occuper = e->occupy ? occuper : nullptr;
         t.relief_eau = e->water_relief ? reliefEau : nullptr;
         t.nuances = e->read_shades ? nuances : nullptr;
+        t.bilan_eau_sable = e->water_storage ? bilanEauSable : nullptr;
+        t.saturations_sable = e->read_sand_saturation ? saturationsSable : nullptr;
         return true;
     }
 };

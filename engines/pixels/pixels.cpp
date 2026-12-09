@@ -33,7 +33,7 @@ void* creer(const SbxScene* s, const int* valeurs) {
     if (niveau < 0 || niveau > 2) return nullptr;
     W* w = nullptr;
     try {
-        w = new W(s->largeur, s->hauteur);
+        w = new W(s->largeur, s->hauteur, (s->interactions & SBX_ABSORPTION) != 0);
     } catch (const std::bad_alloc&) {
         return nullptr;
     }
@@ -105,9 +105,23 @@ int inspecter(void* p, int x, int y, SbxPixel* px) {
     const auto st = w->state(x, y);
     px->materiau = static_cast<std::uint8_t>(w->at(x, y));
     px->a_etat = 1;
-    px->temperature = st.temperature;
+    px->temperature = w->gravity().localTemperature(x, y);
     px->humidite = st.humidity;
+    px->saturation = w->gravity().saturation(y * w->width() + x);
     return 1;
+}
+int bilanEauSable(void* p, SbxEauSable* bilan) {
+    if (!bilan) return 0;
+    static_cast<W*>(p)->gravity().waterStorage(bilan->libre, bilan->retenue);
+    return 1;
+}
+std::int64_t masseEau(void* p) {
+    SbxEauSable bilan{};
+    bilanEauSable(p, &bilan);
+    return bilan.libre + bilan.retenue;
+}
+void saturationsSable(void* p, std::uint8_t* out) {
+    static_cast<W*>(p)->gravity().saturations(out);
 }
 void statistique(void* p, char* t, int n) {
     auto* w = static_cast<W*>(p);
@@ -137,5 +151,6 @@ extern "C" const SbxMoteur sbx_moteur_pixels = {
     "pixels", "PIXELS", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), 1, REGLAGES, 2, PREREGLAGES,
     "nappes et vases : periode 4, debit 1/8 ; passe suspendue au repos",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, nullptr, nullptr, nullptr, remuer, occuper
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr, remuer, occuper,
+    nullptr, nullptr, bilanEauSable, saturationsSable
 };

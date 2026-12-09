@@ -132,7 +132,8 @@ int main() {
     if (!verifierEnMouvement(margolus, 1920, 1080, 1)) return 1;
     sbx::Configuration lgca;
     if (!sbx::lireConfiguration("lgca-thermique", lgca) || !verifierEnMouvement(lgca, 960, 540, 1)) return 1;
-    // Un moteur sans corps (Tuyaux) doit pouvoir mesurer le témoin après un refus.
+    // En vue de dessus, les deux mesures portent sur le même décor et
+    // précisent quand les personnages latéraux ont été écartés.
     for (const auto& c : sbx::prereglages()) {
         if (c.moteur->occuper) continue;
         sbx::ProtocoleBanc p;
@@ -141,7 +142,8 @@ int main() {
         sbx::Banc banc(p);
         while (!banc.travailler(1.0)) {}
         const auto& lignes = banc.resultats();
-        if (!banc.reussi() || lignes.size() != 2 || !lignes[0].indisponible || !lignes[1].ok) {
+        if (!banc.reussi() || lignes.size() != 2 || !lignes[0].ok || !lignes[1].ok ||
+            lignes[0].remarque.find("decor sans personnages") == std::string::npos) {
             std::fputs(banc.rapport().c_str(), stderr);
             return 1;
         }

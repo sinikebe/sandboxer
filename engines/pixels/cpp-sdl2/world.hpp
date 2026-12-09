@@ -10,19 +10,32 @@ namespace sandboxer {
 // The order of the IDs also gives the relative density in this prototype.
 enum class Material : std::uint8_t { Air, Water, Sand, Rock };
 
+// On a water cell this is the free parcel. On a sand cell it is pore water.
+// Sensible heat travels with each transferred fraction, including rounding remainders.
+struct WaterContent {
+    std::uint16_t amount = 0;
+    std::int32_t heat = 0;
+};
+
 struct State {
     std::int16_t temperature = 0;
     std::uint8_t humidity = 0;
+    WaterContent water{};
 };
 
 class World {
 public:
-    World(int width, int height);
+    World(int width, int height, bool absorption = false);
+    static constexpr int waterUnit = 256, poreCapacity = waterUnit / 4;
     int width() const { return width_; }
     int height() const { return height_; }
     Material at(int x, int y) const;
     State state(int x, int y) const;
     void set(int x, int y, Material material, State state = {});
+    std::int16_t localTemperature(int x, int y) const;
+    std::uint8_t saturation(int cell) const;
+    void saturations(std::uint8_t* result) const;
+    void waterStorage(std::int64_t& free, std::int64_t& retained) const;
     void step();
     // A subsequent solver can reserve cells already exchanged by gravity.
     bool copyLastMoveMask(std::vector<std::uint8_t>& mask) const;
@@ -38,8 +51,10 @@ private:
         int last;
     };
     int index(int x, int y) const;
-    void wake(int minX, int minY, int maxX, int maxY);
+    void wake(int minX, int minY, int maxX, int maxY, bool freeSurface = true);
     void update(int x, int y, int source);
+    void wetGrain(int x, int y, int source);
+    void takeWater(int x, int y, int source, int nx, int ny, int target, int amount);
     void levelRow(int y);
     void exchange(int x, int y, int source, int dx, int dy);
     void sink(int x, int y, int source, int dx);
@@ -51,6 +66,7 @@ private:
     std::vector<Material> materials_;
     std::vector<std::int16_t> temperatures_;
     std::vector<std::uint8_t> humidity_;
+    std::vector<WaterContent> water_;  // allocated only for the absorption rule
     std::vector<std::uint8_t> moved_;
     std::vector<Span> active_;
     std::vector<Span> pending_;

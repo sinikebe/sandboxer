@@ -25,7 +25,7 @@ Tous les moteurs exposent le même contrat C, en anglais : [`include/sandboxer/s
 #include <sandboxer/principal.h>
 
 const sbx_engine *engine = sbx_principal_engine();
-sbx_scene scene = { width, height, materials, NULL, NULL, 1 };
+sbx_scene scene = { width, height, materials, NULL, NULL, 1, SBX_SAND_ABSORPTION };
 sbx_world *world = engine->world_create(&scene, NULL);
 engine->step(world, 1);
 engine->read_materials(world, pixels);
@@ -34,6 +34,8 @@ engine->world_destroy(world);
 
 - `abi_version` : version du contrat ; à comparer avec `SBX_ABI_VERSION` avant tout usage.
 - `rules_version` : version de la règle physique du moteur. Elle doit augmenter dès que les empreintes du moteur changent (`application/essais/empreintes-reference.tsv`) : les mondes et les rejeux ne sont comparables que pour la même valeur.
+
+Le champ `sbx_scene.interactions` sélectionne les règles à la création du monde. La valeur zéro sert de témoin. Avec `SBX_SAND_ABSORPTION`, `water_storage` donne les quantités d’eau libre et retenue dans une même unité propre au moteur. `read_sand_saturation` remplit une image de `width * height` octets. La valeur 255 correspond à un grain saturé et `inspect` expose la même valeur dans `sand_saturation`.
 
 ## Construire
 

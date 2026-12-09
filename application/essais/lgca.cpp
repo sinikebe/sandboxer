@@ -67,6 +67,32 @@ void brush() {
     multi::require(world.pixel(cx, cy).materiau == SBX_AIR, "le dépôt peut quitter le disque");
 }
 
+void wettingEnergy() {
+    constexpr int w = 48, h = 28;
+    std::vector<uint8_t> material(w * h, SBX_AIR), frame(w * h);
+    std::vector<int16_t> temperature(w * h, 100);
+    for (int y = h / 2; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            material[y * w + x] = y < 3 * h / 4 ? SBX_EAU : SBX_SABLE;
+            if (material[y * w + x] == SBX_SABLE) temperature[y * w + x] = 270;
+        }
+    SbxScene scene{w, h, material.data(), temperature.data(), nullptr, 1, nullptr, 0, SBX_ABSORPTION};
+    lgca::World world(scene, nullptr);
+    const auto initial = world.budget();
+    for (int step = 0; step < 80; ++step) {
+        world.step();
+        const auto b = world.budget();
+        const auto water = world.waterStorage();
+        multi::require(b.energy == initial.energy && b.sand == initial.sand && b.water == initial.water,
+                       "énergie entière et masses pendant le mouillage");
+        world.draw(frame.data());
+        multi::require(std::count(frame.begin(), frame.end(), SBX_EAU) * multi::quantum == water.libre &&
+                           water.retenue > 0 && water.libre + water.retenue == b.water &&
+                           water.retenue <= initial.sand / 4,
+                       "le stock lié provient des paquets libres et respecte le volume poreux");
+    }
+}
+
 void thermalFingerprint() {
     constexpr int w = 12, h = 8, i = (h - 1) * w + 7;
     sbx::Configuration config;
@@ -146,6 +172,7 @@ void tube(int w, bool closed, bool dryArm) {
 } // namespace
 
 int main() {
+    wettingEnergy();
     multi::verify<lgca::World>();
     impact();
     brush();

@@ -1,5 +1,6 @@
 #pragma once
 #include "../multiphase/wake.hpp"
+#include "../multiphase/fluid_grid.hpp"
 #include "../multiphase/rigid_grains.hpp"
 #include "water_field.hpp"
 #include <map>
@@ -11,7 +12,7 @@ using multi::Grains;
 using multi::Vec;
 inline Vec vec(b2Vec2 v) { return {v.x, v.y}; }
 struct Parcel {
-    int64_t pixels;
+    double pixels; // source pixels, including 1/quantum pieces transferred into pores
     double mass, energy;
 };
 class World {
@@ -81,7 +82,29 @@ class World {
         def.flags = b2_waterParticle;
         if (system->CreateParticle(def) == b2_invalidParticleIndex)
             throw std::bad_alloc();
-        parcels.push_back({p.pixels, p.mass, p.energy});
+        parcels.push_back({double(p.pixels), p.mass, p.energy});
+    }
+    void absorb() {
+        auto visible = [&](Vec a, Vec b) { return multi::visibleSegment(domain, a, b); };
+        sand.beginWetting(gravity, visible);
+        const auto *positions = system->GetPositionBuffer();
+        const auto *velocities = system->GetVelocityBuffer();
+        bool empty = false;
+        // LiquidFun uses its particle diameter as the pressure contact radius.
+        const double reach = 2. * system->GetRadius();
+        for (int i = 0; i < system->GetParticleCount(); ++i) {
+            const auto p = vec(positions[i]);
+            auto *grain = sand.touching(p, reach, visible);
+            if (grain && sand.absorbParcel(*grain, parcels[i], vec(velocities[i]), p)) {
+                system->DestroyParticle(i);
+                empty = true;
+            }
+        }
+        // LiquidFun stably compacts the marked particles at the start of the
+        // immediately following Step, before invoking our mass/work callbacks.
+        if (empty)
+            parcels.erase(std::remove_if(parcels.begin(), parcels.end(),
+                                         [](const Parcel &p) { return !p.pixels; }), parcels.end());
     }
     double sensible(int i) const {
         const auto &parcel = parcels[i];
@@ -227,7 +250,7 @@ class World {
   public:
     World(const SbxScene &s, const int *)
         : domain(s, 72, 42), rock(domain), simulation({0, float(gravity)}),
-          sand(domain, simulation, s.graine, particleDiameter(domain)), field(domain),
+          sand(domain, simulation, s.graine, particleDiameter(domain), (s.interactions & SBX_ABSORPTION) != 0), field(domain),
           dilute(domain.initial.size()) {
         sand.addWalls(rock);
         std::vector<multi::Point> water;
@@ -283,6 +306,7 @@ class World {
         }
     }
     void step() {
+        if (sand.absorbs()) absorb();
         // Three fluid iterations keep hydrostatic compression bounded in a deep bed.
         simulation.Step(float(dt), 6, 3, 3);
         conductHeat();
@@ -295,7 +319,7 @@ class World {
         const Vec p = domain.position(x, y);
         if (const auto *g = sand.at(p))
             return {SBX_SABLE, 1, int16_t(std::clamp(g->temperature(gravity, domain.ny), -32768., 32767.)),
-                    0};
+                    0, g->saturation()};
         const b2Vec2 *positions = system->GetPositionBuffer();
         for (int i : dilute[domain.index(p)]) {
             const auto &parcel = parcels[i];
@@ -363,11 +387,18 @@ class World {
     size_t grainCount() const { return sand.size(); }
     template <class F> void visitSand(F sample) const { sand.visit(sample); }
     double dampingHeat() const { return dissipated; }
+    SbxEauSable waterStorage() const {
+        SbxEauSable storage{0, sand.boundWater()};
+        for (const auto &p : parcels)
+            storage.libre += int64_t(std::llround(p.pixels * multi::quantum));
+        return storage;
+    }
+    void readSaturation(uint8_t *out) const { sand.readSaturation(out); }
     multi::Budget budget() const {
         multi::Budget b;
         sand.tally(b);
         for (const auto &p : parcels) {
-            b.water += p.pixels * multi::quantum;
+            b.water += int64_t(std::llround(p.pixels * multi::quantum));
             b.energy += p.energy;
         }
         return b;

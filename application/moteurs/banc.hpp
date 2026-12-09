@@ -22,6 +22,8 @@ struct ProtocoleBanc {
     // préréglages, ou toutes les combinaisons de réglages si `matrice`.
     std::vector<std::string> moteurs;
     bool matrice = false;
+    // Vide : le mode actif, ou tous les modes (témoin compris) pour la matrice.
+    std::vector<unsigned> interactions;
 };
 
 struct ResultatBanc {
@@ -32,6 +34,9 @@ struct ResultatBanc {
     bool indisponible = false;
     double mediane = 0, p95 = 0, moyenne = 0;  // ms par pas
     std::uint32_t empreinte = 0;
+    unsigned interactions = 0;
+    SbxEauSable debut{}, fin{};
+    bool bilanEau = false;
 };
 
 struct InfoVersion {
@@ -57,7 +62,7 @@ public:
     std::vector<std::string> manquants() const;
 
 private:
-    struct Tache { Configuration config; const DefinitionScene* scene; };
+    struct Tache { Configuration config; const DefinitionScene* scene; unsigned interactions; };
     void demarrer();
     void terminer();
     std::size_t echecs() const;
@@ -70,6 +75,8 @@ private:
     Personnages personnages_;
     int pas_ = 0;
     std::vector<double> temps_;
+    SbxEauSable eauInitiale_{}, eauApresEchauffement_{};
+    bool bilanInitial_ = false, bilanEchauffe_ = false;
 };
 
 } // namespace sbx

@@ -31,7 +31,7 @@ extern "C" {
 
 /* Version of this contract. An engine built against another version must not
  * be used: check sbx_engine.abi_version before anything else. */
-#define SBX_ABI_VERSION 1
+#define SBX_ABI_VERSION 2
 
 /* Materials shared by all engines. */
 enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUNT = 4 };
@@ -39,6 +39,10 @@ enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUN
 #define SBX_BODY 4
 #define SBX_BIT(m) (1u << (m))
 #define SBX_ALL_MATERIALS (SBX_BIT(SBX_AIR) | SBX_BIT(SBX_WATER) | SBX_BIT(SBX_SAND) | SBX_BIT(SBX_ROCK))
+
+/* Optional interactions selected when the world is created. Zero selects
+ * the original rules and provides a control for comparisons. */
+enum { SBX_SAND_ABSORPTION = 1u };
 
 /* Initial content of a world. Arrays hold width * height values, row by row,
  * origin at the top left. temperature and humidity may be NULL. */
@@ -48,6 +52,7 @@ typedef struct sbx_scene {
     const int16_t *temperature;
     const uint8_t *humidity;
     uint32_t seed; /* seed of the engine's randomness */
+    unsigned interactions;
 } sbx_scene;
 
 typedef struct sbx_pixel {
@@ -55,7 +60,14 @@ typedef struct sbx_pixel {
     int has_state; /* 1 when the engine carries a local state (temperature, humidity) */
     int16_t temperature;
     uint8_t humidity;
+    uint8_t sand_saturation; /* fraction of sand pore capacity filled, 0..255 */
 } sbx_pixel;
+
+/* Quantities share the engine's integer water unit. In a closed world the
+ * sum is constant. Retained water travels with sand and occupies its pores. */
+typedef struct sbx_water_storage {
+    int64_t free_water, retained_water;
+} sbx_water_storage;
 
 /* One row of the footprint of the host's bodies: x0 included, x1 excluded.
  * Only the union of the spans takes up room. */
@@ -152,6 +164,9 @@ typedef struct sbx_engine {
     /* Shade of each pixel (width * height bytes, 255 = plain material colour,
      * less = darker), to show a height or a depth. */
     void (*read_shades)(sbx_world *world, uint8_t *out);
+    int (*water_storage)(sbx_world *world, sbx_water_storage *out);
+    /* One saturation byte per visible pixel, zero outside sand. */
+    void (*read_sand_saturation)(sbx_world *world, uint8_t *out);
 } sbx_engine;
 
 /* Worker threads used by the engines of this process (OpenMP when available,

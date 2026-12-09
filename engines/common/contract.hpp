@@ -34,7 +34,7 @@ template <const SbxMoteur& M> struct Export {
         }
         const SbxScene scene{s->width, s->height, s->materials,
                              s->temperature ? s->temperature : temperature.data(),
-                             s->humidity ? s->humidity : humidity.data(), s->seed, nullptr, 0};
+                             s->humidity ? s->humidity : humidity.data(), s->seed, nullptr, 0, s->interactions};
         return static_cast<sbx_world*>(M.creer(&scene, values));
     }
     static void destroy(sbx_world* w) { M.detruire(w); }
@@ -47,7 +47,7 @@ template <const SbxMoteur& M> struct Export {
         if (!p) return 0;
         SbxPixel f{};
         const int r = M.inspecter(w, x, y, &f);
-        if (r) *p = sbx_pixel{f.materiau, f.a_etat, f.temperature, f.humidite};
+        if (r) *p = sbx_pixel{f.materiau, f.a_etat, f.temperature, f.humidite, f.saturation};
         return r;
     }
     static void statistics(sbx_world* w, char* text, int size) { M.statistique(w, text, size); }
@@ -71,6 +71,13 @@ template <const SbxMoteur& M> struct Export {
     static int occupy(sbx_world* w, const sbx_span* spans, int n) { return M.occuper(w, spans, n); }
     static int waterRelief(sbx_world* w) { return M.relief_eau(w); }
     static void readShades(sbx_world* w, std::uint8_t* out) { M.nuances(w, out); }
+    static int waterStorage(sbx_world* w, sbx_water_storage* out) {
+        SbxEauSable b{};
+        if (!out || !M.bilan_eau_sable(w, &b)) return 0;
+        *out = {b.libre, b.retenue};
+        return 1;
+    }
+    static void readSandSaturation(sbx_world* w, std::uint8_t* out) { M.saturations_sable(w, out); }
 
     struct Tables {
         std::vector<sbx_setting> settings;
@@ -111,6 +118,8 @@ template <const SbxMoteur& M> struct Export {
             e.occupy = M.occuper ? occupy : nullptr;
             e.water_relief = M.relief_eau ? waterRelief : nullptr;
             e.read_shades = M.nuances ? readShades : nullptr;
+            e.water_storage = M.bilan_eau_sable ? waterStorage : nullptr;
+            e.read_sand_saturation = M.saturations_sable ? readSandSaturation : nullptr;
         }
     };
     static const sbx_engine* get(std::uint32_t rules) {

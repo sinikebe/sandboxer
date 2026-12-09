@@ -3,4 +3,4 @@
 // part pour que le code du moteur soit compilé exactement comme avant.
 #include "contract.hpp"
 extern "C" const SbxMoteur sbx_moteur_lbm;
-SBX_EXPORT_ENGINE(lbm, sbx_moteur_lbm, 1)
+SBX_EXPORT_ENGINE(lbm, sbx_moteur_lbm, 2)

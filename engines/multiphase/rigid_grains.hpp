@@ -4,11 +4,50 @@
 #include <deque>
 
 namespace multi {
+inline Vec grainFixtureCentre(const b2Fixture &fixture) {
+    const auto *polygon = static_cast<const b2PolygonShape *>(fixture.GetShape());
+    const auto p = fixture.GetBody()->GetWorldPoint(polygon->m_centroid);
+    return {p.x, p.y};
+}
+
 struct Grain {
     b2Body *body;
     int64_t pixels;
     double mass, energy, inertia;
     float fluidContactWeight;
+    // Pore water travels with this body. One source water pixel is quantum units.
+    int64_t retained = 0, intakeLeft = 0, drainageLeft = 0;
+
+    int64_t capacity() const { return pixels * quantum / 4; }
+    uint8_t saturation() const {
+        return retained ? uint8_t(std::lround(255. * retained / capacity())) : 0;
+    }
+
+    // Distribute the captured water through the pores of the rigid aggregate.
+    // Its outer contour and centre stay fixed. Momentum and total energy come
+    // from the donor, including the angular impulse about the grain centre.
+    void transferWater(int64_t amount, double dm, double carriedEnergy,
+                       b2Vec2 momentum, b2Vec2 point) {
+        const auto oldVelocity = body->GetLinearVelocity();
+        const double angular = inertia * body->GetAngularVelocity() +
+                               b2Cross(point - body->GetWorldCenter(), momentum);
+        const double nextMass = mass + dm;
+        const b2Vec2 velocity{float((mass * oldVelocity.x + momentum.x) / nextMass),
+                              float((mass * oldVelocity.y + momentum.y) / nextMass)};
+        b2MassData data;
+        body->GetMassData(&data);
+        data.I *= float(nextMass / data.mass);
+        data.mass = float(nextMass);
+        body->SetMassData(&data);
+        inertia = body->GetInertia() - body->GetMass() * body->GetLocalCenter().LengthSquared();
+        body->SetLinearVelocity(velocity);
+        if (inertia > 0) body->SetAngularVelocity(float(angular / inertia));
+        retained += amount;
+        mass = nextMass;
+        energy += carriedEnergy;
+        if (amount > 0) intakeLeft -= amount;
+        else drainageLeft += amount;
+    }
 
     bool contains(Vec position) const {
         const b2Vec2 p{float(position.x), float(position.y)};
@@ -30,11 +69,25 @@ class Grains : public b2ContactListener {
     b2World &simulation;
     std::deque<Grain> grains; // Bodies retain stable pointers as the brush adds grains.
     const double particleDiameter;
+    const bool wetting;
     uint32_t orientation;
     b2Body* externalBody = nullptr;
     b2PolygonShape prototype;
     float prototypeArea;
     mutable std::vector<std::vector<const Grain *>> bins;
+
+    void PreSolve(b2Contact *contact, const b2Manifold *) override {
+        if (!wetting)
+            return;
+        auto *a = static_cast<Grain *>(contact->GetFixtureA()->GetBody()->GetUserData());
+        auto *b = static_cast<Grain *>(contact->GetFixtureB()->GetBody()->GetUserData());
+        if (!a || !b)
+            return;
+        // An intermediate saturation gives the strongest capillary bridges.
+        // The extra resistance acts only while the sand surfaces touch.
+        const double s = .5 * (double(a->retained) / a->capacity() + double(b->retained) / b->capacity());
+        contact->SetFriction(float(friction * (1. + 2.8 * s * (1. - s))));
+    }
 
     void PostSolve(b2Contact *contact, const b2ContactImpulse *impulses) override {
         auto *a = static_cast<Grain *>(contact->GetFixtureA()->GetBody()->GetUserData());
@@ -89,8 +142,9 @@ class Grains : public b2ContactListener {
     static constexpr double density = 2.65;
     static constexpr float friction = .82f;
 
-    Grains(const multi::Domain &d, b2World &world, uint32_t seed, double diameter)
-        : domain(d), simulation(world), particleDiameter(diameter), orientation(seed), bins(d.nx * d.ny) {
+    Grains(const multi::Domain &d, b2World &world, uint32_t seed, double diameter, bool absorb = false)
+        : domain(d), simulation(world), particleDiameter(diameter), wetting(absorb), orientation(seed),
+          bins(d.nx * d.ny) {
         const b2Vec2 vertices[] = {{-.55f, -.25f}, {-.32f, -.48f}, {.42f, -.40f},
                                    {.55f, .25f},   {.32f, .48f},   {-.42f, .40f}};
         prototype.Set(vertices, 6);
@@ -100,6 +154,101 @@ class Grains : public b2ContactListener {
         simulation.SetContactListener(this);
     }
     ~Grains() override { simulation.SetContactListener(nullptr); }
+    bool absorbs() const { return wetting; }
+
+    template <class Visible> void beginWetting(double gravity, Visible visible) {
+        for (auto &g : grains) {
+            const auto rate = std::max<int64_t>(1, g.capacity() / 16);
+            g.intakeLeft = std::min(rate, g.capacity() - g.retained);
+            g.drainageLeft = std::min(rate, g.retained);
+        }
+        // Redistribute existing pore water across real contacts. The initial
+        // donation budget prevents newly received water from crossing a whole
+        // bed in one step.
+        for (auto *c = simulation.GetContactList(); c; c = c->GetNext()) {
+            if (!c->IsTouching() || !c->GetManifold()->pointCount) continue;
+            auto *from = static_cast<Grain *>(c->GetFixtureA()->GetBody()->GetUserData());
+            auto *to = static_cast<Grain *>(c->GetFixtureB()->GetBody()->GetUserData());
+            if (!from || !to || (!from->retained && !to->retained)) continue;
+            double gap = double(from->retained) / from->capacity() - double(to->retained) / to->capacity();
+            if (gap < 0) { std::swap(from, to); gap = -gap; }
+            const double equalise = gap / (1. / from->capacity() + 1. / to->capacity());
+            const auto q = std::min({from->drainageLeft, to->intakeLeft, int64_t(.25 * equalise)});
+            if (!q) continue;
+            b2WorldManifold m;
+            c->GetWorldManifold(&m);
+            const auto point = m.points[0];
+            // Box2D's contact tolerance can exceed a thin pixel wall. Check
+            // the pore path from each convex piece through the contact itself.
+            const Vec contact{point.x, point.y};
+            if (!visible(grainFixtureCentre(*c->GetFixtureA()), contact) ||
+                !visible(grainFixtureCentre(*c->GetFixtureB()), contact)) continue;
+            const double dm = double(q) / (quantum * domain.area);
+            const auto velocity = from->body->GetLinearVelocityFromWorldPoint(point);
+            const double energy = dm * (from->temperature(gravity, domain.ny) +
+                                        gravity * (domain.ny - point.y) + .5 * b2Dot(velocity, velocity));
+            const auto momentum = float(dm) * velocity;
+            from->transferWater(-q, -dm, -energy, -momentum, point);
+            to->transferWater(q, dm, energy, momentum, point);
+        }
+    }
+
+    // Restrict pickup to the actual fixture surface reached by a water
+    // parcel. The visibility test uses each solver's impermeable geometry.
+    template <class Visible> Grain *touching(Vec p, double radius, Visible visible) const {
+        struct Query : b2QueryCallback {
+            b2Vec2 point;
+            float distance;
+            Visible &visible;
+            Grain *grain = nullptr;
+            Query(Vec p, double radius, Visible &clear)
+                : point(float(p.x), float(p.y)), distance(float(radius)), visible(clear) {}
+            bool ShouldQueryParticleSystem(const b2ParticleSystem *) override { return false; }
+            bool ReportFixture(b2Fixture *f) override {
+                auto *body = f->GetBody();
+                auto *g = static_cast<Grain *>(body->GetUserData());
+                if (!g) return true;
+                float d;
+                b2Vec2 normal;
+                f->GetShape()->ComputeDistance(body->GetTransform(), point, &d, &normal, 0);
+                d = std::max(0.f, d);
+                if (d >= distance) return true;
+                const auto surface = point - d * normal;
+                const Vec contact{surface.x, surface.y};
+                if (visible(Vec{point.x, point.y}, contact) && visible(contact, grainFixtureCentre(*f))) {
+                    distance = d;
+                    grain = g;
+                }
+                return true;
+            }
+        } query(p, radius, visible);
+        b2AABB bounds;
+        bounds.lowerBound.Set(float(p.x - radius), float(p.y - radius));
+        bounds.upperBound.Set(float(p.x + radius), float(p.y + radius));
+        simulation.QueryAABB(&query, bounds);
+        return query.grain;
+    }
+
+    template <class Parcel>
+    bool absorbParcel(Grain &grain, Parcel &water, Vec velocity, Vec position) {
+        const auto available = int64_t(std::llround(water.pixels * quantum));
+        const auto q = std::min(available, grain.intakeLeft);
+        if (!q) return false;
+        const double share = double(q) / available;
+        const double dm = water.mass * share, energy = water.energy * share;
+        grain.transferWater(q, dm, energy, {float(dm * velocity.x), float(dm * velocity.y)},
+                            {float(position.x), float(position.y)});
+        water.pixels -= double(q) / quantum;
+        water.mass -= dm;
+        water.energy -= energy;
+        return q == available;
+    }
+
+    int64_t boundWater() const {
+        int64_t total = 0;
+        for (const auto &g : grains) total += g.retained;
+        return total;
+    }
     void add(const multi::Point &p) {
         // Scale a valid hull. Building a new hull from tiny brush grains would
         // let Box2D's vertex-welding tolerance collapse them into a unit box.
@@ -249,7 +398,7 @@ class Grains : public b2ContactListener {
     }
 
   private:
-    void drawFixture(const b2Fixture *fixture, uint8_t *out) const {
+    void drawFixture(const b2Fixture *fixture, uint8_t *out, uint8_t value) const {
         const auto &shape = *static_cast<const b2PolygonShape *>(fixture->GetShape());
         const auto &xf = fixture->GetBody()->GetTransform();
         b2Vec2 vertices[b2_maxPolygonVertices];
@@ -288,7 +437,7 @@ class Grains : public b2ContactListener {
             while (x0 <= x1 && !inside(x1))
                 --x1;
             if (x0 <= x1)
-                std::fill_n(out + size_t(y) * domain.width + x0, x1 - x0 + 1, SBX_SABLE);
+                std::fill_n(out + size_t(y) * domain.width + x0, x1 - x0 + 1, value);
         }
     }
 
@@ -296,7 +445,19 @@ class Grains : public b2ContactListener {
     void draw(uint8_t *out) const {
         for (const auto &g : grains)
             for (auto *f = g.body->GetFixtureList(); f; f = f->GetNext())
-                drawFixture(f, out);
+                drawFixture(f, out, SBX_SABLE);
+    }
+    void readSaturation(uint8_t *out) const {
+        std::fill_n(out, domain.rock.size(), 0);
+        if (!wetting) return;
+        // at() returns the first grain in overlapping contours.
+        for (auto it = grains.rbegin(); it != grains.rend(); ++it)
+            for (auto *f = it->body->GetFixtureList(); f; f = f->GetNext())
+                drawFixture(f, out, it->saturation());
+        if (domain.hasRock)
+            for (size_t i = 0; i < domain.rock.size(); ++i)
+                if (domain.rock[i]) out[i] = 0;
+        for (int p : domain.displacement.volume.pixels()) out[p] = 0;
     }
     const Grain *paint(const std::vector<PixelRect> &rects, double gravity, double temp) {
         int64_t count = 0;
@@ -427,6 +588,7 @@ class Grains : public b2ContactListener {
     void tally(multi::Budget &b) const {
         for (const auto &g : grains) {
             b.sand += g.pixels * multi::quantum;
+            b.water += g.retained;
             b.energy += g.energy;
         }
     }

@@ -109,12 +109,21 @@ ivec2 heurter(ivec2 avant, ivec2 apres, int moi) {
 // ne suffisent pas à porter une colonne d'eau, qui se tasse sous son poids.
 ivec4 passePrediction(ivec2 p) {
     ivec4 x = texelFetch(X, p, 0);
-    if (x.x < 0) return ivec4(-1, -1, 0, 0);
+    if (x.x < 0 || (absorption != 0 && texelFetch(W, p, 0).x == 0)) return ivec4(-1, -1, 0, 0);
     int vx = clamp(x.z, -VMAX, VMAX);
     int vy = clamp(x.w + gravite, -VMAX, VMAX);
     ivec2 q = heurter(ivec2(x.x, x.y), ivec2(x.x + vx, x.y + vy), p.y * rangee + p.x);
     int garde = (clamp(texelFetch(Q, p, 0).w, 0, PRESSION_MAX) * REPRISE) >> 10;
     return ivec4(q.x, q.y, garde, garde);
+}
+
+// La contribution d'une particule à la densité et aux forces de pression
+// suit la masse libre qu'elle conserve après le contact avec les pores.
+int fractionLibre(ivec2 a) {
+    return min(256, (texelFetch(W, a, 0).x + echelle * echelle / 2) / (echelle * echelle));
+}
+int pondere(int v, int fraction) {
+    return fraction == 256 ? v : dec(v * fraction, 8);
 }
 
 // ---- Passe 2, à chaque itération : densité autour de la particule et pression ----
@@ -148,9 +157,16 @@ ivec4 passeLambda(ivec2 p) {
             for (int i = 0; i < 2; i++) {
                 int j = i == 0 ? deux.x : deux.y;
                 if (j == 0 || j == moi) continue;
-                ivec4 o = texelFetch(Q, adresse(j - 1), 0);
+                ivec2 a = adresse(j - 1);
+                ivec4 o = texelFetch(Q, a, 0);
                 ivec4 n = lissage(q.x - o.x, q.y - o.y);
                 if (n.z < 0) continue;
+                if (absorption != 0) {
+                    int fraction = fractionLibre(a);
+                    n.x = pondere(n.x, fraction);
+                    n.y = pondere(n.y, fraction);
+                    n.z = pondere(n.z, fraction);
+                }
                 densite += n.z;
                 sx += n.x;
                 sy += n.y;
@@ -203,15 +219,17 @@ ivec4 passeCorrection(ivec2 p) {
             for (int i = 0; i < 2; i++) {
                 int j = i == 0 ? deux.x : deux.y;
                 if (j == 0 || j == moi) continue;
-                ivec4 o = texelFetch(Q, adresse(j - 1), 0);
+                ivec2 a = adresse(j - 1);
+                ivec4 o = texelFetch(Q, a, 0);
                 ivec4 n = lissage(q.x - o.x, q.y - o.y);
                 if (n.z < 0) continue;
+                int fraction = absorption != 0 ? fractionLibre(a) : 256;
                 if (n.w < 64) {
                     // Deux particules au même point : elles partent de côtés opposés.
-                    ax += moi > j ? BORD : -BORD;
+                    ax += pondere(moi > j ? BORD : -BORD, fraction);
                     continue;
                 }
-                int l = dec(q.z + o.z, 5) + repulsion(n.z);
+                int l = pondere(dec(q.z + o.z, 5) + repulsion(n.z), fraction);
                 ax += dec(l * dec(n.x, 3), 10);
                 ay += dec(l * dec(n.y, 3), 10);
             }
@@ -226,6 +244,7 @@ ivec4 passeVitesse(ivec2 p) {
     ivec4 x = texelFetch(X, p, 0);
     if (x.x < 0) return x;
     ivec4 q = texelFetch(Q, p, 0);
+    if (q.x < 0) return ivec4(-1, -1, 0, 0);
     return ivec4(q.x, q.y, dec((q.x - x.x) * AMORTI, 10), dec((q.y - x.y) * AMORTI, 10));
 }
 

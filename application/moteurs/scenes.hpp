@@ -16,8 +16,9 @@ struct Scene {
     std::vector<std::int16_t> temperature;
     std::vector<std::uint8_t> humidite;
     std::vector<SbxParcours> parcours;
-    SbxScene contrat() const {
-        return {largeur, hauteur, materiaux.data(), temperature.data(), humidite.data(), graine, parcours.data(), int(parcours.size())};
+    SbxScene contrat(unsigned interactions = 0) const {
+        return {largeur, hauteur, materiaux.data(), temperature.data(), humidite.data(), graine,
+                parcours.data(), int(parcours.size()), interactions};
     }
     unsigned materiauxPresents() const;
 };

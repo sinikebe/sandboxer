@@ -1,6 +1,7 @@
 // Banc de mesure en ligne de commande, sans fenêtre (utilisable en CI).
 //   sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000]
-//                  [--scenes confluence] [--moteurs config,config | --matrice] [--fils N] [--graine 1] [--liste]
+//                  [--scenes confluence] [--moteurs config,config | --matrice] [--interactions temoin,absorption]
+//                  [--fils N] [--graine 1] [--liste]
 // Sans --moteurs : tous les préréglages (les anciens identifiants de moteurs).
 // --matrice : toutes les combinaisons de réglages de tous les moteurs. Une
 // configuration s'écrit comme un préréglage (claude-pression) ou
@@ -8,6 +9,7 @@
 // Échec (code 1) si une mesure échoue ou si une ligne attendue manque.
 #include "banc.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -50,6 +52,20 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--mesures")) entier(p.mesures);
         else if (!std::strcmp(a, "--graine")) { int g = 1; entier(g); p.graine = std::uint32_t(g); }
         else if (!std::strcmp(a, "--fils")) { int n = 0; entier(n); sbx_fixer_fils(n); }
+        else if (!std::strcmp(a, "--interactions") && v) {
+            const auto noms = decouper(v);
+            if (noms.empty()) { std::fputs("--interactions attend une liste non vide\n", stderr); return 2; }
+            for (const auto& nom : noms) {
+                unsigned mode = 0;
+                if (nom == "absorption") mode = SBX_ABSORPTION;
+                else if (nom != "temoin") { std::fprintf(stderr, "Interaction inconnue : %s\n", nom.c_str()); return 2; }
+                if (std::find(p.interactions.begin(), p.interactions.end(), mode) != p.interactions.end()) {
+                    std::fprintf(stderr, "Interaction deja selectionnee : %s\n", nom.c_str()); return 2;
+                }
+                p.interactions.push_back(mode);
+            }
+            ++i;
+        }
         else if ((!std::strcmp(a, "--scenes") || !std::strcmp(a, "--moteurs")) && v) {
             auto& selection = !std::strcmp(a, "--scenes") ? p.scenes : p.moteurs;
             selection = decouper(v);

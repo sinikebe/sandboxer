@@ -128,9 +128,19 @@ struct Palette {
     }
 };
 
+// Conserve les nuances du grain et de la hauteur. À saturation, le sable
+// réfléchit ici la moitié de la lumière du même sable sec.
+std::uint32_t couleurSable(std::uint32_t sec, std::uint8_t saturation) {
+    if (!saturation) return sec;
+    const int lumiere = 510 - saturation;
+    const auto canal = [&](int decalage) { return int((sec >> decalage) & 255) * lumiere / 510; };
+    return rgb(canal(16), canal(8), canal(0));
+}
+
 // Vue de dessus : la nuance du moteur assombrit la couleur du matériau (eau
 // profonde plus sombre, terrain haut plus clair).
-void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& nuances, int w, int h) {
+void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& nuances,
+                  const std::vector<std::uint8_t>& saturations, int w, int h) {
     static const int base[4][3] = {{150, 140, 120}, {70, 170, 215}, {226, 184, 120}, {110, 118, 114}};
     void* pixels = nullptr;
     int pitch = 0;
@@ -141,13 +151,15 @@ void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const s
             const std::size_t i = std::size_t(y) * w + x;
             const int* c = base[m[i] & 3];
             const int n = nuances[i];
-            out[x] = rgb(c[0] * n / 255, c[1] * n / 255, c[2] * n / 255);
+            const auto couleur = rgb(c[0] * n / 255, c[1] * n / 255, c[2] * n / 255);
+            out[x] = m[i] == SBX_SABLE && !saturations.empty() ? couleurSable(couleur, saturations[i]) : couleur;
         }
     }
     SDL_UnlockTexture(tex);
 }
 
-void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w, int h, const Palette& pal, const sbx::Personnages& personnages) {
+void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& saturations,
+                   int w, int h, const Palette& pal, const sbx::Personnages& personnages) {
     void* pixels = nullptr;
     int pitch = 0;
     if (SDL_LockTexture(tex, nullptr, &pixels, &pitch) < 0) throw erreurSdl("Texture");
@@ -165,7 +177,8 @@ void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w,
             default: {
                 std::uint32_t bruit = graineLigne ^ (std::uint32_t(x) * 2246822519u);
                 bruit = (bruit ^ (bruit >> 16)) * 3266489917u;
-                out[x] = tons.sable[bruit >> 29];
+                const auto sec = tons.sable[bruit >> 29];
+                out[x] = saturations.empty() ? sec : couleurSable(sec, saturations[std::size_t(y) * w + x]);
             }
             }
         }
@@ -235,8 +248,8 @@ private:
         if (monde_) { moteurMonde_->detruire(monde_); monde_ = nullptr; }
         const auto& def = sbx::scenes()[std::size_t(scene_)];
         const sbx::Scene s = sbx::construireScene(def, largeur(), hauteur(), graine_);
-        const SbxScene contrat = s.contrat();
-        personnages_.charger(contrat);
+        const SbxScene contrat = s.contrat(SBX_ABSORPTION);
+        personnages_.charger(contrat, &moteur());
         monde_ = config_.creer(contrat);
         moteurMonde_ = config_.moteur;
         avertissement_ = sbx::decrireIncompatibilites(moteur(), sbx::incompatibilites(s, moteur()));
@@ -246,7 +259,9 @@ private:
         };
         if (monde_ && !personnages_.placer(moteur(), monde_))
             avertir("VOLUME INDISPONIBLE POUR LES CORPS");
-        if (!s.parcours.empty() && !moteur().remuer_eau)
+        if (personnages_.decorSeulEnVueDeDessus())
+            avertir("VUE DE DESSUS / DECOR SANS PERSONNAGES");
+        else if (!s.parcours.empty() && !moteur().remuer_eau)
             avertir("SILLAGE DES PERSONNAGES INDISPONIBLE SUR CE MOTEUR");
         if (!monde_) avertir(config_.nom() + " : CREATION IMPOSSIBLE A CETTE TAILLE");
         // Un réglage à chaud que le monde n'a pas pu prendre (GPU absent) revient
@@ -261,6 +276,7 @@ private:
                 signalerRefus(r, voulu);
             }
         materiaux_.assign(std::size_t(largeur()) * hauteur(), SBX_AIR);
+        saturations_.resize((contrat.interactions & SBX_ABSORPTION) && moteur().saturations_sable ? materiaux_.size() : 0);
         if (!texture_ || texW_ != largeur() || texH_ != hauteur()) {
             texture_.reset(SDL_CreateTexture(rendu_.get(), SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
                                              largeur(), hauteur()));
@@ -354,7 +370,7 @@ private:
     bool fumee_;
     std::uint32_t graine_ = 1;
     void* monde_ = nullptr;
-    std::vector<std::uint8_t> materiaux_, nuances_;
+    std::vector<std::uint8_t> materiaux_, nuances_, saturations_;
     sbx::Personnages personnages_;
     Camera camera_;
     int pinceau_ = SBX_SABLE, pinceauRayon_ = 2;
@@ -560,11 +576,12 @@ void Coquille::dessiner(int sx, int sy) {
     SDL_RenderClear(r);
     if (sale_ && monde_) {
         moteur().materiaux(monde_, materiaux_.data());
+        if (!saturations_.empty()) moteur().saturations_sable(monde_, saturations_.data());
         if (moteur().nuances) {
             nuances_.resize(materiaux_.size());
             moteur().nuances(monde_, nuances_.data());
-            dessinerCarte(texture_.get(), materiaux_, nuances_, largeur(), hauteur());
-        } else dessinerGrille(texture_.get(), materiaux_, largeur(), hauteur(), *palette_, personnages_);
+            dessinerCarte(texture_.get(), materiaux_, nuances_, saturations_, largeur(), hauteur());
+        } else dessinerGrille(texture_.get(), materiaux_, saturations_, largeur(), hauteur(), *palette_, personnages_);
         sale_ = false;
     }
     if (aPropos_) dessinerAPropos();
@@ -621,12 +638,19 @@ void Coquille::dessiner(int sx, int sy) {
         if (moteur().inspecter(monde_, p.x, p.y, &px)) {
             static constexpr std::array<const char*, 5> noms{"AIR", "EAU", "SABLE", "ROCHE", "CORPS"};
             const char* nom = px.materiau < noms.size() ? noms[px.materiau] : "?";
-            if (px.a_etat)
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  TEMPERATURE %d  HUMIDITE %u", nom, p.x, p.y,
-                              int(px.temperature), unsigned(px.humidite));
-            else
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  PAS D'ETAT LOCAL DANS CE MOTEUR", nom, p.x, p.y);
+            std::snprintf(ligne, sizeof ligne, "%s (%d, %d)", nom, p.x, p.y);
             inspection = ligne;
+            const bool sable = px.materiau == SBX_SABLE && !saturations_.empty();
+            if (sable) {
+                const unsigned pourcent = (100u * px.saturation + 127) / 255;
+                std::snprintf(ligne, sizeof ligne, "  SATURATION %u%%", pourcent);
+                inspection += ligne;
+            }
+            if (px.a_etat) {
+                std::snprintf(ligne, sizeof ligne, "  TEMPERATURE %d  HUMIDITE %u",
+                              int(px.temperature), unsigned(px.humidite));
+                inspection += ligne;
+            } else if (!sable) inspection += "  PAS D'ETAT LOCAL DANS CE MOTEUR";
         }
     }
     texte(r, 12, hauteurFenetre_ - 2 * hl, inspection, 0xbac9c5, e);

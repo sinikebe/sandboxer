@@ -21,7 +21,7 @@ extern "C" const SbxMoteur sbx_moteur_mpm = {
     Engine::inspect,
     Engine::stats,
     nullptr,
-    nullptr,
+    Engine::water,
     Engine::grid,
-    nullptr,
-    Engine::wake, Engine::occupy};
+    Engine::sand,
+    Engine::wake, Engine::occupy, nullptr, nullptr, Engine::storage, Engine::saturation};

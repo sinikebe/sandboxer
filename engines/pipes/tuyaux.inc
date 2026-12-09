@@ -1,5 +1,5 @@
 // Noyau du moteur « tuyaux » (voir tuyaux.cpp et noyau.hpp), commun au CPU et au GPU.
-// Texture T (terrain) : x = hauteur de sable, y = profondeur d'eau, z = 1 pour un mur.
+// Texture T (terrain) : x = hauteur de sable, y = profondeur d'eau, z = 1 pour un mur, w = eau retenue par le sable.
 // Texture F (tuyaux)  : débit du tuyau de gauche (x, positif vers la droite) et du tuyau du haut
 //                       (y, positif vers le bas) ; ceux de droite et du bas sont chez les voisines.
 // Hauteurs en 1/256 de niveau, débits en 1/16 de cette unité par pas (pour que
@@ -63,13 +63,24 @@ int reel(int seizieme, ivec2 amont, ivec2 aval) {
 // Sable qui glisse de `moi` vers `voisin` quand la pente dépasse le talus.
 int glisser(ivec4 moi, ivec4 voisin) {
     if (moi.z == MUR || voisin.z == MUR) return 0;
-    int ecart = moi.x - voisin.x - talus;
+    int cohesion = moi.w == 0 ? 0 : (talus * saturationPores(moi.w, moi.x / 4)) / 255;
+    int ecart = moi.x - voisin.x - talus - cohesion;
     if (ecart <= 0) return 0;
     return min(moi.x >> 2, ecart >> 3);
 }
 
 // Passe 2 : l'eau suit les débits, le sable glisse. Ce qui sort d'une maille
 // entre dans sa voisine : rien ne se perd.
+// Le grain emporte sa part d'eau liée. Le même flux entier est débité et
+// crédité aux deux extrémités. Sur une très haute colonne, le partage en
+// 255 fractions évite le débordement du produit.
+int eauEmportee(ivec4 sable, int volume) {
+    if (sable.w == 0 || volume == 0) return 0;
+    if (volume <= 2147483647 / sable.w) return (volume * sable.w) / sable.x;
+    int partLiee = saturationPores(sable.w, sable.x);
+    return min(sable.w / 4, (volume / 255) * partLiee + ((volume % 255) * partLiee) / 255);
+}
+
 ivec4 passeHauteurs(ivec2 p) {
     ivec4 moi = terrain(p);
     if (moi.z == MUR) return moi;
@@ -83,9 +94,26 @@ ivec4 passeHauteurs(ivec2 p) {
     ivec4 td = terrain(d);
     ivec4 th = terrain(h);
     ivec4 tb = terrain(b);
-    int sable = moi.x - glisser(moi, tg) - glisser(moi, td) - glisser(moi, th) - glisser(moi, tb)
-              + glisser(tg, moi) + glisser(td, moi) + glisser(th, moi) + glisser(tb, moi);
-    return ivec4(sable, eau, 0, 0);
+    ivec4 sort = ivec4(glisser(moi, tg), glisser(moi, td), glisser(moi, th), glisser(moi, tb));
+    ivec4 entre = ivec4(glisser(tg, moi), glisser(td, moi), glisser(th, moi), glisser(tb, moi));
+    int sable = moi.x - sort.x - sort.y - sort.z - sort.w + entre.x + entre.y + entre.z + entre.w;
+    int retenue = moi.w;
+    if (absorption != 0) {
+        retenue += eauEmportee(tg, entre.x) + eauEmportee(td, entre.y) + eauEmportee(th, entre.z) + eauEmportee(tb, entre.w)
+                 - eauEmportee(moi, sort.x) - eauEmportee(moi, sort.y) - eauEmportee(moi, sort.z) - eauEmportee(moi, sort.w);
+        int exces = max(0, retenue - sable / 4);
+        retenue -= exces;
+        eau += exces;
+    }
+    return ivec4(sable, eau, 0, retenue);
+}
+
+ivec4 passePores(ivec2 p) {
+    ivec4 moi = terrain(p);
+    if (moi.z == MUR) return moi;
+    ivec4 v = terrain(voisinePores(p, phasePores));
+    ivec2 eau = echangePores(moi.y, moi.w, moi.x / 4, v.y, v.w, v.x / 4, 32);
+    return ivec4(moi.x, eau.x, moi.z, eau.y);
 }
 
 // Pinceau : ajoute `quantite` de sable (x) ou d'eau (y) dans le disque.
@@ -101,7 +129,7 @@ ivec4 passeImage(ivec2 p) {
     ivec4 moi = terrain(p);
     if (moi.z == MUR) return ivec4(3, 255, 0, 255);
     if (moi.y >= seuil) return ivec4(1, 255 - min(moi.y >> 5, 160), 0, 255);
-    if (moi.x > 0) return ivec4(2, 135 + min(moi.x >> 6, 120), 0, 255);
+    if (moi.x > 0) return ivec4(2, 135 + min(moi.x >> 6, 120), saturationPores(moi.w, moi.x / 4), 255);
     return ivec4(0, 255, 0, 255);
 }
 

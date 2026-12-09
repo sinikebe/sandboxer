@@ -50,13 +50,18 @@ static void *creer(const SbxScene *sc, const int *valeurs) {
     }
     lbm_init(&m->s, sc->largeur, sc->hauteur, GRAVITE_FOIS_HAUTEUR / (float)sc->hauteur, TAUS[m->v[R_VISCOSITE]]);
     m->pret = m->s.f[1] != 0;
+    /* Ce moteur ne dépose que du sable. Sans eau initiale le monde reste sec. */
+    if (m->pret && (sc->interactions & SBX_ABSORPTION) && memchr(c, SBX_EAU, n)) {
+        m->s.pores = (int32_t*)calloc((size_t)m->s.n, sizeof *m->s.pores);
+        m->pret = m->s.pores != NULL;
+    }
     if (m->pret) {
         lbm_charge(&m->s, c);
         /* La graine de la scène choisit le tirage du vol du sable. */
         m->s.sel_graine = hash_ca((uint32_t)sc->graine);
     }
     free(c);
-    if (!m->pret) { free(m); return 0; }
+    if (!m->pret) { lbm_libere(&m->s); free(m); return 0; }
     const char *fuite = getenv("SBX_LBM_FUITE");
     m->fuite = fuite ? (int32_t)atoi(fuite) : 0;
     return m;
@@ -92,6 +97,9 @@ static void deposer(void *p, int cx, int cy, int r, int mat) {
         }
 }
 static void materiaux(void *p, uint8_t *o) { lbm_matiere(&((monde *)p)->s, o); sbx_marquer_corps(((monde *)p)->volumes,o); }
+static uint8_t saturation(const lbm *s, int i) {
+    return s->pores && s->t[i] == SABLE_L ? (uint8_t)(s->pores[i] * 255 / CAPACITE_PORES) : 0;
+}
 static int inspecter(void *p, int x, int y, SbxPixel *px) {
     lbm *S = &((monde *)p)->s;
     if (x < 0 || y < 0 || x >= S->w || y >= S->h) return 0;
@@ -100,6 +108,7 @@ static int inspecter(void *p, int x, int y, SbxPixel *px) {
     px->materiau = t == ROCHE_L ? SBX_ROCHE : t == SABLE_L ? SBX_SABLE : (t == FLUIDE || (t == INTERF && S->eps[i] >= 0.5f)) ? SBX_EAU : SBX_AIR;
     if (sbx_case_occupee(((monde*)p)->volumes, y*S->w+x)) px->materiau = SBX_CORPS;
     px->a_etat = 0; px->temperature = 0; px->humidite = 0;
+    px->saturation = saturation(S, i);
     return 1;
 }
 static int case_monde(const lbm *s, int i) { return idx(s, i % s->w, i / s->w); }
@@ -123,6 +132,7 @@ static void echanger_volume(void *p, int de, int vers) {
     s->m[b] = s->m[a];
     s->rho[b] = s->rho[a];
     s->eps[b] = s->eps[a];
+    if (s->pores) { s->pores[b] = s->pores[a]; s->pores[a] = 0; }
     s->t[a] = GAZ;
     s->m[a] = 0;
     s->rho[a] = s->eps[a] = 0;
@@ -178,6 +188,20 @@ static void remuer(void *p, const SbxContactEau *contacts, int n) {
     }
 }
 static int64_t masse_eau(void *p) { return lbm_masse(&((monde *)p)->s); }
+static int bilan_eau_sable(void *p, SbxEauSable *bilan) {
+    if (!bilan) return 0;
+    const lbm *s = &((monde *)p)->s;
+    bilan->libre = lbm_masse_libre(s);
+    bilan->retenue = lbm_masse_retenue(s);
+    return 1;
+}
+static void saturations_sable(void *p, uint8_t *out) {
+    const lbm *s = &((monde *)p)->s;
+    if (!s->pores) { memset(out, 0, (size_t)s->w * s->h); return; }
+    for (int y = 0; y < s->h; ++y)
+        for (int x = 0; x < s->w; ++x)
+            out[y * s->w + x] = saturation(s, idx(s, x, y));
+}
 
 static const char *const V_CADENCE[] = {"x1", "x2", "x4"};
 static const char *const L_CADENCE[] = {"X1", "X2", "X4"};
@@ -194,5 +218,6 @@ const SbxMoteur sbx_moteur_lbm = {
     "lbm", "LBM", SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "gravite 0.054 / hauteur ; cadence : 1, 2 ou 4 pas d eau par pas ; viscosite : tau 0.6, 1.0, 2.0 ; eau au repos non calculee",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau, NULL, NULL, remuer, occuper
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau, NULL, NULL, remuer, occuper,
+    NULL, NULL, bilan_eau_sable, saturations_sable
 };
