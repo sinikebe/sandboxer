@@ -34,7 +34,7 @@
  * deux options, le noyau de calcul n'est pas vectorisé (la racine carrée peut
  * toucher errno, les comparaisons lever une exception flottante) et coûte
  * 2,4 fois plus cher. Les résultats ne changent pas. */
-#include "mouillage_cellule.h"
+#include "../common/mouillage_cellule.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>

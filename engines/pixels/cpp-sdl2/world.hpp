@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mouillage_cellule.h"
+#include "../../common/mouillage_cellule.h"
 
 #include <cstdint>
 #include <vector>
