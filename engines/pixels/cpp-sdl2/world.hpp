@@ -66,7 +66,8 @@ private:
     int index(int x, int y) const;
     void wake(int minX, int minY, int maxX, int maxY, bool freeSurface = true);
     void update(int x, int y, int source);
-    void stopGrain(int cell);
+    bool hasFixedSupport(int cell) const;
+    bool bondedLedge(int cell, int dx, int y) const;
     void wetGrain(int x, int y, int source);
     void takeWater(int x, int y, int source, int nx, int ny, int target, int amount);
     void levelRow(int y);

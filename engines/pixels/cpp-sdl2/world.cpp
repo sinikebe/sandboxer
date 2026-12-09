@@ -130,10 +130,29 @@ void World::arrival(int from, int to, bool imposed) {
     w.velocity = {double((dx > 0) - (dx < 0)), double((dy > 0) - (dy < 0)), tick_};
 }
 
-void World::stopGrain(int cell) {
-    if (water_.empty()) return;
-    auto& w = water_[cell];
-    sbx_arreter_eau_portee(w.amount,&w.velocity,&w.inFlight,&w.grainHeat,&transport_);
+bool World::bondedLedge(int cell, int dx, int y) const {
+    const int below=cell+width_;
+    return absorption_ && materials_[below]==Material::Sand &&
+           water_[cell].amount>=poreCapacity/4 && water_[below].amount>=poreCapacity/4 &&
+           (y+2==height_ || materials_[below+dx+width_]>=Material::Sand);
+}
+
+// A support must reach bedrock or the floor. A grain beneath a falling one
+// can have been delayed by a movement stamp or can still slide off a ledge.
+// This automaton has no subcell grain/grain catch-up collision.
+bool World::hasFixedSupport(int cell) const {
+    const int x=cell%width_;
+    for (int y=cell/width_; y+1<height_; ++y,cell+=width_) {
+        const int below=cell+width_;
+        if (materials_[below]<Material::Sand) return false;
+        for (int dx : {-1,1}) {
+            if (x+dx<0 || x+dx>=width_ || materials_[below+dx]>=Material::Sand) continue;
+            if (materials_[below]==Material::Rock && materials_[cell+dx]==Material::Rock) continue;
+            if (!bondedLedge(cell,dx,y)) return false;
+        }
+        if (materials_[below]==Material::Rock) return true;
+    }
+    return true;
 }
 
 int World::applySandLoads(const SbxAppuiSable* loads, int count, const SbxVolumesCellules* bodies, SbxCaseDeCorps occupied) {
@@ -315,7 +334,6 @@ void World::sink(int x, int y, int source, int dx) {
             // rise into the freed cell.
             exchange(x, y, source, dx, 1);
         } else {
-            stopGrain(source);  // a held grain is stopped by contact with the liquid
             wake(x, y, x, y);  // inside a stream: try again next step
         }
         return;
@@ -422,19 +440,17 @@ void World::update(int x, int y, int source) {
             if (materials_[below + dx] < material && moved_[below + dx] != stamp_) {
                 // A wet grain bonded to the wet grain directly under it can
                 // hold a one-cell ledge. A steeper face still avalanches.
-                if (absorption_ && material == Material::Sand && materials_[below] == Material::Sand &&
-                    water_[source].amount >= poreCapacity / 4 && water_[below].amount >= poreCapacity / 4 &&
-                    (y + 2 == height_ || materials_[below + dx + width_] >= Material::Sand)) continue;
+                if (material == Material::Sand && bondedLedge(source,dx,y)) continue;
                 if (material == Material::Sand && materials_[below + dx] == Material::Water) sink(x, y, source, dx);
                 else exchange(x, y, source, dx, 1);
                 return;
             }
         }
     }
-    // Being skipped by a movement stamp above was not an impact. Here all
-    // allowed paths were tried; brake only at a physical supporting contact.
-    if (material == Material::Sand && !water_.empty() && water_[source].inFlight &&
-        (y + 1 == height_ || materials_[source + width_] >= Material::Sand)) stopGrain(source);
+    if (material == Material::Sand && !water_.empty() && water_[source].inFlight && hasFixedSupport(source)) {
+        auto& grain=water_[source];
+        sbx_arreter_eau_portee(grain.amount,&grain.velocity,&grain.inFlight,&grain.grainHeat,&transport_);
+    }
 }
 
 // Follow a free surface horizontally only when it leads to a lower cell.
