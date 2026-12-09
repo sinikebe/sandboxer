@@ -132,16 +132,29 @@ int main() {
     if (!verifierEnMouvement(margolus, 1920, 1080, 1)) return 1;
     sbx::Configuration lgca;
     if (!sbx::lireConfiguration("lgca-thermique", lgca) || !verifierEnMouvement(lgca, 960, 540, 1)) return 1;
-    // Un moteur sans corps (Tuyaux) doit pouvoir mesurer le témoin après un refus.
+    // Sur le même décor en vue de dessus, seuls les personnages présents
+    // peuvent fournir du travail, et seulement si les empreintes sont actives.
     for (const auto& c : sbx::prereglages()) {
-        if (c.moteur->occuper) continue;
+        if (!(c.moteur->capacites & SBX_VUE_DESSUS)) continue;
         sbx::ProtocoleBanc p;
         p.largeur = 201; p.hauteur = 113; p.echauffement = 1; p.mesures = 2;
         p.moteurs = {c.id()}; p.scenes = {"confluence", "confluence-temoin"};
+        p.interactions = {0, SBX_EMPREINTES};
         sbx::Banc banc(p);
         while (!banc.travailler(1.0)) {}
         const auto& lignes = banc.resultats();
-        if (!banc.reussi() || lignes.size() != 2 || !lignes[0].indisponible || !lignes[1].ok) {
+        bool valide = banc.reussi() && lignes.size() == 4;
+        for (const auto& ligne : lignes) {
+            const bool avecActeurs = ligne.scene == "confluence";
+            const bool enPlan = avecActeurs && c.moteur->appuyer_sable;
+            const bool charge = enPlan && (ligne.interactions & SBX_EMPREINTES);
+            valide &= ligne.ok && ligne.bilanAppuis == (c.moteur->energie_appuis != nullptr) &&
+                ((ligne.remarque.find("parcours au sol") != std::string::npos) == enPlan) &&
+                ((ligne.remarque.find("decor sans personnages") != std::string::npos) == (avecActeurs && !enPlan)) &&
+                (charge ? (ligne.bilanAppuis && ligne.appuisMesures > 0 && ligne.travailAppuis > 0)
+                        : (ligne.appuisMesures == 0 && ligne.travailAppuis == 0));
+        }
+        if (!valide) {
             std::fputs(banc.rapport().c_str(), stderr);
             return 1;
         }

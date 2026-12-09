@@ -2,6 +2,41 @@
 #include "domain.hpp"
 
 namespace multi {
+// A material point can only exchange mass or mechanical work along an open
+// segment. At an exact pixel corner, either of the two touching walls seals it.
+inline bool visibleSegment(const Domain &d, Vec from, Vec to) {
+    if (!d.boundaries())
+        return true;
+    int x = d.pixelX(from.x), y = d.pixelY(from.y);
+    const int endX = d.pixelX(to.x), endY = d.pixelY(to.y);
+    if (d.solid(x, y) || d.solid(endX, endY))
+        return false;
+    const int sx = (endX > x) - (endX < x), sy = (endY > y) - (endY < y);
+    const double vx = (to.x - from.x) * d.dx, vy = (to.y - from.y) * d.dy;
+    const double ix = sx ? std::abs(1 / vx) : 0., iy = sy ? std::abs(1 / vy) : 0.;
+    double tx = sx ? (x + (sx > 0) - from.x * d.dx) / vx : 0.;
+    double ty = sy ? (y + (sy > 0) - from.y * d.dy) / vy : 0.;
+    while (x != endX || y != endY) {
+        if (y == endY || (x != endX && tx < ty)) {
+            x += sx;
+            tx += ix;
+        } else if (x == endX || ty < tx) {
+            y += sy;
+            ty += iy;
+        } else {
+            if (d.solid(x + sx, y) || d.solid(x, y + sy))
+                return false;
+            x += sx;
+            y += sy;
+            tx += ix;
+            ty += iy;
+        }
+        if (d.solid(x, y))
+            return false;
+    }
+    return true;
+}
+
 // Fit the existing finite-volume grid to the *pixel* rock geometry. A wet patch
 // is a rectangle containing only non-rock pixels inside one original cell.
 // Different sides of a wall never share storage, even before the first step.
@@ -89,30 +124,7 @@ class FluidGrid {
             return false;
         if (at(x, y) == at(endX, endY))
             return true; // patches are convex
-        const int sx = (endX > x) - (endX < x), sy = (endY > y) - (endY < y);
-        const double vx = (to.x - from.x) * d.dx, vy = (to.y - from.y) * d.dy;
-        const double ix = sx ? std::abs(1 / vx) : 0., iy = sy ? std::abs(1 / vy) : 0.;
-        double tx = sx ? (x + (sx > 0) - from.x * d.dx) / vx : 0.;
-        double ty = sy ? (y + (sy > 0) - from.y * d.dy) / vy : 0.;
-        while (x != endX || y != endY) {
-            if (y == endY || (x != endX && tx < ty)) {
-                x += sx;
-                tx += ix;
-            } else if (x == endX || ty < tx) {
-                y += sy;
-                ty += iy;
-            } else {
-                if (d.solid(x + sx, y) || d.solid(x, y + sy))
-                    return false;
-                x += sx;
-                y += sy;
-                tx += ix;
-                ty += iy;
-            }
-            if (d.solid(x, y))
-                return false;
-        }
-        return true;
+        return visibleSegment(d, from, to);
     }
     int begin(int base) const { return first[base]; }
     int end(int base) const { return first[base + 1]; }

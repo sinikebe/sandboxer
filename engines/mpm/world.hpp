@@ -1,6 +1,8 @@
 #pragma once
 #include "../multiphase/wake.hpp"
 #include "../multiphase/points.hpp"
+#include "../multiphase/fluid_grid.hpp"
+#include "../multiphase/sand_contact.hpp"
 #include <array>
 #include "../multiphase/particle_raster.hpp"
 
@@ -18,7 +20,8 @@ struct Matrix {
 };
 struct Marker {
     Vec pos{}, velocity{};
-    int64_t pixels = 0;
+    double pixels = 0; // free liquid or dry solid, in source-pixel volumes
+    int64_t retained = 0; // pore water of a solid marker, in multi::quantum per pixel
     bool stirredWater = false;
     double mass = 0, thermal = 0;
     Matrix affine{}, stress{};
@@ -35,6 +38,7 @@ struct Node {
     Vec mixture{};
 };
 class World {
+    friend struct CapillaryTrial;
     static constexpr double gravity = .035, dt = .11, bulkWater = 12., bulkSand = 24., shearModulus = 7.;
 
     // Dynamic shear viscosity in grid units (water density = 1).
@@ -53,6 +57,147 @@ class World {
     std::vector<uint8_t> solidNode, settlingRegions;
     mutable multi::ParticleRaster raster;
     mutable bool dirty = false;
+    bool wetting, footprints;
+    SbxEnergieMouillage exchanges{};
+    std::vector<double> compaction;
+    SbxEnergieAppui loadEnergy{};
+    struct SandCell { int head = -1; int64_t capacity = 0, retained = 0; };
+    mutable std::vector<SandCell> sandCells;
+    mutable std::vector<int> nextGrain;
+    mutable bool sandIndexDirty = true;
+    std::vector<int64_t> absorbed;
+    static constexpr double suction = 1.5 * gravity; // capillary head in grid units
+    static int64_t poreCapacity(const Marker &p) {
+        return std::llround(p.pixels * (multi::quantum / 4));
+    }
+    static double saturation(const Marker &p) {
+        return p.retained ? double(p.retained) / poreCapacity(p) : 0.;
+    }
+    double wettingEnergy(int64_t held, int64_t capacity) const {
+        // The marginal attraction decreases linearly as the pores fill.
+        return -suction * (held / (double(multi::quantum) * domain.area)) *
+               (1. - .5 * double(held) / capacity);
+    }
+    void indexSand() const {
+        if (!sandIndexDirty) return;
+        sandCells.assign(nodes.size(), {});
+        nextGrain.resize(points[1].size());
+        for (size_t i = 0; i < points[1].size(); ++i) {
+            const Marker &p = points[1][i];
+            auto &cell = sandCells[domain.index(p.pos)];
+            nextGrain[i] = cell.head;
+            cell.head = int(i);
+            cell.capacity += poreCapacity(p);
+            cell.retained += p.retained;
+        }
+        sandIndexDirty = false;
+    }
+    template<class F> void nearbyGrains(Vec pos, F visit) const {
+        const int base = domain.index(pos), x = base % domain.nx, y = base / domain.nx;
+        for (int j = std::max(0, y - 1); j <= std::min(domain.ny - 1, y + 1); ++j)
+            for (int i = std::max(0, x - 1); i <= std::min(domain.nx - 1, x + 1); ++i)
+                for (int g = sandCells[j * domain.nx + i].head; g >= 0; g = nextGrain[g])
+                    visit(g);
+    }
+    bool contact(const Marker &a, const Marker &b) const {
+        // The pair of quadrature samples represents two finite patches.
+        const double radius = .60 * (std::min(1., std::sqrt(a.pixels / domain.area)) +
+                                     std::min(1., std::sqrt(b.pixels / domain.area)));
+        const Vec gap = b.pos - a.pos;
+        return multi::dot(gap, gap) <= radius * radius && multi::visibleSegment(domain, a.pos, b.pos);
+    }
+    void transfer(Marker &from, bool poreSource, int destIndex, int64_t request) {
+        auto &to = points[1][destIndex];
+        const int64_t cap = poreCapacity(to);
+        const int64_t available = poreSource ? from.retained : std::llround(from.pixels * multi::quantum);
+        const int64_t units = std::min({request, available, cap - to.retained,
+                                       std::max<int64_t>(1, cap / 16) - absorbed[destIndex]});
+        if (units <= 0) return;
+        const double dm = units / (double(multi::quantum) * domain.area);
+        // Binding exchanges surface energy, gravitational work and the kinetic
+        // energy lost when the two velocities mix. Momentum transfers with water.
+        const double potential = dm * gravity * (from.pos.y - to.pos.y);
+        double surface = wettingEnergy(to.retained + units, cap) - wettingEnergy(to.retained, cap);
+        if (poreSource) {
+            const auto sourceCap = poreCapacity(from);
+            surface += wettingEnergy(from.retained - units, sourceCap) - wettingEnergy(from.retained, sourceCap);
+        }
+        const double released = -potential - surface;
+        if (released < -1e-14 * dm) return; // the capillary head cannot lift this water
+        const double share = poreSource ? dm / from.mass : double(units) / available;
+        const double heat = from.thermal * share;
+        const Vec slip = from.velocity - to.velocity;
+        const double dissipation = .5 * dm * to.mass / (to.mass + dm) * multi::dot(slip, slip);
+        to.velocity += slip * (dm / (to.mass + dm));
+        to.thermal += heat + released + dissipation;
+        to.mass += dm;
+        to.retained += units;
+        from.thermal -= heat;
+        from.mass -= dm;
+        if (poreSource)
+            from.retained -= units;
+        else {
+            from.pixels = double(available - units) / multi::quantum;
+            from.restVolume *= 1. - share;
+        }
+        exchanges.potential += potential;
+        exchanges.surface += surface;
+        exchanges.kinetic -= dissipation;
+        exchanges.thermal += released + dissipation;
+        absorbed[destIndex] += units;
+    }
+    void soak() {
+        sandIndexDirty = true;
+        if (points[1].empty()) return;
+        indexSand();
+        absorbed.assign(points[1].size(), 0);
+        for (auto &water : points[0])
+            nearbyGrains(water.pos, [&](int i) {
+                const auto &grain = points[1][i];
+                if (water.pixels > 0 && grain.retained < poreCapacity(grain) && contact(water, grain))
+                    transfer(water, false, i, poreCapacity(grain));
+            });
+        points[0].erase(std::remove_if(points[0].begin(), points[0].end(),
+                                       [](const Marker &p) { return p.pixels == 0; }), points[0].end());
+        // A newly absorbed dose can leave its host on a later tick; this bounds
+        // the propagation speed independently of the order of the markers.
+        for (size_t i = 0; i < points[1].size(); ++i) {
+            auto &grain = points[1][i];
+            const int64_t mobile = grain.retained - absorbed[i];
+            if (mobile <= 0) continue;
+            const int64_t keep = grain.retained - std::min(mobile, std::max<int64_t>(1, poreCapacity(grain) / 16));
+            nearbyGrains(grain.pos, [&](int j) {
+                if (grain.retained <= keep || size_t(j) == i) return;
+                const auto &other = points[1][j];
+                const double gradient = saturation(grain) - saturation(other);
+                if (gradient <= 0. || !contact(grain, other)) return;
+                const int64_t equalize = int64_t(gradient /
+                            (1. / poreCapacity(grain) + 1. / poreCapacity(other)));
+                transfer(grain, true, j, std::min(equalize, grain.retained - keep));
+            });
+        }
+        sandIndexDirty = true;
+    }
+    uint8_t sandShade(int x, int y) const {
+        const Vec pos = domain.position(x, y);
+        const int k = domain.index(pos);
+        const auto &cell = sandCells[k];
+        if (cell.capacity && domain.rockFill(k) == 0 && domain.occupiedFraction(k) == 0)
+            return uint8_t(std::lround(255. * cell.retained / cell.capacity));
+        // A coarse cell can straddle a one-pixel wall. Only a visible sample may
+        // supply a wetness there, including around the edge of a rasterized grain.
+        double best = 2., local = 0.;
+        nearbyGrains(pos, [&](int i) {
+            const Marker &p = points[1][i];
+            const Vec gap = p.pos - pos;
+            const double rr = multi::dot(gap, gap);
+            if (rr < best && multi::visibleSegment(domain, pos, p.pos)) {
+                best = rr;
+                local = saturation(p);
+            }
+        });
+        return uint8_t(std::lround(255 * local));
+    }
     static double rho(int phase) { return phase ? 2.65 : 1.; }
     static double volume(const Marker &p) { return p.restVolume * std::exp(p.logVolume); }
     void addPoint(int phase, multi::Point base) {
@@ -128,8 +273,8 @@ class World {
                 apply(k, wx[i] * wy[j], Vec{gx[i] * wy[j], wx[i] * gy[j]});
             }
     }
-    static Vec frictionLimited(Vec shear, double pressure) {
-        const double magnitude = std::hypot(shear.x, shear.y), limit = sandFriction * pressure;
+    static Vec frictionLimited(Vec shear, double pressure, double cohesion) {
+        const double magnitude = std::hypot(shear.x, shear.y), limit = sandFriction * pressure + cohesion;
         return magnitude > limit ? shear * (limit / magnitude) : shear;
     }
     void constitutive(Marker &p, int phase) {
@@ -149,13 +294,15 @@ class World {
         const double turn = (a.yx - a.xy) * dt;
         const Vec rotated{p.deviator * std::cos(turn) - p.shear * std::sin(turn),
                           p.deviator * std::sin(turn) + p.shear * std::cos(turn)};
-        const Vec stored = frictionLimited(rotated + strainRate * (shearModulus * dt), pressure);
+        const double sat = saturation(p);
+        const double cohesion = .8 * sat * (1.25 - sat);
+        const Vec stored = frictionLimited(rotated + strainRate * (shearModulus * dt), pressure, cohesion);
         p.deviator = stored.x;
         p.shear = stored.y;
-        // Only deformation dissipates energy. Contacts cannot pull grains together
-        // or transmit shear above the friction cone, even during unloading.
+        // Contact is compressive. Liquid bridges add bounded shear strength to
+        // the friction cone, including while external pressure is unloading.
         const double contactPressure = std::max(0., pressure - sandBulkDamping * dilation);
-        const Vec contact = frictionLimited(stored + strainRate * sandShearDamping, contactPressure);
+        const Vec contact = frictionLimited(stored + strainRate * sandShearDamping, contactPressure, cohesion);
         p.stress = {contact.x - contactPressure, contact.y, contact.y, -contact.x - contactPressure};
         // Irreversible stress work (plastic yield and viscous contact). Elastic
         // strain energy is accounted for separately in the mechanical budget.
@@ -166,7 +313,7 @@ class World {
     void scatter() {
         std::fill(nodes.begin(), nodes.end(), Node{});
         for (const auto &p : points[1])
-            basis(p.pos, [&](int k, double w, Vec) { nodes[k].packing += w * p.mass / rho(1); });
+            basis(p.pos, [&](int k, double w, Vec) { nodes[k].packing += w * (p.retained ? p.pixels / domain.area : p.mass / rho(1)); });
         for (int phase = 0; phase < 2; ++phase)
             for (auto &p : points[phase]) {
                 double packing = 0.;
@@ -176,7 +323,7 @@ class World {
                 // it must not carry an elastic arch across a dilute falling stream.
                 if (phase && packing < .5) {
                     p.thermal += elastic(p, phase);
-                    p.restVolume = p.mass / rho(1);
+                    p.restVolume = p.retained ? p.pixels / domain.area : p.mass / rho(1);
                     p.logVolume = 0.;
                     p.deviator = 0.;
                     p.shear = 0.;
@@ -499,11 +646,60 @@ class World {
             }
         }
     }
+    // Quasistatic plane-strain indentation of the upper granular layer.
+    // The settlement profile (1-2u²) exp(-u²) integrates to zero across the
+    // sole and shoulders: material spreads outwards to form lateral ridges.
+    void indent(int first, int end, int y, double pressure, int direction) {
+        const double centre = (first + .5 * (end - first)) / domain.dx;
+        const double width = (end - first) / domain.dx;
+        const double radius = std::max(.85, .5 * width);
+        const double depth = std::max(1., std::min(3., radius));
+        const double head = std::min(1., width / (2 * radius)) * pressure * domain.ny;
+        const int west = domain.pixelX(centre - 2.5 * radius), east = domain.pixelX(centre + 2.5 * radius);
+        const int up = std::max(0, y - int(std::ceil(domain.dy)));
+        const int bottom = std::min(domain.height-1, y + int(std::ceil(3. * depth * domain.dy)));
+        const multi::SandContact contact(west, up, east+1, bottom+1, first, end, y,
+            [&](int x, int row) { return raster.material[row * domain.width + x]; });
+        for (size_t i = 0; i < points[1].size(); ++i) {
+            Marker &p = points[1][i];
+            const double u = (p.pos.x - centre) / radius, z = p.pos.y - (y + .5) / domain.dy;
+            if (std::abs(u) > 2.5 || z < -1. || z > 3. * depth) continue;
+            const int foot = std::clamp(domain.pixelX(p.pos.x), first, end - 1);
+            if (!contact.contains(domain.pixelX(p.pos.x), domain.pixelY(p.pos.y))) continue;
+            if (!multi::visibleSegment(domain, domain.position(foot, y), p.pos)) continue;
+            const double strength = 1. + .6 * saturation(p);
+            const double target = std::min(3., 1.25 * std::log1p(head / strength)) *
+                                  std::exp(-u*u - std::max(0., z) / depth);
+            // Plastic hardening travels with each material point. Repeating an
+            // unchanged static pressure can only approach its finite yield depth.
+            const double increment = std::min(.75, .65 * (target - compaction[i]));
+            if (increment <= 1.e-6) continue;
+            Vec displacement{increment * (u * std::min(1.5, radius / depth) + .12 * direction),
+                             increment * (1. - 2. * u * u)};
+            const Vec initial = p.pos;
+            multi::advect(domain, p.pos, displacement, 1.);
+            const Vec actual = p.pos - initial;
+            const double distance = multi::norm(actual);
+            if (distance == 0.) continue;
+            compaction[i] += increment;
+            // External work lifts the ridges and overcomes granular friction.
+            // A descending point releases its gravitational energy as heat.
+            const double potential = -p.mass * gravity * actual.y;
+            const double friction = p.mass * gravity * sandFriction * strength * distance;
+            const double work = std::max(0., potential) + friction;
+            const double heat = work - potential;
+            p.thermal += heat;
+            loadEnergy.external_work += work;
+            loadEnergy.potential += potential;
+            loadEnergy.thermal += heat;
+        }
+    }
 
   public:
     World(const SbxScene &s, const int *)
         : domain(s, 72, 42), nodes(domain.nx * domain.ny), previousPressure(nodes.size()),
-          neighbors(nodes.size()), solidNode(nodes.size()), raster(domain, s) {
+          neighbors(nodes.size()), solidNode(nodes.size()), raster(domain, s), wetting((s.interactions & SBX_ABSORPTION) != 0),
+          footprints((s.interactions & SBX_EMPREINTES) != 0) {
         updateWalls();
         for (int phase = 0; phase < 2; ++phase)
             for (const auto &p :
@@ -517,6 +713,7 @@ class World {
                 domain.projectOutside(p.pos);
         updateWalls();
         raster.updateGeometry(domain);
+        sandIndexDirty = true;
         dirty = true;
     }
     void wake(SbxContactEau c) {
@@ -524,6 +721,35 @@ class World {
         for (auto &p : points[0])
             p.velocity += wake.delta(p.pos, p.velocity);
         // Marker thermal energy is independent of externally supplied kinetic work.
+    }
+    SbxEnergieAppui sandLoadEnergy() const { return loadEnergy; }
+    int loadSand(const SbxAppuiSable *loads, int count) {
+        if (!footprints || !loads || count <= 0 || points[1].empty()) return 0;
+        refresh();
+        compaction.resize(points[1].size());
+        int accepted = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto &l = loads[i];
+            if (l.x0 < 0 || l.x1 > domain.width || l.x0 >= l.x1 || l.y < 0 || l.y >= domain.height ||
+                !std::isfinite(l.pression) || l.pression <= 0 || l.sens < -1 || l.sens > 1) continue;
+            bool supported = false;
+            auto carries = [&](int x) {
+                const int k = l.y * domain.width + x;
+                const int above = l.y ? raster.material[k - domain.width] : SBX_AIR;
+                return raster.material[k] == SBX_SABLE &&
+                       (above == SBX_AIR || above == SBX_EAU || above == SBX_CORPS);
+            };
+            for (int x = l.x0; x < l.x1;) {
+                if (!carries(x)) { ++x; continue; }
+                const int first = x++;
+                while (x < l.x1 && carries(x)) ++x;
+                indent(first, x, l.y, l.pression, l.sens);
+                supported = true;
+            }
+            accepted += supported;
+        }
+        if (accepted) { dirty = true; sandIndexDirty = true; }
+        return accepted;
     }
     void step() {
         // A settling grain opens gaps in the water quadrature. Leave an
@@ -549,11 +775,17 @@ class World {
             relaxLiquid();
         }
         balanceStep();
+        if (wetting) soak();
         dirty = true;
     }
     SbxPixel pixel(int x, int y) const {
         refresh();
-        return raster.inspect(domain, x, y);
+        auto p = raster.inspect(domain, x, y);
+        if (wetting && p.materiau == SBX_SABLE) {
+            indexSand();
+            p.saturation = sandShade(x, y);
+        }
+        return p;
     }
     void draw(uint8_t *out) const {
         refresh();
@@ -563,6 +795,7 @@ class World {
         if (mat != SBX_EAU && mat != SBX_SABLE)
             return;
         refresh();
+        if (mat == SBX_SABLE) sandIndexDirty = true;
         raster.deposit(domain, x, y, r, mat, [&](Vec pos, int count) {
             const int phase = mat == SBX_SABLE;
             addPoint(phase, multi::point(domain, pos, count, rho(phase), phase ? 220 : 180, gravity));
@@ -573,17 +806,42 @@ class World {
         for (const auto &p : points[material == SBX_SABLE])
             sample(p);
     }
+    SbxEauSable waterStorage() const {
+        SbxEauSable state{};
+        for (const auto &p : points[0]) state.libre += std::llround(p.pixels * multi::quantum);
+        for (const auto &p : points[1]) state.retenue += p.retained;
+        return state;
+    }
+    SbxEnergieMouillage wettingEnergy() const { return exchanges; }
+    void readSaturation(uint8_t *out) const {
+        if (!wetting) {
+            std::fill_n(out, domain.rock.size(), 0);
+            return;
+        }
+        refresh();
+        indexSand();
+        for (int y = 0; y < domain.height; ++y)
+            for (int x = 0; x < domain.width; ++x) {
+                const size_t i = size_t(y) * domain.width + x;
+                out[i] = raster.material[i] == SBX_SABLE ? sandShade(x, y) : 0;
+            }
+    }
     multi::Budget budget() const {
         multi::Budget b;
+        double surface = 0.;
         for (int f = 0; f < 2; ++f)
             for (const auto &p : points[f]) {
-                (f ? b.sand : b.water) += std::llround(p.mass * domain.area / rho(f) * multi::quantum);
+                (f ? b.sand : b.water) += std::llround(p.pixels * multi::quantum);
+                if (p.retained) {
+                    b.water += p.retained;
+                    surface += wettingEnergy(p.retained, poreCapacity(p));
+                }
                 b.kinetic += .5 * p.mass * multi::dot(p.velocity, p.velocity);
                 b.potential += p.mass * gravity * (domain.ny - p.pos.y);
                 b.elastic += elastic(p, f);
                 b.thermal += p.thermal;
             }
-        b.energy = b.thermal + b.kinetic + b.potential + b.elastic;
+        b.energy = b.thermal + b.kinetic + b.potential + b.elastic + surface;
         return b;
     }
 };

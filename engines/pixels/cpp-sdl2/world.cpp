@@ -1,4 +1,6 @@
 #include "world.hpp"
+#include "../../common/transport_pore.h"
+#include "../../common/appui_grains.h"
 
 #include <algorithm>
 #include <limits>
@@ -25,10 +27,11 @@ int preferredSide(int index, std::uint32_t tick) {
 
 } // namespace
 
-World::World(int width, int height)
+World::World(int width, int height, bool absorption, bool footprints)
     : width_(width), height_(height),
       materials_(checkedArea(width, height), Material::Air),
-      temperatures_(materials_.size()), humidity_(materials_.size()),
+      temperatures_(materials_.size()), humidity_(materials_.size()), water_(absorption || footprints ? materials_.size() : 0),
+      absorption_(absorption), footprints_(footprints),
       moved_(materials_.size()), active_(height, Span{width, -1}),
       pending_(active_), surfaceActivity_(height, SurfaceActivity::Resting) {}
 
@@ -45,7 +48,7 @@ Material World::at(int x, int y) const {
 
 State World::state(int x, int y) const {
     const auto cell = index(x, y);
-    return {temperatures_[cell], humidity_[cell]};
+    return {temperatures_[cell], humidity_[cell], water_.empty() ? WaterContent{} : water_[cell]};
 }
 
 void World::set(int x, int y, Material material, State state) {
@@ -53,21 +56,135 @@ void World::set(int x, int y, Material material, State state) {
     materials_[cell] = material;
     temperatures_[cell] = state.temperature;
     humidity_[cell] = state.humidity;
+    if (!water_.empty()) {
+        water_[cell] = state.water;
+        if (material == Material::Water && !state.water.amount)
+            water_[cell] = {waterUnit, state.temperature * waterUnit};
+        if (material == Material::Air || material == Material::Rock) water_[cell] = {};
+    }
     wake(x, y, x, y);
 }
 
-void World::wake(int minX, int minY, int maxX, int maxY) {
+std::int16_t World::localTemperature(int x, int y) const {
+    const int cell = index(x, y);
+    if (water_.empty()) return temperatures_[cell];
+    const auto& water = water_[cell];
+    if (materials_[cell] == Material::Water) return std::int16_t(water.heat / water.amount);
+    if (materials_[cell] != Material::Sand) return temperatures_[cell];
+    // Two units of dry sand mass per unit of water at equal volume. The dry
+    // grain and its pore water each keep their own sensible-heat inventory.
+    constexpr int dryMass = 2 * waterUnit;
+    const double temperature = (dryMass * temperatures_[cell] + water.heat + water.grainHeat) / (dryMass + water.amount);
+    return std::int16_t(std::clamp(temperature, -32768., 32767.));
+}
+
+std::uint8_t World::saturation(int cell) const {
+    if (water_.empty() || materials_[cell] != Material::Sand) return 0;
+    return std::uint8_t(water_[cell].amount * 255 / poreCapacity);
+}
+
+void World::saturations(std::uint8_t* result) const {
+    if (water_.empty()) { std::fill_n(result, materials_.size(), 0); return; }
+    for (std::size_t i = 0; i < materials_.size(); ++i) result[i] = saturation(int(i));
+}
+
+void World::waterStorage(std::int64_t& free, std::int64_t& retained) const {
+    retained = 0;
+    if (water_.empty()) {
+        free = std::int64_t(std::count(materials_.begin(), materials_.end(), Material::Water)) * waterUnit;
+        return;
+    }
+    free = 0;
+    for (std::size_t i = 0; i < materials_.size(); ++i) {
+        if (materials_[i] == Material::Sand) retained += water_[i].amount;
+        else if (materials_[i] == Material::Water) free += water_[i].amount;
+    }
+}
+
+void World::wake(int minX, int minY, int maxX, int maxY, bool freeSurface) {
     // A change can enable a move at either endpoint or any immediate neighbour.
     const int left = std::max(0, minX - 1);
     const int right = std::min(width_ - 1, maxX + 1);
     const int top = std::max(0, minY - 1);
     const int bottom = std::min(height_ - 1, maxY + 1);
     for (int row = top; row <= bottom; ++row) {
-        surfaceActivity_[row] = std::max(surfaceActivity_[row], SurfaceActivity::Changed);
+        if (freeSurface) surfaceActivity_[row] = std::max(surfaceActivity_[row], SurfaceActivity::Changed);
         auto& span = pending_[row];
         span.first = std::min(span.first, left);
         span.last = std::max(span.last, right);
     }
+}
+
+// The automaton advances sand at most one row per step. A wet grain carries
+// an impact velocity between those positions. For dry grains and free water
+// the existing contact model reads the direction of the last local hop.
+void World::arrival(int from, int to, bool imposed) {
+    if (water_.empty()) return;
+    const int dx = to % width_ - from % width_, dy = to / width_ - from / width_;
+    auto& w = water_[to];
+    if (materials_[to] == Material::Sand && w.amount) {
+        sbx_deplacer_eau_portee(w.amount,dx,dy,1.,tick_,imposed,&w.velocity,&w.inFlight,&w.grainHeat,&transport_);
+        return;
+    }
+    w.inFlight = 0;
+    w.velocity = {double((dx > 0) - (dx < 0)), double((dy > 0) - (dy < 0)), tick_};
+}
+
+bool World::bondedLedge(int cell, int dx, int y) const {
+    const int below=cell+width_;
+    return absorption_ && materials_[below]==Material::Sand &&
+           water_[cell].amount>=poreCapacity/4 && water_[below].amount>=poreCapacity/4 &&
+           (y+2==height_ || materials_[below+dx+width_]>=Material::Sand);
+}
+
+// A support must reach bedrock or the floor. A grain beneath a falling one
+// can have been delayed by a movement stamp or can still slide off a ledge.
+// This automaton has no subcell grain/grain catch-up collision.
+bool World::hasFixedSupport(int cell) const {
+    const int x=cell%width_;
+    for (int y=cell/width_; y+1<height_; ++y,cell+=width_) {
+        const int below=cell+width_;
+        if (materials_[below]<Material::Sand) return false;
+        for (int dx : {-1,1}) {
+            if (x+dx<0 || x+dx>=width_ || materials_[below+dx]>=Material::Sand) continue;
+            if (materials_[below]==Material::Rock && materials_[cell+dx]==Material::Rock) continue;
+            if (!bondedLedge(cell,dx,y)) return false;
+        }
+        if (materials_[below]==Material::Rock) return true;
+    }
+    return true;
+}
+
+int World::applySandLoads(const SbxAppuiSable* loads, int count, const SbxVolumesCellules* bodies, SbxCaseDeCorps occupied) {
+    if (!footprints_ || !loads || count <= 0) return 0;
+    const SbxLitGrains bed{this, width_, height_, 1., 2. * waterUnit,
+        [](void* p, int i) { return int(static_cast<World*>(p)->materials_[i]); },
+        [](void* p, int i) {
+            auto& w = *static_cast<World*>(p);
+            return double(w.water_[i].amount + (w.materials_[i] == Material::Sand ? 2 * waterUnit : 0));
+        },
+        [](void* p, int i) { return double(static_cast<World*>(p)->water_[i].amount) / poreCapacity; },
+        [](void* p, int i) { return unsigned(static_cast<World*>(p)->water_[i].packing); },
+        [](void* p, const int* path, int n) {
+            auto& w = *static_cast<World*>(p);
+            for (int k=n-1; k>0; --k) {
+                int a = path[k-1], b = path[k];
+                std::swap(w.materials_[a], w.materials_[b]);
+                std::swap(w.water_[a], w.water_[b]);
+                std::swap(w.humidity_[a], w.humidity_[b]);
+                std::swap(w.temperatures_[a], w.temperatures_[b]);
+            }
+            const int a = path[0], b = path[n-1];
+            w.wake(std::min(a%w.width_,b%w.width_), b/w.width_, std::max(a%w.width_,b%w.width_), a/w.width_);
+        },
+        [](void* p, int i, unsigned layer, double heat) {
+            auto& state = static_cast<World*>(p)->water_[i];
+            state.packing = std::max(state.packing,std::uint8_t(layer));
+            state.grainHeat += heat;
+        }, bodies, occupied};
+    int accepted = 0;
+    for (int i=0; i<count; ++i) accepted += sbx_appui_grains(&bed, loads[i], &loadEnergy_);
+    return accepted;
 }
 
 void World::exchange(int x, int y, int source, int dx, int dy) {
@@ -75,6 +192,11 @@ void World::exchange(int x, int y, int source, int dx, int dy) {
     std::swap(materials_[source], materials_[target]);
     std::swap(temperatures_[source], temperatures_[target]);
     std::swap(humidity_[source], humidity_[target]);
+    if (!water_.empty()) {
+        std::swap(water_[source], water_[target]);
+        arrival(source, target);
+        if (materials_[source] != Material::Air) arrival(target, source);
+    }
     // The particle that moved is done for this step. The cell it left stays
     // free when it now holds air: the particle above may fall into it in the
     // same step, so a body of water or sand falls as one piece instead of
@@ -224,6 +346,12 @@ void World::sink(int x, int y, int source, int dx) {
     materials_[target] = Material::Sand;
     std::swap(temperatures_[target], temperatures_[source]);
     std::swap(humidity_[target], humidity_[source]);
+    if (!water_.empty()) {
+        std::swap(water_[aside], water_[target]);
+        std::swap(water_[target], water_[source]);
+        arrival(target, aside);
+        arrival(source, target);
+    }
     materials_[source] = Material::Air;
     moved_[aside] = moved_[target] = moved_[source] = stamp_;
     changed_ = true;
@@ -232,13 +360,71 @@ void World::sink(int x, int y, int source, int dx) {
     surfaceActivity_[ay] = SurfaceActivity::Flowing;
 }
 
+// Transfer a known positive amount between two contacting cells. A water
+// parcel becomes air only after its last quantum has actually been removed.
+void World::takeWater(int x, int y, int source, int nx, int ny, int target, int amount) {
+    auto& from = water_[source];
+    auto& to = water_[target];
+    const bool freeSurface = materials_[source] == Material::Water || materials_[target] == Material::Water;
+    if (materials_[target] == Material::Sand) {
+        constexpr double gravity = 1.;  // lattice cell / gravity step squared
+        to.velocity = sbx_vitesse_pore(to.velocity, tick_);
+        const auto e = sbx_mouillage_contact(materials_[source] == Material::Water, from.amount, to.amount,
+                poreCapacity, amount, ny - y, gravity, sbx_vitesse_pore(from.velocity, tick_), &to.velocity);
+        to.grainHeat += e.thermal;
+        sbx_ajouter_mouillage(&wetting_, e);
+    }
+    const auto heat = std::int32_t(std::int64_t(from.heat) * amount / from.amount);
+    from.amount -= amount;
+    from.heat -= heat;
+    to.amount += amount;
+    to.heat += heat;
+    if (materials_[source] == Material::Water && !from.amount) {
+        materials_[source] = Material::Air;
+        temperatures_[source] = 0;
+        humidity_[source] = 0;
+    }
+    // Redistribution inside a bed can change a grain's cohesion; it need
+    // not restart the free-water surface or the communicating-vessels scan.
+    changed_ |= freeSurface;
+    wake(std::min(x, nx), std::min(y, ny), std::max(x, nx), std::max(y, ny), freeSurface);
+}
+
+void World::wetGrain(int x, int y, int grain) {
+    constexpr int rate = waterUnit / 32;
+    int budget = rate;
+    const int first = preferredSide(grain, tick_);
+    const int dx[] = {0, first, -first, 0}, dy[] = {-1, 0, 0, 1};
+    for (int face = 0; face < 4 && budget > 0; ++face) {
+        const int nx = x + dx[face], ny = y + dy[face];
+        if (nx < 0 || nx >= width_ || ny < 0 || ny >= height_) continue;
+        const int other = grain + dx[face] + dy[face] * width_;
+        const bool free = materials_[other] == Material::Water;
+        if (!free && materials_[other] != Material::Sand) continue;
+        const int amount = sbx_debit_pore(free, water_[other].amount, water_[grain].amount,
+                                          poreCapacity, y - ny, budget);
+        if (amount > 0) {
+            takeWater(nx, ny, other, x, y, grain, amount);
+            budget -= amount;
+        }
+    }
+}
+
 void World::update(int x, int y, int source) {
     const auto material = materials_[source];
     if (material == Material::Air || material == Material::Rock || moved_[source] == stamp_) {
         return;
     }
+    if (absorption_ && material == Material::Sand) wetGrain(x, y, source);
     if (y + 1 < height_) {
         const int below = source + width_;
+        if (absorption_ && material == Material::Water && materials_[below] == Material::Water) {
+            const int amount = std::min(int(water_[source].amount), waterUnit - water_[below].amount);
+            if (amount > 0) {
+                takeWater(x, y, source, x, y + 1, below, amount);
+                if (!water_[source].amount) return;
+            }
+        }
         if (materials_[below] < material && moved_[below] != stamp_) {
             if (material == Material::Sand && materials_[below] == Material::Water) sink(x, y, source, 0);
             else exchange(x, y, source, 0, 1);
@@ -252,11 +438,18 @@ void World::update(int x, int y, int source) {
             // Two touching wall corners seal a diagonal gap.
             if (materials_[below] == Material::Rock && materials_[source + dx] == Material::Rock) continue;
             if (materials_[below + dx] < material && moved_[below + dx] != stamp_) {
+                // A wet grain bonded to the wet grain directly under it can
+                // hold a one-cell ledge. A steeper face still avalanches.
+                if (material == Material::Sand && bondedLedge(source,dx,y)) continue;
                 if (material == Material::Sand && materials_[below + dx] == Material::Water) sink(x, y, source, dx);
                 else exchange(x, y, source, dx, 1);
                 return;
             }
         }
+    }
+    if (material == Material::Sand && !water_.empty() && water_[source].inFlight && hasFixedSupport(source)) {
+        auto& grain=water_[source];
+        sbx_arreter_eau_portee(grain.amount,&grain.velocity,&grain.inFlight,&grain.grainHeat,&transport_);
     }
 }
 

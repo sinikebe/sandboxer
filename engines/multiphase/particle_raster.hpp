@@ -199,12 +199,14 @@ class ParticleRaster {
         delta.assign(size_t(stride) * d.height, 0);
         score.resize(material.size());
         std::fill(heat[f].begin(), heat[f].end(), ThermalSample{});
-        std::vector<int> target(compartmentCount());
+        // A PIC marker may contain a fraction of a source pixel after water
+        // enters sand pores. Round once per connected compartment.
+        std::vector<double> target(compartmentCount());
         for (const auto &p : points) {
             const int id = compartment(d, p.pos);
             if (id < 0)
                 continue;
-            target[id] += int(p.pixels);
+            target[id] += p.pixels;
             splat(d, p);
             auto &t = heat[f][d.index(p.pos)];
             t.energy += thermal(p);
@@ -220,13 +222,13 @@ class ParticleRaster {
         }
         const int mat = f ? SBX_SABLE : SBX_EAU;
         if (regions.empty())
-            assign(d, mat, target[0], [&](auto visit) {
+            assign(d, mat, int(std::lround(target[0])), [&](auto visit) {
                 for (int i = int(material.size()) - 1; i >= 0; --i)
                     visit(i);
             });
         else
             for (size_t k = 0; k < regions.size(); ++k)
-                assign(d, mat, target[k], [&](auto visit) {
+                assign(d, mat, int(std::lround(target[k])), [&](auto visit) {
                     for (int i : regions[k])
                         visit(i);
                 });

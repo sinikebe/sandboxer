@@ -5,6 +5,8 @@
 # Tuyaux (issue #62) et grille (issue #63) : calcul entier, mêmes empreintes sur CPU et sur GPU.
 # Principal (issue #69) : mêmes empreintes que cpp-flux-tuile sans corps ; avec des corps (scènes
 # personnages et confluence), l'eau déplacée est cherchée près du corps et les empreintes diffèrent.
+# Le témoin principal sur Confluence 144 × 81 utilise les semelles du build 150 (cd17a55), graine 1.
+# Auparavant (5ddd8dd), les empreintes matériaux et état valaient 57facbd9 et 8a228738.
 # configuration	scène	largeur	hauteur	fils	scénario	pas	matériaux	état
 cpp-pixels	besoin	201	113	1	libre	400	b48c8e8b	14d092af
 cpp-pixels	chute	201	113	1	libre	400	43e2b2e8	fe568c49
@@ -1311,6 +1313,7 @@ pbf-particules	confluence	320	180	4	libre	400	0245f653	00000000
 pbf-particules	confluence	960	540	1	libre	400	2f45d28f	00000000
 pbf-particules	confluence	960	540	2	libre	400	2f45d28f	00000000
 pbf-particules	confluence	960	540	4	libre	400	2f45d28f	00000000
+principal	confluence	144	81	1	libre	400	fbe5cb1f	582f6f6a
 principal	confluence	201	113	1	libre	400	2e20f320	0a8b71a0
 principal	besoin	201	113	1	libre	400	f5203f53	4fdeda33
 principal	chute	201	113	1	libre	400	374e7dd0	d3033651

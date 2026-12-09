@@ -12,6 +12,15 @@ struct Node {
     Vec fluid{}, solid{}, mixed{}, gradient{};
 };
 
+// Native PIC markers can surrender a fraction of their original source
+// pixels to pores. Volumes stay on the integer 1/quantum lattice.
+struct WaterMarker {
+    Vec pos, velocity;
+    double pixels, mass, energy;
+    explicit WaterMarker(const multi::Point &p)
+        : pos(p.pos), velocity(p.velocity), pixels(double(p.pixels)), mass(p.mass), energy(p.energy) {}
+};
+
 class World {
     static constexpr double gravity = .035, dt = .22;
 
@@ -24,12 +33,26 @@ class World {
     b2World contacts;
     multi::Grains grains;
     multi::Emitter emitter;
-    std::vector<multi::Point> liquid;
+    std::vector<WaterMarker> liquid;
     std::vector<Node> nodes;
     std::vector<double> scratch, coefficient;
     mutable multi::ParticleRaster raster;
     mutable bool dirty = false, needsIndex = true;
     bool started = false;
+
+    void absorb() {
+        auto visible = [&](Vec a, Vec b) { return mesh.visible(a, b); };
+        grains.beginWetting(gravity, visible);
+        bool empty = false;
+        for (auto &water : liquid) {
+            const double radius = std::sqrt(water.pixels / (domain.area * multi::pi));
+            auto *grain = grains.touching(water.pos, radius, visible);
+            if (grain && grains.absorbParcel(*grain, water, water.velocity, water.pos, gravity)) empty = true;
+        }
+        if (empty)
+            liquid.erase(std::remove_if(liquid.begin(), liquid.end(),
+                                         [](const WaterMarker &water) { return !water.pixels; }), liquid.end());
+    }
 
     // Restrict each CIC basis function to the open pieces of its cell visible
     // from the marker. Renormalise both the weights and their derivatives.
@@ -155,7 +178,7 @@ class World {
                 const double wet = multi::unit(n.water / (n.porosity * mesh.patches[k].area));
                 const Vec velocity = velocityAt(g, pos);
                 const Vec slip = n.fluid - velocity;
-                const double radius = std::sqrt(g.pixels / (domain.area * multi::pi));
+                const double radius = std::sqrt((1. - g.compaction) * g.pixels / (domain.area * multi::pi));
                 const double drag =
                     wet * w * volume * (.18 + multi::norm(slip)) / (std::max(.08, radius) * n.porosity);
                 const Vec impulse = (slip * (dt * drag) - n.gradient * (dt * w * volume * wet)) /
@@ -205,8 +228,12 @@ class World {
   public:
     World(const SbxScene &s, const int *)
         : domain(s, 72, 42), mesh(domain, 0.), contacts({0, float(gravity)}),
-          grains(domain, contacts, s.graine, 0), liquid(multi::stratified(domain, s, SBX_EAU, 1., gravity)),
+          grains(domain, contacts, s.graine, 0, (s.interactions & SBX_ABSORPTION) != 0,
+                (s.interactions & SBX_EMPREINTES) != 0),
           nodes(mesh.size()), scratch(nodes.size()), coefficient(mesh.faces.size()), raster(domain, s) {
+        const auto initialWater = multi::stratified(domain, s, SBX_EAU, 1., gravity);
+        liquid.reserve(initialWater.size());
+        for (const auto &p : initialWater) liquid.emplace_back(p);
         if (domain.hasRock) {
             nearRock.resize(domain.initial.size());
             for (int k = 0; k < int(nearRock.size()); ++k)
@@ -246,6 +273,8 @@ class World {
         }
     }
     void step() {
+        grains.prepareLoads(gravity, dt);
+        if (grains.absorbs()) absorb();
         if (!liquid.empty()) {
             scatter();
             project();
@@ -265,6 +294,7 @@ class World {
             regularise();
         }
         contacts.Step(float(dt), 8, 3);
+        grains.finishLoads(dt);
         dirty = true;
         needsIndex = true;
         started = true;
@@ -277,8 +307,10 @@ class World {
                 grains.reindex();
                 needsIndex = false;
             }
-            if (const auto *a = grains.at(domain.position(x, y)))
+            if (const auto *a = grains.at(domain.position(x, y))) {
                 p.temperature = int16_t(std::clamp(a->temperature(gravity, domain.ny), -32768., 32767.));
+                p.saturation = a->saturation();
+            }
         }
         return p;
     }
@@ -292,7 +324,7 @@ class World {
         refresh();
         if (mat == SBX_EAU) {
             raster.deposit(domain, x, y, r, mat, [&](Vec pos, int count) {
-                liquid.push_back(multi::point(domain, pos, count, 1., 180, gravity));
+                liquid.emplace_back(multi::point(domain, pos, count, 1., 180, gravity));
             });
             return;
         }
@@ -316,10 +348,20 @@ class World {
             sample(p.pos, p.pixels);
     }
     template <class F> void visitSand(F sample) const { grains.visit(sample); }
+    SbxEauSable waterStorage() const {
+        SbxEauSable storage{0, grains.boundWater()};
+        for (const auto &p : liquid)
+            storage.libre += int64_t(std::llround(p.pixels * multi::quantum));
+        return storage;
+    }
+    void readSaturation(uint8_t *out) const { grains.readSaturation(out); }
+    SbxEnergieMouillage wettingEnergy() const { return grains.wettingEnergy(); }
+    int loadSand(const SbxAppuiSable *loads, int count) { return grains.loadSand(loads, count, gravity, dt); }
+    SbxEnergieAppui sandLoadEnergy() const { return grains.sandLoadEnergy(); }
     multi::Budget budget() const {
         multi::Budget b;
         for (const auto &p : liquid) {
-            b.water += p.pixels * multi::quantum;
+            b.water += int64_t(std::llround(p.pixels * multi::quantum));
             b.energy += p.energy;
         }
         grains.tally(b);

@@ -147,6 +147,9 @@ bool attendues(const std::vector<std::string>& ids, std::vector<Ligne>& lignes, 
         sbx::Configuration c;
         if (!sbx::lireConfiguration(id, c, &erreur)) return false;
         const int niveau = reglageNiveau(*c.moteur);
+        // À cette échelle, le pixel de semelle conservé depuis le build 150
+        // modifie l'eau déplacée par les personnages, même sans interaction.
+        if (id == "principal") lignes.push_back(Ligne{id, "confluence", "libre", 144, 81, 1, 400});
         for (const auto& t : tailles)
             for (int fils : {1, 2, 4})
                 for (const auto& def : sbx::scenes()) {

@@ -1,5 +1,5 @@
-// Coquille commune de l'application de test : fenêtre SDL2, sélecteur de
-// moteur et de scène, pinceau, vitesse, zoom, inspection d'un pixel, banc de
+// Coquille commune de l'application de test : fenêtre SDL2, choix des
+// interactions et de la scène, pinceau, vitesse, zoom, inspection d'un pixel, banc de
 // mesure. Elle part de implementations/demo/app.hpp et ne connaît les moteurs
 // que par l'interface SbxMoteur.
 #ifndef __ANDROID__
@@ -128,9 +128,19 @@ struct Palette {
     }
 };
 
+// Conserve les nuances du grain et de la hauteur. À saturation, le sable
+// réfléchit ici la moitié de la lumière du même sable sec.
+std::uint32_t couleurSable(std::uint32_t sec, std::uint8_t saturation) {
+    if (!saturation) return sec;
+    const int lumiere = 510 - saturation;
+    const auto canal = [&](int decalage) { return int((sec >> decalage) & 255) * lumiere / 510; };
+    return rgb(canal(16), canal(8), canal(0));
+}
+
 // Vue de dessus : la nuance du moteur assombrit la couleur du matériau (eau
 // profonde plus sombre, terrain haut plus clair).
-void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& nuances, int w, int h) {
+void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& nuances,
+                  const std::vector<std::uint8_t>& saturations, int w, int h, const sbx::Personnages& personnages) {
     static const int base[4][3] = {{150, 140, 120}, {70, 170, 215}, {226, 184, 120}, {110, 118, 114}};
     void* pixels = nullptr;
     int pitch = 0;
@@ -141,13 +151,16 @@ void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const s
             const std::size_t i = std::size_t(y) * w + x;
             const int* c = base[m[i] & 3];
             const int n = nuances[i];
-            out[x] = rgb(c[0] * n / 255, c[1] * n / 255, c[2] * n / 255);
+            const auto couleur = rgb(c[0] * n / 255, c[1] * n / 255, c[2] * n / 255);
+            out[x] = m[i] == SBX_SABLE && !saturations.empty() ? couleurSable(couleur, saturations[i]) : couleur;
         }
     }
+    dessinerPersonnages(pixels, pitch, w, h, personnages);
     SDL_UnlockTexture(tex);
 }
 
-void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w, int h, const Palette& pal, const sbx::Personnages& personnages) {
+void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& saturations,
+                   int w, int h, const Palette& pal, const sbx::Personnages& personnages) {
     void* pixels = nullptr;
     int pitch = 0;
     if (SDL_LockTexture(tex, nullptr, &pixels, &pitch) < 0) throw erreurSdl("Texture");
@@ -165,7 +178,8 @@ void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, int w,
             default: {
                 std::uint32_t bruit = graineLigne ^ (std::uint32_t(x) * 2246822519u);
                 bruit = (bruit ^ (bruit >> 16)) * 3266489917u;
-                out[x] = tons.sable[bruit >> 29];
+                const auto sec = tons.sable[bruit >> 29];
+                out[x] = saturations.empty() ? sec : couleurSable(sec, saturations[std::size_t(y) * w + x]);
             }
             }
         }
@@ -235,8 +249,8 @@ private:
         if (monde_) { moteurMonde_->detruire(monde_); monde_ = nullptr; }
         const auto& def = sbx::scenes()[std::size_t(scene_)];
         const sbx::Scene s = sbx::construireScene(def, largeur(), hauteur(), graine_);
-        const SbxScene contrat = s.contrat();
-        personnages_.charger(contrat);
+        const SbxScene contrat = s.contrat(interactions_);
+        personnages_.charger(contrat, &moteur());
         monde_ = config_.creer(contrat);
         moteurMonde_ = config_.moteur;
         avertissement_ = sbx::decrireIncompatibilites(moteur(), sbx::incompatibilites(s, moteur()));
@@ -246,7 +260,11 @@ private:
         };
         if (monde_ && !personnages_.placer(moteur(), monde_))
             avertir("VOLUME INDISPONIBLE POUR LES CORPS");
-        if (!s.parcours.empty() && !moteur().remuer_eau)
+        if (personnages_.decorSeulEnVueDeDessus())
+            avertir("VUE DE DESSUS / DECOR SANS PERSONNAGES");
+        else if (personnages_.parcoursEnPlan())
+            avertir("VUE DE DESSUS / PERSONNAGES EN PLAN, APPUIS SUR LE TERRAIN");
+        else if (!s.parcours.empty() && !moteur().remuer_eau)
             avertir("SILLAGE DES PERSONNAGES INDISPONIBLE SUR CE MOTEUR");
         if (!monde_) avertir(config_.nom() + " : CREATION IMPOSSIBLE A CETTE TAILLE");
         // Un réglage à chaud que le monde n'a pas pu prendre (GPU absent) revient
@@ -261,6 +279,7 @@ private:
                 signalerRefus(r, voulu);
             }
         materiaux_.assign(std::size_t(largeur()) * hauteur(), SBX_AIR);
+        saturations_.resize((contrat.interactions & SBX_ABSORPTION) && moteur().saturations_sable ? materiaux_.size() : 0);
         if (!texture_ || texW_ != largeur() || texH_ != hauteur()) {
             texture_.reset(SDL_CreateTexture(rendu_.get(), SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
                                              largeur(), hauteur()));
@@ -277,6 +296,11 @@ private:
         msParPas_ = 0;
         sale_ = true;
         peinture_ = false;
+    }
+
+    void basculerInteraction(unsigned regle) {
+        interactions_ ^= regle;
+        chargerScene();
     }
 
     void signalerRefus(const SbxReglage& r, int v) {
@@ -315,8 +339,6 @@ private:
         sbx::ProtocoleBanc p;
         p.largeur = largeur(); p.hauteur = hauteur(); p.graine = graine_;
         p.echauffement = 100; p.mesures = 300;
-        // Toutes les combinaisons de réglages, quel que soit le moteur affiché (issue #33).
-        p.matrice = true;
         banc_ = std::make_unique<sbx::Banc>(p);
         message_ = "MESURE EN COURS";
     }
@@ -350,11 +372,12 @@ private:
 
     sbx::Configuration config_;             // moteur et réglages choisis
     const SbxMoteur* moteurMonde_ = nullptr; // moteur qui a créé monde_
+    unsigned interactions_ = 0;
     int scene_, taille_;
     bool fumee_;
     std::uint32_t graine_ = 1;
     void* monde_ = nullptr;
-    std::vector<std::uint8_t> materiaux_, nuances_;
+    std::vector<std::uint8_t> materiaux_, nuances_, saturations_;
     sbx::Personnages personnages_;
     Camera camera_;
     int pinceau_ = SBX_SABLE, pinceauRayon_ = 2;
@@ -386,11 +409,12 @@ private:
     int echelle_ = 1, largeurFenetre_ = 0, hauteurFenetre_ = 0;
     SDL_Rect vue_{};
     Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, taille_b_, versions_, replier_;
+    Bouton absorption_, empreintes_;
     // Rangées des préréglages et des réglages : -1 selon la place (repliées dans
     // une petite fenêtre, issue #36), 0 repliées, 1 dépliées par l'utilisateur.
     int reglagesVisibles_ = -1;
     bool temoinEcrit_ = false, quitter_ = false;
-    std::vector<Bouton> moteurs_, prereglages_, reglages_, scenes_;
+    std::vector<Bouton> prereglages_, reglages_, scenes_;
     int ligneStatut_ = 0;
 };
 
@@ -434,13 +458,14 @@ void Coquille::disposer(int w, int h) {
     ralentir_.actif = lecture_.canSlowDown(); accelerer_.actif = lecture_.canSpeedUp();
     aLaLigne();
 
-    // Rangée 2 : moteurs (un par modèle physique)
-    moteurs_.resize(std::size_t(sbx_nb_moteurs));
-    for (int i = 0; i < sbx_nb_moteurs; ++i) {
-        bouton(moteurs_[i], sbx_moteurs[i]->nom);
-        moteurs_[i].choisi = sbx_moteurs[i] == config_.moteur;
-        placer(moteurs_[i]);
-    }
+    // Changer une règle recrée la scène avec la même graine.
+    auto interaction = [&](Bouton& b, const char* nom, unsigned regle) {
+        b.choisi = (interactions_ & regle) != 0;
+        bouton(b, std::string(nom) + (b.choisi ? " OUI" : " NON"));
+        placer(b);
+    };
+    interaction(absorption_, "ABSORPTION (A)", SBX_ABSORPTION);
+    interaction(empreintes_, "EMPREINTES (E)", SBX_EMPREINTES);
     // Rangées 3 et 4 : préréglages du moteur, puis un bouton par réglage (clic : valeur suivante).
     // Dans une petite fenêtre, elles se replient derrière le bouton « REGLAGES »
     // pour laisser la place à la scène.
@@ -535,16 +560,13 @@ void Coquille::cliquer(int x, int y) {
     else if (touche(eau_) && eau_.actif) pinceau_ = SBX_EAU;
     else if (touche(taille_b_)) { taille_ = (taille_ + 1) % int(std::size(tailles)); chargerScene(); }
     else if (touche(mesurer_)) lancerBanc();
+    else if (touche(absorption_)) basculerInteraction(SBX_ABSORPTION);
+    else if (touche(empreintes_)) basculerInteraction(SBX_EMPREINTES);
     else if (touche(replier_)) reglagesVisibles_ = replier_.choisi ? 0 : 1;
     else if (dans(vue_, x, y)) {
         peinture_ = true;
         if (monde_) { const auto p = camera_.pixel(vue_, x, y); moteur().deposer(monde_, p.x, p.y, pinceauRayon_, pinceau_); sale_ = true; }
     } else {
-        for (int i = 0; i < int(moteurs_.size()); ++i)
-            if (touche(moteurs_[i])) {
-                if (sbx_moteurs[i] != config_.moteur) { config_ = sbx::configurationDuPrereglage(*sbx_moteurs[i], 0); chargerScene(); }
-                return;
-            }
         for (int i = 0; i < int(prereglages_.size()); ++i)
             if (touche(prereglages_[i])) { config_ = sbx::configurationDuPrereglage(moteur(), i); chargerScene(); return; }
         for (int i = 0; i < int(reglages_.size()); ++i)
@@ -560,11 +582,12 @@ void Coquille::dessiner(int sx, int sy) {
     SDL_RenderClear(r);
     if (sale_ && monde_) {
         moteur().materiaux(monde_, materiaux_.data());
+        if (!saturations_.empty()) moteur().saturations_sable(monde_, saturations_.data());
         if (moteur().nuances) {
             nuances_.resize(materiaux_.size());
             moteur().nuances(monde_, nuances_.data());
-            dessinerCarte(texture_.get(), materiaux_, nuances_, largeur(), hauteur());
-        } else dessinerGrille(texture_.get(), materiaux_, largeur(), hauteur(), *palette_, personnages_);
+            dessinerCarte(texture_.get(), materiaux_, nuances_, saturations_, largeur(), hauteur(), personnages_);
+        } else dessinerGrille(texture_.get(), materiaux_, saturations_, largeur(), hauteur(), *palette_, personnages_);
         sale_ = false;
     }
     if (aPropos_) dessinerAPropos();
@@ -572,7 +595,8 @@ void Coquille::dessiner(int sx, int sy) {
 
     for (auto* b : {&pause_, &pasAPas_, &ralentir_, &accelerer_, &sable_, &eau_, &taille_b_, &mesurer_, &aProposB_})
         dessinerBouton(r, *b, e, b == &sable_ ? 0xe3b77a : b == &eau_ ? 0x71c6cc : 0x8ea89d);
-    for (auto& b : moteurs_) dessinerBouton(r, b, e, 0xe5bc80);
+    dessinerBouton(r, absorption_, e, 0x71c6cc);
+    dessinerBouton(r, empreintes_, e, 0xe3b77a);
     if (replier_.r.w) dessinerBouton(r, replier_, e, 0xc9b2e0);
     for (auto& b : prereglages_) dessinerBouton(r, b, e, 0xe5bc80);
     for (auto& b : reglages_) dessinerBouton(r, b, e, 0xc9b2e0);
@@ -581,7 +605,7 @@ void Coquille::dessiner(int sx, int sy) {
 
     // Ligne d'état : vitesse, pas, temps par pas, statistique du moteur, avertissement
     char ligne[256];
-    std::snprintf(ligne, sizeof ligne, "%s  VITESSE %s  PAS %ld  %.2f MS/PAS  FILS %d", enPause_ ? "PAUSE" : "SIMULATION",
+    std::snprintf(ligne, sizeof ligne, "%s  %s  VITESSE %s  PAS %ld  %.2f MS/PAS  FILS %d", moteur().nom, enPause_ ? "PAUSE" : "SIMULATION",
                   lecture_.label(), pas_, msParPas_, sbx_fils());
     std::string etat = ligne;
     if (monde_ && moteur().statistique) {
@@ -614,19 +638,28 @@ void Coquille::dessiner(int sx, int sy) {
 
     // Inspection du pixel sous le curseur
     const int hl = 7 * e + 8;
-    std::string inspection = "DEPOSER : CLIC   PAUSE : ESPACE   UN PAS : N   SCENE : R   NIVEAU : M   ZOOM : MOLETTE   VUE : 0";
-    if (monde_ && !aPropos_ && dans(vue_, sx, sy) && moteur().inspecter) {
+    std::string inspection = "DEPOSER : CLIC   PAUSE : ESPACE   UN PAS : N   RECOMMENCER : R   ZOOM : MOLETTE   VUE : 0";
+    if (!aPropos_ && (dans(absorption_.r, sx, sy) || dans(empreintes_.r, sx, sy))) {
+        inspection = "CHANGER UNE INTERACTION RELANCE LA SCENE AVEC LA MEME GRAINE";
+    } else if (monde_ && !aPropos_ && dans(vue_, sx, sy) && moteur().inspecter) {
         const auto p = camera_.pixel(vue_, sx, sy);
         SbxPixel px{};
         if (moteur().inspecter(monde_, p.x, p.y, &px)) {
             static constexpr std::array<const char*, 5> noms{"AIR", "EAU", "SABLE", "ROCHE", "CORPS"};
             const char* nom = px.materiau < noms.size() ? noms[px.materiau] : "?";
-            if (px.a_etat)
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  TEMPERATURE %d  HUMIDITE %u", nom, p.x, p.y,
-                              int(px.temperature), unsigned(px.humidite));
-            else
-                std::snprintf(ligne, sizeof ligne, "%s (%d, %d)  PAS D'ETAT LOCAL DANS CE MOTEUR", nom, p.x, p.y);
+            std::snprintf(ligne, sizeof ligne, "%s (%d, %d)", nom, p.x, p.y);
             inspection = ligne;
+            const bool sable = px.materiau == SBX_SABLE && !saturations_.empty();
+            if (sable) {
+                const unsigned pourcent = (100u * px.saturation + 127) / 255;
+                std::snprintf(ligne, sizeof ligne, "  SATURATION %u%%", pourcent);
+                inspection += ligne;
+            }
+            if (px.a_etat) {
+                std::snprintf(ligne, sizeof ligne, "  TEMPERATURE %d  HUMIDITE %u",
+                              int(px.temperature), unsigned(px.humidite));
+                inspection += ligne;
+            } else if (!sable) inspection += "  PAS D'ETAT LOCAL DANS CE MOTEUR";
         }
     }
     texte(r, 12, hauteurFenetre_ - 2 * hl, inspection, 0xbac9c5, e);
@@ -746,6 +779,8 @@ bool Coquille::image() {
             case SDLK_MINUS: case SDLK_KP_MINUS: lecture_.adjustSpeed(-1); break;
             case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS: lecture_.adjustSpeed(1); break;
             case SDLK_r: chargerScene(); pasDus = 0; break;
+            case SDLK_a: if (!aPropos_) { basculerInteraction(SBX_ABSORPTION); pasDus = 0; } break;
+            case SDLK_e: if (!aPropos_) { basculerInteraction(SBX_EMPREINTES); pasDus = 0; } break;
             case SDLK_m: if (monde_) reglageSuivant(); break;
             case SDLK_g:
                 for (int i = 0; monde_ && i < moteur().nb_reglages; ++i)
@@ -833,7 +868,6 @@ int main(int argc, char** argv) {
         if (a == "--smoke-test" || a == "--fumee") fumee = true;
         else if (a == "--a-propos") aPropos = true;
         else if (a == "--moteur" && v) {
-            // Un préréglage (cpp-vases), un moteur (margolus) ou moteur:reglage=valeur+reglage=valeur.
             std::string erreur;
             if (!sbx::lireConfiguration(v, config, &erreur)) { std::fprintf(stderr, "Moteur : %s\n", erreur.c_str()); return 2; }
             ++i;

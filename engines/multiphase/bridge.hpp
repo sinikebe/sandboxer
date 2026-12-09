@@ -62,6 +62,29 @@ template <class World, bool (World::*CanOccupy)(bool) const = nullptr,
     }
     static int64_t water(void *w) { return static_cast<World *>(w)->budget().water; }
     static int64_t sand(void *w) { return static_cast<World *>(w)->budget().sand; }
+    static int storage(void *w, SbxEauSable *out) {
+        if (!out) return 0;
+        *out = static_cast<World *>(w)->waterStorage();
+        return 1;
+    }
+    static void saturation(void *w, uint8_t *out) {
+        auto &world = *static_cast<World *>(w);
+        world.readSaturation(out);
+        for (int p : world.domain.displacement.volume.pixels()) out[p] = 0;
+    }
+    static int wettingEnergy(void *w, SbxEnergieMouillage *out) {
+        if (!out) return 0;
+        *out = static_cast<World *>(w)->wettingEnergy();
+        return 1;
+    }
+    static int loadSand(void *w, const SbxAppuiSable *loads, int count) {
+        return static_cast<World *>(w)->loadSand(loads, count);
+    }
+    static int sandLoadEnergy(void *w, SbxEnergieAppui *out) {
+        if (!out) return 0;
+        *out = static_cast<World *>(w)->sandLoadEnergy();
+        return 1;
+    }
     static SbxGrille grid(void *w) {
         const auto &domain = static_cast<World *>(w)->domain;
         return {domain.nx, domain.ny};

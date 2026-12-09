@@ -13,6 +13,7 @@
 #include "sbx_interne.h"
 
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -34,7 +35,8 @@ template <const SbxMoteur& M> struct Export {
         }
         const SbxScene scene{s->width, s->height, s->materials,
                              s->temperature ? s->temperature : temperature.data(),
-                             s->humidity ? s->humidity : humidity.data(), s->seed, nullptr, 0};
+                             s->humidity ? s->humidity : humidity.data(), s->seed, nullptr, 0,
+                             s->interactions & (SBX_SAND_ABSORPTION | SBX_SAND_FOOTPRINTS)};
         return static_cast<sbx_world*>(M.creer(&scene, values));
     }
     static void destroy(sbx_world* w) { M.detruire(w); }
@@ -47,7 +49,7 @@ template <const SbxMoteur& M> struct Export {
         if (!p) return 0;
         SbxPixel f{};
         const int r = M.inspecter(w, x, y, &f);
-        if (r) *p = sbx_pixel{f.materiau, f.a_etat, f.temperature, f.humidite};
+        if (r) *p = sbx_pixel{f.materiau, f.a_etat, f.temperature, f.humidite, f.saturation};
         return r;
     }
     static void statistics(sbx_world* w, char* text, int size) { M.statistique(w, text, size); }
@@ -71,6 +73,40 @@ template <const SbxMoteur& M> struct Export {
     static int occupy(sbx_world* w, const sbx_span* spans, int n) { return M.occuper(w, spans, n); }
     static int waterRelief(sbx_world* w) { return M.relief_eau(w); }
     static void readShades(sbx_world* w, std::uint8_t* out) { M.nuances(w, out); }
+    static int waterStorage(sbx_world* w, sbx_water_storage* out) {
+        SbxEauSable b{};
+        if (!w || !out || !M.bilan_eau_sable(w, &b)) return 0;
+        *out = {b.libre, b.retenue, b.unites_par_masse ? b.unites_par_masse : 1u};
+        return 1;
+    }
+    static void readSandSaturation(sbx_world* w, std::uint8_t* out) { M.saturations_sable(w, out); }
+    static int wettingEnergy(sbx_world* w, sbx_wetting_energy* out) {
+        return w && out && M.energie_mouillage(w, out);
+    }
+    static int applySandLoads(sbx_world* w, const sbx_sand_load* loads, int count) {
+        if (!w || !loads || count <= 0) return 0;
+        SbxAppuiSable batch[16];
+        int accepted = 0;
+        for (int i = 0; i < count;) {
+            int n = 0;
+            while (n < 16 && i < count) {
+                const auto& l = loads[i++];
+                if (l.x0 < 0 || l.x1 <= l.x0 || l.y < 0 || !std::isfinite(l.pressure) ||
+                    l.pressure <= 0 || l.pressure > SBX_MAX_SAND_LOAD_PRESSURE ||
+                    l.direction < -1 || l.direction > 1) continue;
+                batch[n++] = {l.x0, l.x1, l.y, l.pressure, l.direction};
+            }
+            if (n) accepted += M.appuyer_sable(w, batch, n);
+        }
+        return accepted;
+    }
+    static int sandLoadEnergy(sbx_world* w, sbx_sand_load_energy* out) {
+        return w && out && M.energie_appuis(w, out);
+    }
+
+    static int retainedTransportEnergy(sbx_world* w, sbx_retained_transport_energy* out) {
+        return w && out && M.energie_transport(w, out);
+    }
 
     struct Tables {
         std::vector<sbx_setting> settings;
@@ -111,6 +147,12 @@ template <const SbxMoteur& M> struct Export {
             e.occupy = M.occuper ? occupy : nullptr;
             e.water_relief = M.relief_eau ? waterRelief : nullptr;
             e.read_shades = M.nuances ? readShades : nullptr;
+            e.water_storage = M.bilan_eau_sable ? waterStorage : nullptr;
+            e.read_sand_saturation = M.saturations_sable ? readSandSaturation : nullptr;
+            e.wetting_energy = M.energie_mouillage ? wettingEnergy : nullptr;
+            e.retained_transport_energy = M.energie_transport ? retainedTransportEnergy : nullptr;
+            e.apply_sand_loads = M.appuyer_sable ? applySandLoads : nullptr;
+            e.sand_load_energy = M.energie_appuis ? sandLoadEnergy : nullptr;
         }
     };
     static const sbx_engine* get(std::uint32_t rules) {

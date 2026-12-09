@@ -57,6 +57,190 @@ void thinLayers() {
     conserved(world, initial);
 }
 
+void absorbedParticlesAndBrush() {
+    constexpr int w = 96, h = 64;
+    std::vector<uint8_t> grid(w * h, SBX_AIR);
+    for (int y = 0; y < h; ++y) {
+        grid[y * w + 62] = SBX_ROCHE;
+        if (y >= 42)
+            std::fill_n(grid.begin() + y * w, 62, SBX_SABLE);
+    }
+    SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1, nullptr, 0, SBX_ABSORPTION};
+    liquid::World world(scene, nullptr);
+    // The first native particle disappears into the bed while the rest stay
+    // behind the wall. Their payloads must follow LiquidFun's new indices.
+    world.add(43, 41, 0, SBX_EAU);
+    world.add(76, 20, 1, SBX_EAU);
+    const int isolatedParticles = world.waterParticleCount() - 1;
+    require(isolatedParticles > 0 && world.budget().water == 6 * multi::quantum, "gouttes initiales");
+    for (int drops = 1; drops <= 2; ++drops) {
+        if (drops == 2)
+            world.add(36, 34, 0, SBX_EAU);
+        const auto initial = world.budget();
+        for (int i = 0; i < 160; ++i) {
+            world.step();
+            conserved(world, initial);
+        }
+        const auto inventory = world.waterStorage();
+        require(inventory.libre == 5 * multi::quantum && inventory.retenue == drops * multi::quantum &&
+                    world.waterParticleCount() == isolatedParticles,
+                "chaque goutte versée dans le sable disparaît du solveur liquide après absorption");
+        double isolatedVolume = 0;
+        world.visitWater([&](int, multi::Vec p, double pixels) {
+            require(p.x * world.domain.dx > 62 && pixels > 0, "chaque paquet survivant garde son volume et son côté");
+            isolatedVolume += pixels;
+        });
+        require(isolatedVolume == 5, "volume libre derrière la cloison après chaque redépôt");
+    }
+}
+
+// Exercise the uptake used by all three rigid-grain solvers without stepping
+// gravity, drag or conductive contacts. Compare the public changes against the
+// native positions, masses, velocities, spin and sensible temperatures.
+void energyOfWetting() {
+    constexpr int w = 32, h = 32;
+    constexpr double gravity = 2., dose = .125, waterTemperature = 70.;
+    std::vector<uint8_t> grid(w * h, SBX_AIR);
+    SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1};
+    multi::Domain domain(scene, w, h);
+    b2World simulation({0, 0});
+    multi::Grains grains(domain, simulation, 1, 0, true);
+    grains.add(multi::point(domain, {10., 10.}, 16, multi::Grains::density, 25., gravity));
+    auto kinetic = [](const b2Body &body) {
+        const double inertia = body.GetInertia() - body.GetMass() * body.GetLocalCenter().LengthSquared();
+        return .5 * (body.GetMass() * double(body.GetLinearVelocity().LengthSquared()) +
+                     inertia * body.GetAngularVelocity() * body.GetAngularVelocity());
+    };
+    auto close = [](double a, double b) { return std::abs(a - b) < 3e-5; };
+    grains.beginWetting(gravity, [](multi::Vec, multi::Vec) { return true; });
+    grains.forEach([&](multi::Grain &grain) {
+        auto &body = *grain.body;
+        body.SetLinearVelocity({-1.f, .2f});
+        body.SetAngularVelocity(.8f);
+        grain.energy += kinetic(body);
+        const multi::Vec v{3., -.5};
+        const double y = body.GetWorldCenter().y;
+        auto parcel = [&](double sourceY) {
+            return liquid::Parcel{dose, dose, dose * (waterTemperature + gravity * (h - sourceY) +
+                                                       .5 * multi::dot(v, v))};
+        };
+        auto highLift = parcel(y + 2.);
+        require(!grains.absorbParcel(grain, highLift, v, {10., y + 2.}, gravity) &&
+                    highLift.mass == dose && grain.retained == 0,
+                "la chaleur et la vitesse de la goutte ne paient pas une remontée hors portée");
+        const double sourceY = y + .6;
+        auto water = parcel(sourceY);
+        const double beforeK = kinetic(body) + .5 * dose * multi::dot(v, v);
+        const double beforeMass = body.GetMass();
+        const double beforeU = dose * gravity * (y - sourceY); // zero potential at the initial grain centre
+        const double beforeHeat = grain.mass * grain.temperature(gravity, h) + dose * waterTemperature;
+        require(grains.absorbParcel(grain, water, v, {10., sourceY}, gravity) && water.mass == 0,
+                "la réserve interfaciale paie la remontée accessible");
+        const double dK = kinetic(body) - beforeK;
+        const double dU = body.GetMass() * gravity * (y - body.GetWorldCenter().y) - beforeU;
+        const double dHeat = grain.mass * grain.temperature(gravity, h) - beforeHeat;
+        const double dSurface = -1.5 * gravity * dose * (1. - .5 * dose / 4.);
+        const auto e = grains.wettingEnergy();
+        require(close(body.GetMass() - beforeMass, dose) && dU > 0 && dK < 0 && dHeat > 0 &&
+                    close(dSurface, grain.surfaceEnergy) &&
+                    close(e.kinetic, dK) && close(e.potential, dU) && close(e.thermal, dHeat) &&
+                    close(e.surface, dSurface) && close(dK + dU + dHeat + dSurface, 0),
+                "remontée, mélange en translation et rotation, énergie de surface et chaleur du sable");
+    });
+}
+
+// Isolate a loaded clod from gravity and neighbours. Measure its real fixture
+// area, kinetic energy and sensible heat. A second clod sees twice the width.
+void energyOfFootload() {
+    constexpr int w = 32, h = 32;
+    constexpr double dt = .1;
+    std::vector<uint8_t> grid(w * h, SBX_AIR);
+    SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1};
+    multi::Domain domain(scene, w, h);
+    auto measure = [&](int halfWidth) {
+        b2World simulation({0, 0});
+        multi::Grains grains(domain, simulation, 1, 0, true, true);
+        const auto *g = grains.paint({{8, 12, 16, 16}}, 0, 30.);
+        const auto area = [&] {
+            double result = 0;
+            for (auto *f = g->body->GetFixtureList(); f; f = f->GetNext()) {
+                b2MassData data;
+                f->GetShape()->ComputeMass(&data, 1);
+                result += data.mass;
+            }
+            return result;
+        };
+        const double startArea = area(), startMass = g->body->GetMass();
+        const auto startHeat = g->mass * g->temperature(0, h);
+        const SbxAppuiSable contact{12 - halfWidth, 12 + halfWidth, 12, .15f, 0};
+        const SbxAppuiSable air{contact.x0, contact.x1, 10, contact.pression, 0};
+        require(grains.loadSand(&air, 1, 1, dt) == 0 && grains.loadSand(&contact, 1, 1, dt) == 1,
+                "seule la charge au contact de l'agrégat agit");
+        require(grains.prepareLoads(1, dt), "la pression ferme des vides dans la géométrie native");
+        simulation.Step(float(dt), 8, 3);
+        grains.finishLoads(dt);
+        const auto u = g->body->GetLinearVelocity();
+        const double kinetic = .5 * g->body->GetMass() * b2Dot(u, u);
+        const double heat = g->mass * g->temperature(0, h) - startHeat;
+        const auto e = grains.sandLoadEnergy();
+        require(area() < startArea && g->body->GetMass() == startMass && u.y > 0 && heat > 0 &&
+                    std::abs(e.kinetic - kinetic) < 1e-5 && std::abs(e.thermal - heat) < 1e-5 &&
+                    std::abs(e.external_work - kinetic - heat) < 1e-5,
+                "le travail paie le mouvement et le tassement irréversible à masse constante");
+        const double compactArea = area();
+        grains.prepareLoads(1, dt);
+        simulation.Step(float(dt), 8, 3);
+        grains.finishLoads(dt);
+        require(area() == compactArea && grains.sandLoadEnergy().external_work == e.external_work,
+                "l'empreinte reste après retrait et la charge cesse de fournir du travail");
+        return double(u.y);
+    };
+    const double narrow = measure(2), wide = measure(4);
+    require(std::abs(wide - 2 * narrow) < 1e-6,
+            "doubler la largeur portante à pression égale double l'impulsion reçue");
+}
+
+void exposedFootload() {
+    constexpr int w = 96, h = 64, surface = 34, left = 43, end = 51, middle = (left + end) / 2;
+    enum Cover { rock, buried, halfRock, water, foot };
+    for (Cover cover : {rock, buried, halfRock, water, foot}) {
+        std::vector<uint8_t> grid(w * h, SBX_AIR);
+        std::fill(grid.begin() + surface * w, grid.end(), SBX_SABLE);
+        if (cover == rock || cover == halfRock || cover == water)
+            std::fill(grid.begin() + (surface - 1) * w + left,
+                      grid.begin() + (surface - 1) * w + (cover == halfRock ? middle : end),
+                      cover == water ? SBX_EAU : SBX_ROCHE);
+        SbxScene scene{w, h, grid.data(), nullptr, nullptr, 1, nullptr, 0, SBX_EMPREINTES};
+        liquid::World loaded(scene, nullptr), control(scene, nullptr);
+        if (cover == foot) {
+            const SbxBande sole{surface - 1, left, end, SBX_BANDE_MOBILE};
+            for (auto *world : {&loaded, &control})
+                require(multi::Bridge<liquid::World>::occupy(world, &sole, 1) &&
+                            world->domain.body((surface - 1) * w + middle),
+                        "le pied hôte occupe le pixel juste au-dessus du lit");
+        }
+        const SbxAppuiSable load{left, end, surface + (cover == buried ? 8 : 0), .18f, 0};
+        const bool accessible = cover != rock && cover != buried;
+        require(loaded.loadSand(&load, 1) == int(accessible),
+                "la roche et le lit enfoui interceptent l'appui, l'eau et le pied laissent le sable accessible");
+        if (cover == halfRock) {
+            const SbxAppuiSable exposed{middle, end, surface, load.pression, 0};
+            require(control.loadSand(&exposed, 1) == 1, "la moitié découverte reçoit l'appui");
+        }
+        advance(loaded, 8);
+        advance(control, 8);
+        const double work = loaded.sandLoadEnergy().external_work;
+        if (!accessible || cover == halfRock) {
+            std::vector<uint8_t> image(grid.size()), reference(grid.size());
+            loaded.draw(image.data());
+            control.draw(reference.data());
+            require(work == control.sandLoadEnergy().external_work && loaded.budget().energy == control.budget().energy &&
+                        image == reference, "une portion masquée ne produit ni travail ni variation du substrat");
+        }
+        if (accessible) require(work > 0, "une surface accessible reçoit du travail");
+    }
+}
+
 void dryPile() {
     const int w = 360, h = 180;
     std::vector<uint8_t> grid(w * h, SBX_AIR);
@@ -248,6 +432,10 @@ int main() {
     multi::verify<liquid::World>();
     weightedImpact();
     singlePixelBrush();
+    absorbedParticlesAndBrush();
+    energyOfWetting();
+    energyOfFootload();
+    exposedFootload();
     flatBed(96, 64, 32, 42);
     flatBed(1920, 1080, 540, 720);
     flatBed(144, 80, 60, 74); // Only three physical cells of sand, resting on the floor.

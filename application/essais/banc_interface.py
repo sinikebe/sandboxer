@@ -1,6 +1,7 @@
 """Vérifie le rapport copié par le bouton Mesurer dans une session X11 isolée."""
 import csv
 import itertools
+import math
 import os
 from pathlib import Path
 import re
@@ -8,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from interactions_interface import verifier_interactions
 
 
 def couples_attendus(banc):
@@ -19,10 +22,12 @@ def couples_attendus(banc):
         elif champs[0] == "reglage":
             _, moteur, reglage, _, *valeurs = champs
             dimensions[moteur].append([f"{reglage}={v}" for v in valeurs])
+    assert set(dimensions) == {"principal"}, dimensions
     return {
-        (" ".join((moteur, *valeurs)), "confluence")
+        (" ".join((moteur, *valeurs)), "confluence", mode)
         for moteur, axes in dimensions.items()
         for valeurs in itertools.product(*axes)
+        for mode in ("temoin", "absorption", "empreintes", "absorption+empreintes")
     }
 
 
@@ -34,14 +39,22 @@ def lignes(rapport):
 def empreintes(rapport, attendus):
     resultat = {}
     for ligne in lignes(rapport):
-        couple = (ligne["réglages"], ligne["scène"])
+        couple = (ligne["réglages"], ligne["scène"], ligne["interactions"])
         assert couple not in resultat, f"Ligne en double {couple}"
-        if ligne["réglages"].split()[0] == "tuyaux":
-            assert ligne["remarque"] == "CORPS NON PRIS EN CHARGE PAR CE MOTEUR", ligne
-            assert all(ligne[col] == "-" for col in ("médiane ms", "p95 ms", "moyenne ms", "empreinte")), ligne
-        else:
-            assert re.fullmatch(r"[0-9a-f]{8}", ligne["empreinte"]), ligne
-        resultat[couple] = (ligne["moteur"], ligne["empreinte"])
+        assert re.fullmatch(r"[0-9a-f]{8}", ligne["empreinte"]), ligne
+        debut, fin = (int(ligne[f"eau retenue {moment}"]) for moment in ("début", "fin"))
+        assert int(ligne["eau libre début"]) + debut == int(ligne["eau libre fin"]) + fin, ligne
+        actives = ligne["interactions"].split("+")
+        assert (fin > debut) == ("absorption" in actives), ligne
+        assert (int(ligne["segments d’appui"]) > 0) == ("empreintes" in actives), ligne
+        travail = float(ligne["travail des appuis"])
+        assert math.isfinite(travail) and ("empreintes" in actives or travail == 0), ligne
+        if "empreintes" in actives and travail == 0:
+            assert "travail net nul" in ligne["remarque"], ligne
+        energies = [float(ligne[f"Δ {forme}"]) for forme in ("pesanteur", "cinétique", "surface", "thermique")]
+        assert all(math.isfinite(e) for e in energies), ligne
+        assert (energies[2] < 0) == ("absorption" in ligne["interactions"]), ligne
+        resultat[couple] = (ligne["moteur"], ligne["empreinte"], ligne["eau retenue fin"], ligne["segments d’appui"])
     assert resultat.keys() == attendus, f"Couples manquants ou inattendus {resultat.keys() ^ attendus}"
     return resultat
 
@@ -56,10 +69,33 @@ def attendre_fichier(application, dossier, motif, delai=90):
         time.sleep(0.1)
 
 
+def lire_presse_papiers(application, fichier):
+    # SDL peut avoir enregistré le fichier avant que le serveur X11 ait reçu
+    # son changement de propriétaire de la sélection. Lire la vraie sélection.
+    fin = time.monotonic() + 10
+    probleme = "le presse-papiers est vide"
+    while (restant := fin - time.monotonic()) > 0:
+        if application.poll() is not None:
+            raise RuntimeError(f"L’application a quitté avec le code {application.returncode}")
+        try:
+            lecture = subprocess.run(
+                ["xclip", "-selection", "clipboard", "-target", "UTF8_STRING", "-out"],
+                capture_output=True, timeout=min(2, restant),
+            )
+        except subprocess.TimeoutExpired:
+            probleme = "le serveur X11 ne répond pas"
+        else:
+            if lecture.returncode == 0 and lecture.stdout and lecture.stdout == fichier.read_bytes():
+                return lecture.stdout.decode("utf-8")
+            probleme = lecture.stderr.decode(errors="replace").strip() or "le contenu diffère du rapport enregistré"
+        time.sleep(0.1)
+    raise TimeoutError(f"Lecture du rapport complet dans le presse-papiers impossible ({probleme})")
+
+
 def rapport_bouton(executable, dossier):
     application = subprocess.Popen(
         [executable, "--taille", "320X180", "--fils", "1", "--moteur",
-         "margolus:etat=non+tuiles=oui+surface=non+niveau=flux", "--scene", "personnages",
+         "principal", "--scene", "personnages",
          "--donnees", dossier, "--temoin", dossier / "pret"],
         env=dict(os.environ, SDL_VIDEODRIVER="x11", SDL_RENDER_DRIVER="software"),
         stdout=subprocess.DEVNULL,
@@ -69,11 +105,13 @@ def rapport_bouton(executable, dossier):
         fenetre = subprocess.check_output(
             ["xdotool", "search", "--onlyvisible", "--name", "^Sandboxer$"], text=True
         ).strip()
+        verifier_interactions(fenetre)
         # Centre du bouton Mesurer dans la fenêtre initiale de 1280 × 760.
         subprocess.run(["xdotool", "mousemove", "--window", fenetre, "695", "22", "click", "1"], check=True)
-        # La matrice entière prend environ 100 s en intégration continue depuis les moteurs tuyaux, grille et pbf.
-        attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=400)
-        return subprocess.check_output(["xclip", "-selection", "clipboard", "-out"], text=True, timeout=10)
+        # La mesure porte sur Confluence, même quand la scène Personnages est affichée.
+        attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=1800)
+        fichier, = (dossier / "rapports").glob("banc-*.txt")
+        return lire_presse_papiers(application, fichier)
     finally:
         application.terminate()
         application.wait(timeout=10)
@@ -92,25 +130,38 @@ def verifier(build):
     protocole = ["--largeur", "320", "--hauteur", "180", "--fils", "1", "--graine", "1",
                  "--echauffement", "100", "--mesures", "300"]
     attendus = couples_attendus(banc)
-    assert attendus
-    cli = subprocess.check_output([banc, "--matrice", *protocole], text=True)
+    cli = subprocess.check_output([banc, *protocole], text=True)
+    reference = empreintes(cli, attendus)
+    for options in (["--matrice"], ["--moteurs", "principal"]):
+        rapport = subprocess.check_output([banc, *options, *protocole], text=True)
+        assert empreintes(rapport, attendus) == reference
     with tempfile.TemporaryDirectory() as dossier:
         copie = rapport_bouton(executable, Path(dossier))
-    assert empreintes(cli, attendus) == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
+    assert reference == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
     print(f"{len(attendus)} couples distincts et les mêmes empreintes dans le presse-papiers et la CLI")
 
+    # Le tube en roche, sans sable, permet de distinguer un flux nul d’un bilan absent.
+    repos = subprocess.check_output(
+        [banc, "--scenes", "u-ferme", "--interactions", "absorption", *protocole,
+         "--largeur", "96", "--hauteur", "54"], text=True
+    )
+    ligne_repos, = lignes(repos)
+    assert ligne_repos["eau retenue début"] == ligne_repos["eau retenue fin"]
+    assert "Aucune variation de mouillage" in ligne_repos["remarque"], ligne_repos
+
     scenes = ["chute", "nuage", "confluence-temoin"]
-    choix = subprocess.check_output([banc, "--moteurs", "cpp-pixels", "--scenes", ",".join(scenes), *protocole], text=True)
+    choix = subprocess.check_output([banc, "--moteurs", "principal", "--interactions", "temoin", "--scenes", ",".join(scenes), *protocole], text=True)
     assert [ligne["scène"] for ligne in lignes(choix)] == scenes
 
-    for options in (["--matrice", "--moteurs", "cpp-pixels"], ["--matrice", "--scenes", ","]):
+    for options in (["--matrice", "--moteurs", "principal"], ["--matrice", "--scenes", ","]):
         essai = subprocess.run([banc, *options, *protocole], capture_output=True)
         assert essai.returncode == 2, options
-    inconnu = subprocess.run([banc, "--moteurs", "inconnu", *protocole], capture_output=True, text=True)
-    assert inconnu.returncode == 1
-    erreurs = lignes(inconnu.stdout)
-    assert [ligne["scène"] for ligne in erreurs] == ["confluence"], erreurs
-    assert all("CONFIGURATION INCONNUE" in ligne["remarque"] for ligne in erreurs), erreurs
+    for moteur in ("inconnu", "cpp-pixels"):
+        inconnu = subprocess.run([banc, "--moteurs", moteur, *protocole], capture_output=True, text=True)
+        assert inconnu.returncode == 1
+        erreurs = lignes(inconnu.stdout)
+        assert {(r["scène"], r["interactions"]) for r in erreurs} == {(s, m) for _, s, m in attendus}
+        assert all("CONFIGURATION INCONNUE" in r["remarque"] for r in erreurs), erreurs
 
 
 if __name__ == "__main__":

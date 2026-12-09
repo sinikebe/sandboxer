@@ -86,7 +86,7 @@ class World {
                     subtractGrain(k, shape);
             }
     }
-    void geometry() {
+    void geometry(bool advanceWetting = false) {
         for (int k = 0; k < grid.size(); ++k)
             pores[k].fill(grid.patches[k].area / layers);
         solid.forEach([&](const multi::Grain &grain) {
@@ -103,6 +103,7 @@ class World {
         }
         for (int k = 0; k < grid.size(); ++k)
             fluidState(k);
+        if (advanceWetting) absorb();
         // Integrate the water column along open vertical faces. The horizontal
         // Riemann solve can then see a dam's head without waiting for bulk
         // compression to travel to the bed. A dry gap cuts the column.
@@ -228,7 +229,7 @@ class World {
         const Vec pos = vector(a.body->GetWorldPoint(shape.m_centroid));
         // A clipped brush grain can wrap around a corner. Sample each convex
         // part on its own side, even when the body's centroid lies in rock.
-        const double total = a.pixels / domain.area;
+        const double total = (1. - a.compaction) * a.pixels / domain.area;
         const double volume =
             fixture.GetNext() || &fixture != a.body->GetFixtureList() ? Polygon(fixture).area() : total;
         const double diameter = 2 * std::sqrt(total / multi::pi);
@@ -249,8 +250,8 @@ class World {
             });
         });
     }
-    void couple(multi::Grain &a, const b2Fixture &fixture) {
-        // Integrate the pressure and drag on the grain's actual wetted boundary.
+    template <class Sample>
+    void wetBoundary(multi::Grain &a, const b2Fixture &fixture, Sample sample) {
         const Polygon shape(fixture);
         double perimeter = 0;
         for (int i = 0; i < shape.count; ++i)
@@ -278,24 +279,56 @@ class World {
                     }
                 if (internal)
                     continue;
-                const double m = mass(water[k].amount);
                 const auto &p = grid.patches[k];
                 const double surface = p.y1 - depth[k] * (p.y1 - p.y0);
                 if (marker.y * domain.dy < surface)
                     continue;
-                const Vec relative =
-                    water[k].momentum / m - vector(a.body->GetLinearVelocityFromWorldPoint(vector(point)));
-                // Normal form drag and tangential shear act on the wetted perimeter.
-                // The submerged share displaces water and receives Archimedes' force.
-                // A backward-Euler contact uses the reduced mass of the pair.
-                const double un = multi::dot(relative, normal);
-                const double drag = dt * arc * (.10 + std::abs(un));
-                const Vec slip = relative * .35 + normal * (.65 * un);
-                const Vec impulse = slip * (drag / (1 + drag * (1 / a.mass + 1 / m))) +
-                                    Vec{0, -dt * gravity * std::min(m, volume * arc / perimeter)};
-                exchange(a, k, impulse, point);
+                sample(k, point, normal, arc, volume * arc / perimeter);
             }
         }
+    }
+    void couple(multi::Grain &a, const b2Fixture &fixture) {
+        // Integrate the pressure and drag on the grain's actual wetted boundary.
+        wetBoundary(a, fixture, [&](int k, Vec point, Vec normal, double arc, double volumeShare) {
+            const double m = mass(water[k].amount);
+            const Vec relative =
+                water[k].momentum / m - vector(a.body->GetLinearVelocityFromWorldPoint(vector(point)));
+            // Normal form drag and tangential shear act on the wetted perimeter.
+            // The submerged share displaces water and receives Archimedes' force.
+            // A backward-Euler contact uses the reduced mass of the pair.
+            const double un = multi::dot(relative, normal);
+            const double drag = dt * arc * (.10 + std::abs(un));
+            const Vec slip = relative * .35 + normal * (.65 * un);
+            const Vec impulse = slip * (drag / (1 + drag * (1 / a.mass + 1 / m))) +
+                                Vec{0, -dt * gravity * std::min(m, volumeShare)};
+            exchange(a, k, impulse, point);
+        });
+    }
+    void absorb() {
+        solid.beginWetting(gravity, [&](Vec a, Vec b) { return grid.visible(a, b); });
+        solid.forEach([&](multi::Grain &g) {
+            if (!g.intakeLeft) return;
+            for (auto *f = g.body->GetFixtureList(); f; f = f->GetNext()) {
+                const Vec centre = multi::grainFixtureCentre(*f);
+                wetBoundary(g, *f, [&](int k, Vec point, Vec, double, double volumeShare) {
+                    // Integrate uptake over the wetted fraction of this grain.
+                    const auto rate = int64_t(std::ceil(volumeShare * domain.area * multi::quantum / 64.));
+                    auto &donor = water[k];
+                    const auto q = std::min({rate, g.intakeLeft, donor.amount});
+                    if (!q || !grid.visible(point, centre)) return;
+                    const double share = double(q) / donor.amount;
+                    const Vec momentum = donor.momentum * share;
+                    const double energy = donor.energy * share;
+                    const double dm = mass(q);
+                    if (!solid.absorbVolume(g, q, dm, energy, momentum / dm, grid.centreY(k), gravity))
+                        return;
+                    donor.amount -= q;
+                    donor.momentum -= momentum;
+                    donor.energy -= energy;
+                    fluidState(k);
+                });
+            }
+        });
     }
     void advanceFluid() {
         const int ticks = 1 << (grid.schedule.size() - 1);
@@ -366,7 +399,9 @@ class World {
         : domain(s, settings && settings[0] ? 48 : 112, settings && settings[0] ? 28 : 64),
           gravity(.055 * domain.ny / 27.), bulk(10. * (domain.ny / 27.) * (domain.ny / 27.)),
           maxSpeed(2. * domain.ny / 27.), averaged(settings && settings[0]), contacts({0, float(gravity)}),
-          solid(domain, contacts, s.graine, 0), grid(domain, dt * (std::sqrt(bulk) + maxSpeed)),
+          solid(domain, contacts, s.graine, 0, (s.interactions & SBX_ABSORPTION) != 0,
+                (s.interactions & SBX_EMPREINTES) != 0),
+          grid(domain, dt * (std::sqrt(bulk) + maxSpeed)),
           water(grid.size()), change(water.size()), pores(water.size()), open(water.size()),
           pressure(water.size()), hydrostatic(water.size()), liquidFraction(water.size()),
           depth(water.size()), speed(water.size()), cutGradient(averaged ? water.size() : 0) {
@@ -547,6 +582,7 @@ class World {
         water[k].energy += wake.work(u, du, m);
     }
     void step() {
+        if (solid.prepareLoads(gravity, dt)) geometry();
         if (!sourceMaterial.empty()) {
             std::vector<uint8_t>().swap(sourceMaterial);
             std::vector<int16_t>().swap(sourceTemperature);
@@ -561,8 +597,9 @@ class World {
         });
         advanceFluid();
         contacts.Step(float(dt), 8, 3);
+        solid.finishLoads(dt);
         needsIndex = true;
-        geometry();
+        geometry(solid.absorbs());
     }
     SbxPixel pixel(int x, int y) const {
         const size_t i = size_t(y) * domain.width + x;
@@ -576,7 +613,8 @@ class World {
         const Vec p = domain.position(x, y);
         indexGrains();
         if (const auto *a = solid.at(p))
-            return {SBX_SABLE, 1, int16_t(std::clamp(a->temperature(gravity, domain.ny), -32768., 32767.)), 0};
+            return {SBX_SABLE, 1, int16_t(std::clamp(a->temperature(gravity, domain.ny), -32768., 32767.)),
+                    0, a->saturation()};
         const int k = grid.at(x, y);
         if (water[k].amount && y + .5 >= surface(k)) {
             const double m = mass(water[k].amount);
@@ -648,6 +686,15 @@ class World {
             geometry();
     }
     template <class F> void visitSand(F sample) const { solid.visit(sample); }
+    SbxEauSable waterStorage() const {
+        SbxEauSable storage{0, solid.boundWater()};
+        for (const auto &w : water) storage.libre += w.amount;
+        return storage;
+    }
+    void readSaturation(uint8_t *out) const { solid.readSaturation(out); }
+    SbxEnergieMouillage wettingEnergy() const { return solid.wettingEnergy(); }
+    int loadSand(const SbxAppuiSable *loads, int count) { return solid.loadSand(loads, count, gravity, dt); }
+    SbxEnergieAppui sandLoadEnergy() const { return solid.sandLoadEnergy(); }
     template <class F> void visitFluid(F sample) const {
         for (int k = 0; k < grid.size(); ++k)
             sample(grid.patches[k], water[k].amount, open[k]);

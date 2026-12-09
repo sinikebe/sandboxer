@@ -31,7 +31,7 @@ extern "C" {
 
 /* Version of this contract. An engine built against another version must not
  * be used: check sbx_engine.abi_version before anything else. */
-#define SBX_ABI_VERSION 1
+#define SBX_ABI_VERSION 4
 
 /* Materials shared by all engines. */
 enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUNT = 4 };
@@ -39,6 +39,10 @@ enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUN
 #define SBX_BODY 4
 #define SBX_BIT(m) (1u << (m))
 #define SBX_ALL_MATERIALS (SBX_BIT(SBX_AIR) | SBX_BIT(SBX_WATER) | SBX_BIT(SBX_SAND) | SBX_BIT(SBX_ROCK))
+
+/* Bit mask fixed at world creation. Combine known bits with |. Zero selects
+ * the control. This ABI ignores unknown bits. Record the mask for replays. */
+enum { SBX_SAND_ABSORPTION = 1u, SBX_SAND_FOOTPRINTS = 2u };
 
 /* Initial content of a world. Arrays hold width * height values, row by row,
  * origin at the top left. temperature and humidity may be NULL. */
@@ -48,6 +52,7 @@ typedef struct sbx_scene {
     const int16_t *temperature;
     const uint8_t *humidity;
     uint32_t seed; /* seed of the engine's randomness */
+    unsigned interactions;
 } sbx_scene;
 
 typedef struct sbx_pixel {
@@ -55,7 +60,59 @@ typedef struct sbx_pixel {
     int has_state; /* 1 when the engine carries a local state (temperature, humidity) */
     int16_t temperature;
     uint8_t humidity;
+    uint8_t sand_saturation; /* fraction of sand pore capacity filled, 0..255 */
 } sbx_pixel;
+
+/* Quantities share an integer storage unit. Where water_mass is available,
+ * free_water + retained_water == units_per_water_mass * water_mass(world).
+ * In a closed world the sum is constant. Retained water travels with sand.
+ * In the principal and Margolus engines, both water_mass and water_storage
+ * use 64 units per full water pixel. Without SBX_SAND_ABSORPTION all water
+ * is free, in the same units. */
+typedef struct sbx_water_storage {
+    int64_t free_water, retained_water;
+    uint32_t units_per_water_mass;
+} sbx_water_storage;
+
+/* Signed energy changes due to wetting since world creation, in one native
+ * energy unit per engine. Negative surface energy is released by filling dry
+ * pores. Excludes exchanges caused by other solver steps and external work. */
+typedef struct sbx_wetting_energy {
+    double potential, kinetic, surface, thermal;
+} sbx_wetting_energy;
+
+/* Mechanical transport of water already retained in sand, in native energy
+ * units. Changes since world creation exclude sorption. carrier_work is work
+ * received from the grain skeleton, external_work from prescribed motion.
+ * During isolated free fall the rise in kinetic energy offsets the loss in
+ * potential energy. Irreversible contact can turn it into heat. In the
+ * Pipes column model the moving bed also carries the free water above it,
+ * so this ledger includes the change in height of that water. */
+typedef struct sbx_retained_transport_energy {
+    double potential, kinetic, thermal, carrier_work, external_work;
+} sbx_retained_transport_energy;
+
+/* A host body's load on sand for one step. [x0, x1) covers the supporting
+ * pixels on row y. In a side view this is the ground just under the feet.
+ * In a top view the load acts down the columns. Pressure is the mean normal
+ * load per covered pixel, relative to the weight per pixel of a full-height
+ * column of dry sand. A landing includes its impulse averaged over the step.
+ * Acceptable pressure is finite and in (0, SBX_MAX_SAND_LOAD_PRESSURE].
+ * Each out-of-range segment is ignored before it can affect the terrain or
+ * its energy. Direction is -1, 0 or +1 along the x axis. */
+#define SBX_MAX_SAND_LOAD_PRESSURE 1024.0f
+typedef struct sbx_sand_load {
+    int x0, x1, y;
+    float pressure;
+    int direction;
+} sbx_sand_load;
+
+/* Work received by the terrain and the signed changes it caused. Each
+ * engine uses one native unit for all six fields. Loads on rigid, motionless
+ * supports do no work. Totals start at zero when the world is created. */
+typedef struct sbx_sand_load_energy {
+    double external_work, potential, kinetic, elastic, surface, thermal;
+} sbx_sand_load_energy;
 
 /* One row of the footprint of the host's bodies: x0 included, x1 excluded.
  * Only the union of the spans takes up room. */
@@ -106,8 +163,9 @@ typedef struct sbx_world sbx_world;
 
 typedef struct sbx_engine {
     uint32_t abi_version;   /* SBX_ABI_VERSION the engine was built with */
-    uint32_t rules_version; /* grows whenever the engine's physical rule changes: worlds
-                               and replays are only comparable for the same value */
+    uint32_t rules_version; /* engine-specific revision of the physical rules, including
+                               optional ones. Replay with the same id, rules_version,
+                               settings, interaction mask, initial scene/seed and inputs. */
     const char *id;         /* stable identifier ("principal", "lbm"...) */
     const char *name;       /* display name */
     unsigned capabilities;
@@ -152,6 +210,23 @@ typedef struct sbx_engine {
     /* Shade of each pixel (width * height bytes, 255 = plain material colour,
      * less = darker), to show a height or a depth. */
     void (*read_shades)(sbx_world *world, uint8_t *out);
+    /* water_storage and the three energy queries below return 1 for a valid
+     * measurement (including zero), 0 on failure (including NULL world/out).
+     * Read out only on success. A NULL function pointer means the engine
+     * does not expose that measurement. Energies share a native unit within
+     * each engine. A disabled interaction contributes zero to its ledger. */
+    int (*water_storage)(sbx_world *world, sbx_water_storage *out);
+    /* One saturation byte per visible pixel, zero outside sand or when
+     * SBX_SAND_ABSORPTION is disabled. A full pore volume reads as 255. */
+    void (*read_sand_saturation)(sbx_world *world, uint8_t *out);
+    int (*wetting_energy)(sbx_world *world, sbx_wetting_energy *out);
+    /* Returns the number of segments supported by sand. An invalid segment
+     * or a world created without SBX_SAND_FOOTPRINTS contributes zero. */
+    int (*apply_sand_loads)(sbx_world *world, const sbx_sand_load *loads, int count);
+    int (*sand_load_energy)(sbx_world *world, sbx_sand_load_energy *out);
+    /* Optional ledger for models that transport bound water separately from
+     * the dry grains. Other models include its mass in their native dynamics. */
+    int (*retained_transport_energy)(sbx_world *world, sbx_retained_transport_energy *out);
 } sbx_engine;
 
 /* Worker threads used by the engines of this process (OpenMP when available,

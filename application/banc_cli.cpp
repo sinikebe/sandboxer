@@ -1,13 +1,14 @@
 // Banc de mesure en ligne de commande, sans fenêtre (utilisable en CI).
 //   sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000]
-//                  [--scenes confluence] [--moteurs config,config | --matrice] [--fils N] [--graine 1] [--liste]
-// Sans --moteurs : tous les préréglages (les anciens identifiants de moteurs).
-// --matrice : toutes les combinaisons de réglages de tous les moteurs. Une
-// configuration s'écrit comme un préréglage (claude-pression) ou
-// moteur:reglage=valeur+reglage=valeur (margolus:etat=oui+niveau=flux).
+//                  [--scenes confluence] [--moteurs config,config | --matrice]
+//                  [--interactions temoin,absorption,empreintes,absorption+empreintes]
+//                  [--fils N] [--graine 1] [--liste]
+// Par défaut, le moteur principal est mesuré sans interaction puis avec chaque
+// combinaison. --matrice conserve cette sélection et --interactions la filtre.
 // Échec (code 1) si une mesure échoue ou si une ligne attendue manque.
 #include "banc.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +24,7 @@ static std::vector<std::string> decouper(const char* t) {
 
 int main(int argc, char** argv) {
     sbx::ProtocoleBanc p;
+    bool matrice = false;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
@@ -40,6 +42,7 @@ int main(int argc, char** argv) {
                 }
             }
             for (const auto& c : sbx::matrice()) std::printf("combinaison %s\n", c.id().c_str());
+            for (const auto& mode : sbx::modesBanc()) std::printf("interaction %s\n", mode.nom.c_str());
             for (const auto& s : sbx::scenes()) std::printf("scene %s\n", s.id);
             for (const auto& s : sbx::scenes()) if (s.temoin) std::printf("scene %s\n", s.temoin->id);
             return 0;
@@ -50,17 +53,34 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--mesures")) entier(p.mesures);
         else if (!std::strcmp(a, "--graine")) { int g = 1; entier(g); p.graine = std::uint32_t(g); }
         else if (!std::strcmp(a, "--fils")) { int n = 0; entier(n); sbx_fixer_fils(n); }
+        else if (!std::strcmp(a, "--interactions") && v) {
+            const auto noms = decouper(v);
+            if (noms.empty()) { std::fputs("--interactions attend une liste non vide\n", stderr); return 2; }
+            const auto& modes = sbx::modesBanc();
+            for (const auto& nom : noms) {
+                const auto mode = std::find_if(modes.begin(), modes.end(),
+                    [&](const sbx::ModeInteraction& m) { return nom == m.nom; });
+                if (mode == modes.end()) {
+                    std::fprintf(stderr, "Interaction inconnue : %s\n", nom.c_str()); return 2;
+                }
+                if (std::find(p.interactions.begin(), p.interactions.end(), mode->masque) != p.interactions.end()) {
+                    std::fprintf(stderr, "Interaction deja selectionnee : %s\n", nom.c_str()); return 2;
+                }
+                p.interactions.push_back(mode->masque);
+            }
+            ++i;
+        }
         else if ((!std::strcmp(a, "--scenes") || !std::strcmp(a, "--moteurs")) && v) {
             auto& selection = !std::strcmp(a, "--scenes") ? p.scenes : p.moteurs;
             selection = decouper(v);
             if (selection.empty()) { std::fprintf(stderr, "%s attend une liste non vide\n", a); return 2; }
             ++i;
         }
-        else if (!std::strcmp(a, "--matrice")) p.matrice = true;
+        else if (!std::strcmp(a, "--matrice")) matrice = true;
         else { std::fprintf(stderr, "Option inconnue : %s\n", a); return 2; }
     }
-    if (p.matrice && !p.moteurs.empty()) {
-        std::fprintf(stderr, "--matrice mesure tous les moteurs et ne peut pas être combiné avec --moteurs\n");
+    if (matrice && !p.moteurs.empty()) {
+        std::fprintf(stderr, "--matrice et --moteurs sont deux sélections exclusives\n");
         return 2;
     }
     sbx::Banc banc(p);

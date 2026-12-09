@@ -17,8 +17,8 @@ std::uint32_t mix(std::uint32_t cell, std::uint32_t pass) {
 
 } // namespace
 
-World::World(int width, int height)
-    : gravity_(width, height), parent_(cells().size(), -1), depth_(cells().size()), seen_(cells().size()) {
+World::World(int width, int height, bool absorption, bool footprints)
+    : gravity_(width, height, absorption, footprints), parent_(cells().size(), -1), depth_(cells().size()), seen_(cells().size()) {
     queue_.resize(cells().size());
     rows_.resize(cells().size());
 }
@@ -30,6 +30,10 @@ void World::moveSheet(int donor, int air) {
     std::swap(g.materials_[donor], g.materials_[air]);
     std::swap(g.temperatures_[donor], g.temperatures_[air]);
     std::swap(g.humidity_[donor], g.humidity_[air]);
+    if (!g.water_.empty()) {
+        std::swap(g.water_[donor], g.water_[air]);
+        g.arrival(donor, air);
+    }
     g.wake(donor % w, donor / w, donor % w, donor / w);
     g.wake(air % w, air / w, air % w, air / w);
     lastPathLength_ = 1;
@@ -71,12 +75,17 @@ bool World::moveChain(int donor, int from, int air) {
     for (auto it = path_.rbegin(); it != path_.rend(); ++it) {
         g.temperatures_[target] = g.temperatures_[*it];
         g.humidity_[target] = g.humidity_[*it];
+        if (!g.water_.empty()) {
+            g.water_[target] = g.water_[*it];
+            g.arrival(*it, target);
+        }
         target = *it;
     }
     g.materials_[air] = Material::Water;
     g.materials_[donor] = Material::Air;
     g.temperatures_[donor] = airTemperature;
     g.humidity_[donor] = airHumidity;
+    if (!g.water_.empty()) g.water_[donor] = {};
     g.wake(donor % w, donor / w, donor % w, donor / w);
     g.wake(air % w, air / w, air % w, air / w);
     // The new water cell joins the tree; the donor leaves it. The cells that
