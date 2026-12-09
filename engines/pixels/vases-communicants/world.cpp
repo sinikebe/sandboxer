@@ -17,8 +17,8 @@ std::uint32_t mix(std::uint32_t cell, std::uint32_t pass) {
 
 } // namespace
 
-World::World(int width, int height, bool absorption)
-    : gravity_(width, height, absorption), parent_(cells().size(), -1), depth_(cells().size()), seen_(cells().size()) {
+World::World(int width, int height, bool absorption, bool footprints)
+    : gravity_(width, height, absorption, footprints), parent_(cells().size(), -1), depth_(cells().size()), seen_(cells().size()) {
     queue_.resize(cells().size());
     rows_.resize(cells().size());
 }

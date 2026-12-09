@@ -4,6 +4,7 @@
 extern "C" {
 #endif
 typedef struct SbxVolumesCellules SbxVolumesCellules;
+typedef int (*SbxCaseDeCorps)(const SbxVolumesCellules *volumes, int pixel);
 /* indice = y * largeur + x ; echanger transporte tout l'état du matériau. */
 typedef struct {
     int (*lire)(void *, int);

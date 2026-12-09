@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../common/mouillage_cellule.h"
+#include "../../common/volumes_cellules.h"
 
 #include <cstdint>
 #include <vector>
@@ -20,6 +21,7 @@ struct WaterContent {
     double grainHeat = 0.;  // contact heat on the solid matrix
     SbxVitessePore velocity{};
     std::uint8_t inFlight = 0;
+    std::uint8_t packing = 0;
 };
 
 struct State {
@@ -30,7 +32,7 @@ struct State {
 
 class World {
 public:
-    World(int width, int height, bool absorption = false);
+    World(int width, int height, bool absorption = false, bool footprints = false);
     static constexpr int waterUnit = 256, poreCapacity = waterUnit / 4;
     int width() const { return width_; }
     int height() const { return height_; }
@@ -45,6 +47,9 @@ public:
     const sbx_wetting_energy& wettingEnergy() const { return wetting_; }
     const sbx_retained_transport_energy& transportEnergy() const { return transport_; }
     void arrival(int from, int to, bool imposed = false);
+    int applySandLoads(const SbxAppuiSable* loads, int count, const SbxVolumesCellules* bodies = nullptr,
+                       SbxCaseDeCorps occupied = nullptr);
+    const SbxEnergieAppui& loadEnergy() const { return loadEnergy_; }
     // A subsequent solver can reserve cells already exchanged by gravity.
     bool copyLastMoveMask(std::vector<std::uint8_t>& mask) const;
     // True when the last step moved at least one particle.
@@ -76,7 +81,9 @@ private:
     std::vector<Material> materials_;
     std::vector<std::int16_t> temperatures_;
     std::vector<std::uint8_t> humidity_;
-    std::vector<WaterContent> water_;  // allocated only for the absorption rule
+    std::vector<WaterContent> water_;  // optional local water, heat and soil state
+    bool absorption_, footprints_;
+    SbxEnergieAppui loadEnergy_{};
     sbx_wetting_energy wetting_{};
     sbx_retained_transport_energy transport_{};
     std::vector<std::uint8_t> moved_;

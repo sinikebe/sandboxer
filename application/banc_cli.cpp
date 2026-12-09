@@ -1,6 +1,7 @@
 // Banc de mesure en ligne de commande, sans fenêtre (utilisable en CI).
 //   sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000]
-//                  [--scenes confluence] [--moteurs config,config | --matrice] [--interactions temoin,absorption]
+//                  [--scenes confluence] [--moteurs config,config | --matrice]
+//                  [--interactions temoin,absorption,empreintes,absorption+empreintes]
 //                  [--fils N] [--graine 1] [--liste]
 // Sans --moteurs : tous les préréglages (les anciens identifiants de moteurs).
 // --matrice : toutes les combinaisons de réglages de tous les moteurs. Une
@@ -58,6 +59,8 @@ int main(int argc, char** argv) {
             for (const auto& nom : noms) {
                 unsigned mode = 0;
                 if (nom == "absorption") mode = SBX_ABSORPTION;
+                else if (nom == "empreintes") mode = SBX_EMPREINTES;
+                else if (nom == "absorption+empreintes") mode = SBX_ABSORPTION | SBX_EMPREINTES;
                 else if (nom != "temoin") { std::fprintf(stderr, "Interaction inconnue : %s\n", nom.c_str()); return 2; }
                 if (std::find(p.interactions.begin(), p.interactions.end(), mode) != p.interactions.end()) {
                     std::fprintf(stderr, "Interaction deja selectionnee : %s\n", nom.c_str()); return 2;

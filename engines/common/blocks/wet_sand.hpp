@@ -12,6 +12,24 @@
 
 namespace sbx::blocks {
 
+// The cell rules transport all stacks in exactly the same order as material.
+template<class Parcel>
+inline void permuteParcels(std::vector<Parcel>& parcels, int k, int stride, unsigned permutation) {
+    const Parcel old[] = {parcels[k], parcels[k + 1], parcels[k + stride], parcels[k + stride + 1]};
+    parcels[k] = old[permutation & 3];
+    parcels[k + 1] = old[(permutation >> 2) & 3];
+    parcels[k + stride] = old[(permutation >> 4) & 3];
+    parcels[k + stride + 1] = old[permutation >> 6];
+}
+
+template<class Parcel>
+inline void lowerJetParcels(std::vector<Parcel>& parcels, int water, int destination, int top, int stride) {
+    const Parcel air = parcels[destination];
+    parcels[destination] = parcels[water];
+    for (int k = water; k > top; k -= stride) parcels[k] = parcels[k - stride];
+    parcels[top] = air;
+}
+
 // A free water pixel holds 64 quanta. A sand pixel can bind 16 of them in
 // its pores. Both wet sand and partially filled free pixels keep their exact
 // parcel when a block, a body, a surface pass or the brush moves matter.
@@ -199,13 +217,15 @@ public:
     // Capillary contact with a supporting grain can hold a slope. A grain
     // with an empty space below still falls. The middle of the saturation
     // range binds most strongly; at saturation a bridge holds less readily.
+    static int bridgeStrength(int amount) { return std::min(2 * amount, 3 * Capacity / 2 - amount); }
+    int cohesion(int k) const { return active() ? bridgeStrength(parcels_[k].amount) : 0; }
+
     unsigned bonds(int k, int stride, unsigned materials, unsigned draw) const {
         unsigned bonds = 0;
         for (int x = 0; x < 2; ++x) {
             if (((materials >> (2 * x)) & 0x33u) != (SABLE | SABLE << 4)) continue;
             const int amount = std::max(parcels_[k + x].amount, parcels_[k + stride + x].amount);
-            const int strength = std::min(2 * amount, 3 * Capacity / 2 - amount);
-            if (int(draw) < strength) bonds |= 1u << x;
+            if (int(draw) < bridgeStrength(amount)) bonds |= 1u << x;
         }
         return bonds;
     }
@@ -237,15 +257,9 @@ public:
             if (((materials >> (2*src)) & 3u) == SABLE && src != d)
                 moveBound(cells[src], cells[d], d/2 - src/2, false, region);
         }
-        const Parcel old[] = {parcels_[k], parcels_[k + 1], parcels_[k + stride], parcels_[k + stride + 1]};
-        parcels_[k] = old[permutation & 3];
-        parcels_[k + 1] = old[(permutation >> 2) & 3];
-        parcels_[k + stride] = old[(permutation >> 4) & 3];
-        parcels_[k + stride + 1] = old[permutation >> 6];
+        permuteParcels(parcels_, k, stride, permutation);
     }
-
     void swap(int a, int b) { if (active()) std::swap(parcels_[a], parcels_[b]); }
-
     void imposedSwap(int a, int b, int materialA, int materialB, int stride) {
         if (!active()) return;
         const int down = b/stride - a/stride;
@@ -257,10 +271,12 @@ public:
     void lowerJet(int water, int destination, int top, int stride) {
         if (!active()) return;
         for (int k = water - stride; k >= top; k -= stride) moveBound(k, k+stride, 1, false, 0);
-        const Parcel air = parcels_[destination];
-        parcels_[destination] = parcels_[water];
-        for (int k = water; k > top; k -= stride) parcels_[k] = parcels_[k - stride];
-        parcels_[top] = air;
+        lowerJetParcels(parcels_, water, destination, top, stride);
+    }
+
+    int quantityAt(int material, int k) const {
+        if (material != EAU && material != SABLE) return 0;
+        return active() ? int(parcels_[k].amount) : (material == EAU ? Full : 0);
     }
 
     std::uint8_t saturation(int material, int k) const {
@@ -269,14 +285,15 @@ public:
 
     std::int64_t sensibleHeat(int k) const { return parcels_[k].sensible; }
 
-    std::int16_t temperature(int material, int k, std::int16_t native) const {
-        if (!active() || !parcels_[k].amount) return native;
+    std::int16_t temperature(int material, int k, std::int16_t native, double extraHeat = 0.) const {
+        const int n = active() ? parcels_[k].amount : 0;
+        if (!n && (material != SABLE || extraHeat == 0.)) return native;
         // The skeleton and retained water carry separate heat. Only the
         // displayed mixture temperature is rounded and limited to the ABI.
         const int skeleton = material == SABLE ? Full : 0;
-        const auto t = (sensibleHeat(k) + skeleton * int(native)) / (skeleton + parcels_[k].amount);
-        return std::int16_t(std::clamp<std::int64_t>(t, std::numeric_limits<std::int16_t>::min(),
-                                                       std::numeric_limits<std::int16_t>::max()));
+        const auto heat = double(n ? sensibleHeat(k) : 0) + skeleton * int(native) + extraHeat;
+        return std::int16_t(std::clamp(heat / (skeleton + n), double(std::numeric_limits<std::int16_t>::min()),
+                                                              double(std::numeric_limits<std::int16_t>::max())));
     }
 
     SbxEauSable water(const grille& g) const {

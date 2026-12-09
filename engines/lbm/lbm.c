@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "lbm.h"
+#include "appui.h"
 #include "sbx_interne.h"
 #include "volumes_cellules.h"
 
@@ -53,6 +54,10 @@ static void *creer(const SbxScene *sc, const int *valeurs) {
     /* Ce moteur ne dépose que du sable. Sans eau initiale le monde reste sec. */
     if (m->pret && (sc->interactions & SBX_ABSORPTION) && memchr(c, SBX_EAU, n)) {
         m->pret = lbm_active_pores(&m->s);
+    }
+    if (m->pret && (sc->interactions & SBX_EMPREINTES)) {
+        m->pret = lbm_active_thermique(&m->s);
+        m->s.empreintes = 1;
     }
     if (m->pret) {
         lbm_charge(&m->s, c);
@@ -111,7 +116,7 @@ static int inspecter(void *p, int x, int y, SbxPixel *px) {
     px->a_etat = 0; px->temperature = 0; px->humidite = 0;
     if (S->thermique && t == SABLE_L) {
         px->a_etat = 1;
-        px->temperature = (int16_t)fmin(32767., S->thermique[i].chaleur / (2. * UN + S->pores[i]));
+        px->temperature = (int16_t)fmin(32767., S->thermique[i].chaleur / (2. * UN + (S->pores ? S->pores[i] : 0)));
     }
     px->saturation = saturation(S, i);
     return 1;
@@ -137,8 +142,8 @@ static void echanger_volume(void *p, int de, int vers) {
     s->m[b] = s->m[a];
     s->rho[b] = s->rho[a];
     s->eps[b] = s->eps[a];
-    if (s->pores) {
-        s->pores[b] = s->pores[a]; s->pores[a] = 0;
+    if (s->pores) { s->pores[b] = s->pores[a]; s->pores[a] = 0; }
+    if (s->thermique) {
         s->thermique[b] = s->thermique[a];
         memset(&s->thermique[a], 0, sizeof *s->thermique);
         if (s->t[b] == SABLE_L) {
@@ -214,6 +219,15 @@ static int energie_mouillage(void *p, SbxEnergieMouillage *out) {
     *out = ((monde *)p)->s.energie_mouillage;
     return 1;
 }
+static int appuyer_sable(void *p, const SbxAppuiSable *appuis, int n) {
+    monde *m = (monde*)p;
+    return lbm_appuis(&m->s,appuis,n,m->volumes);
+}
+static int energie_appuis(void *p, SbxEnergieAppui *out) {
+    if (!out) return 0;
+    *out = ((monde*)p)->s.energie_appuis;
+    return 1;
+}
 static int energie_transport(void *p, SbxEnergieTransport *out) {
     if (!out) return 0;
     *out = lbm_energie_transport(&((monde *)p)->s);
@@ -243,5 +257,5 @@ const SbxMoteur sbx_moteur_lbm = {
     SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "gravite 0.054 / hauteur ; cadence : 1, 2 ou 4 pas d eau par pas ; viscosite : tau 0.6, 1.0, 2.0 ; eau au repos non calculee",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masse_eau, NULL, NULL, remuer, occuper,
-    NULL, NULL, bilan_eau_sable, saturations_sable, energie_mouillage, energie_transport
+    NULL, NULL, bilan_eau_sable, saturations_sable, energie_mouillage, appuyer_sable, energie_appuis, energie_transport
 };

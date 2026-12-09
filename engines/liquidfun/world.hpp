@@ -250,7 +250,8 @@ class World {
   public:
     World(const SbxScene &s, const int *)
         : domain(s, 72, 42), rock(domain), simulation({0, float(gravity)}),
-          sand(domain, simulation, s.graine, particleDiameter(domain), (s.interactions & SBX_ABSORPTION) != 0), field(domain),
+          sand(domain, simulation, s.graine, particleDiameter(domain), (s.interactions & SBX_ABSORPTION) != 0,
+                (s.interactions & SBX_EMPREINTES) != 0), field(domain),
           dilute(domain.initial.size()) {
         sand.addWalls(rock);
         std::vector<multi::Point> water;
@@ -306,9 +307,11 @@ class World {
         }
     }
     void step() {
+        sand.prepareLoads(gravity, dt);
         if (sand.absorbs()) absorb();
         // Three fluid iterations keep hydrostatic compression bounded in a deep bed.
         simulation.Step(float(dt), 6, 3, 3);
+        sand.finishLoads(dt);
         conductHeat();
         dirty = true;
     }
@@ -395,6 +398,8 @@ class World {
     }
     void readSaturation(uint8_t *out) const { sand.readSaturation(out); }
     SbxEnergieMouillage wettingEnergy() const { return sand.wettingEnergy(); }
+    int loadSand(const SbxAppuiSable *loads, int count) { return sand.loadSand(loads, count, gravity, dt); }
+    SbxEnergieAppui sandLoadEnergy() const { return sand.sandLoadEnergy(); }
     multi::Budget budget() const {
         multi::Budget b;
         sand.tally(b);

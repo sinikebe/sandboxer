@@ -1,5 +1,6 @@
 #include "world.hpp"
 #include "../../common/transport_pore.h"
+#include "../../common/appui_grains.h"
 
 #include <algorithm>
 #include <limits>
@@ -26,10 +27,11 @@ int preferredSide(int index, std::uint32_t tick) {
 
 } // namespace
 
-World::World(int width, int height, bool absorption)
+World::World(int width, int height, bool absorption, bool footprints)
     : width_(width), height_(height),
       materials_(checkedArea(width, height), Material::Air),
-      temperatures_(materials_.size()), humidity_(materials_.size()), water_(absorption ? materials_.size() : 0),
+      temperatures_(materials_.size()), humidity_(materials_.size()), water_(absorption || footprints ? materials_.size() : 0),
+      absorption_(absorption), footprints_(footprints),
       moved_(materials_.size()), active_(height, Span{width, -1}),
       pending_(active_), surfaceActivity_(height, SurfaceActivity::Resting) {}
 
@@ -130,7 +132,7 @@ void World::arrival(int from, int to, bool imposed) {
 
 bool World::bondedLedge(int cell, int dx, int y) const {
     const int below=cell+width_;
-    return !water_.empty() && materials_[below]==Material::Sand &&
+    return absorption_ && materials_[below]==Material::Sand &&
            water_[cell].amount>=poreCapacity/4 && water_[below].amount>=poreCapacity/4 &&
            (y+2==height_ || materials_[below+dx+width_]>=Material::Sand);
 }
@@ -151,6 +153,38 @@ bool World::hasFixedSupport(int cell) const {
         if (materials_[below]==Material::Rock) return true;
     }
     return true;
+}
+
+int World::applySandLoads(const SbxAppuiSable* loads, int count, const SbxVolumesCellules* bodies, SbxCaseDeCorps occupied) {
+    if (!footprints_ || !loads || count <= 0) return 0;
+    const SbxLitGrains bed{this, width_, height_, 1., 2. * waterUnit,
+        [](void* p, int i) { return int(static_cast<World*>(p)->materials_[i]); },
+        [](void* p, int i) {
+            auto& w = *static_cast<World*>(p);
+            return double(w.water_[i].amount + (w.materials_[i] == Material::Sand ? 2 * waterUnit : 0));
+        },
+        [](void* p, int i) { return double(static_cast<World*>(p)->water_[i].amount) / poreCapacity; },
+        [](void* p, int i) { return unsigned(static_cast<World*>(p)->water_[i].packing); },
+        [](void* p, const int* path, int n) {
+            auto& w = *static_cast<World*>(p);
+            for (int k=n-1; k>0; --k) {
+                int a = path[k-1], b = path[k];
+                std::swap(w.materials_[a], w.materials_[b]);
+                std::swap(w.water_[a], w.water_[b]);
+                std::swap(w.humidity_[a], w.humidity_[b]);
+                std::swap(w.temperatures_[a], w.temperatures_[b]);
+            }
+            const int a = path[0], b = path[n-1];
+            w.wake(std::min(a%w.width_,b%w.width_), b/w.width_, std::max(a%w.width_,b%w.width_), a/w.width_);
+        },
+        [](void* p, int i, unsigned layer, double heat) {
+            auto& state = static_cast<World*>(p)->water_[i];
+            state.packing = std::max(state.packing,std::uint8_t(layer));
+            state.grainHeat += heat;
+        }, bodies, occupied};
+    int accepted = 0;
+    for (int i=0; i<count; ++i) accepted += sbx_appui_grains(&bed, loads[i], &loadEnergy_);
+    return accepted;
 }
 
 void World::exchange(int x, int y, int source, int dx, int dy) {
@@ -381,10 +415,10 @@ void World::update(int x, int y, int source) {
     if (material == Material::Air || material == Material::Rock || moved_[source] == stamp_) {
         return;
     }
-    if (!water_.empty() && material == Material::Sand) wetGrain(x, y, source);
+    if (absorption_ && material == Material::Sand) wetGrain(x, y, source);
     if (y + 1 < height_) {
         const int below = source + width_;
-        if (!water_.empty() && material == Material::Water && materials_[below] == Material::Water) {
+        if (absorption_ && material == Material::Water && materials_[below] == Material::Water) {
             const int amount = std::min(int(water_[source].amount), waterUnit - water_[below].amount);
             if (amount > 0) {
                 takeWater(x, y, source, x, y + 1, below, amount);

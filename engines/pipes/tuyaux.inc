@@ -33,13 +33,6 @@ int pousser(ivec4 amont, ivec4 aval, int debit) {
     return clamp(debit, -aval.y * 16, amont.y * 16);
 }
 
-// Passe 1 : débit des tuyaux de gauche (x) et du haut (y) de la maille.
-ivec4 passeDebits(ivec2 p) {
-    ivec4 moi = terrain(p);
-    ivec4 f = tuyaux(p);
-    return ivec4(pousser(terrain(p + ivec2(-1, 0)), moi, f.x), pousser(terrain(p + ivec2(0, -1)), moi, f.y), 0, 0);
-}
-
 // Fraction (sur 1024) de ses débits sortants qu'une maille peut honorer : elle
 // ne donne pas plus d'eau qu'elle n'en a.
 // Sur CPU, la fraction est calculée une fois par maille et gardée (plus un)
@@ -106,6 +99,21 @@ ivec2 poresEmportes(ivec4 m, int avant, int volume) {
 // conservent leurs quatre sorties simultanées. Un contact humide utilise la
 // face appariée du pas, afin de borner son travail sur deux colonnes réelles.
 int glisserSec(ivec4 a, ivec4 b) { return a.w == 0 && b.w == 0 ? glisser(a,b) : 0; }
+// F.w enregistre 1 + la hauteur minimale du sable qui n'a pas quitté
+// la colonne depuis le dernier appui. Un sable entrant simultanément par
+// une autre face ne reconstitue pas la couche qui vient d'être érodée.
+ivec4 passeDebits(ivec2 p) {
+    ivec4 moi = terrain(p);
+    ivec4 f = tuyaux(p);
+    int assise = f.w;
+    if (assise > 0) {
+        int reste = moi.x - glisserSec(moi,terrain(p+ivec2(-1,0))) - glisserSec(moi,terrain(p+ivec2(1,0)))
+                          - glisserSec(moi,terrain(p+ivec2(0,-1))) - glisserSec(moi,terrain(p+ivec2(0,1)));
+        assise = min(assise,reste+1);
+    }
+    return ivec4(pousser(terrain(p+ivec2(-1,0)),moi,f.x),pousser(terrain(p+ivec2(0,-1)),moi,f.y),0,assise);
+}
+
 ivec4 passeHauteurs(ivec2 p) {
     ivec4 moi = terrain(p);
     if (moi.z == MUR) return moi;
@@ -224,7 +232,8 @@ ivec4 passeFreinPores(ivec2 p) {
     ivec4 f = tuyaux(p);
     int fx = freinerFace(f.x > 0 ? p + ivec2(-1,0) : p, f.x);
     int fy = freinerFace(f.y > 0 ? p + ivec2(0,-1) : p, f.y);
-    return ivec4(fx, fy, f.z, f.w);
+    int assise = f.w > 0 ? min(f.w, texelFetch(N,p,0).x + 1) : 0;
+    return ivec4(fx, fy, f.z, assise);
 }
 // Pour un gain du débit de 5/16, l'énergie cinétique de chaque conduite
 // en demi-unités de hauteur est Q²/80 (Q a quatre bits fractionnaires).

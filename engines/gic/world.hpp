@@ -178,7 +178,7 @@ class World {
                 const double wet = multi::unit(n.water / (n.porosity * mesh.patches[k].area));
                 const Vec velocity = velocityAt(g, pos);
                 const Vec slip = n.fluid - velocity;
-                const double radius = std::sqrt(g.pixels / (domain.area * multi::pi));
+                const double radius = std::sqrt((1. - g.compaction) * g.pixels / (domain.area * multi::pi));
                 const double drag =
                     wet * w * volume * (.18 + multi::norm(slip)) / (std::max(.08, radius) * n.porosity);
                 const Vec impulse = (slip * (dt * drag) - n.gradient * (dt * w * volume * wet)) /
@@ -228,7 +228,8 @@ class World {
   public:
     World(const SbxScene &s, const int *)
         : domain(s, 72, 42), mesh(domain, 0.), contacts({0, float(gravity)}),
-          grains(domain, contacts, s.graine, 0, (s.interactions & SBX_ABSORPTION) != 0),
+          grains(domain, contacts, s.graine, 0, (s.interactions & SBX_ABSORPTION) != 0,
+                (s.interactions & SBX_EMPREINTES) != 0),
           nodes(mesh.size()), scratch(nodes.size()), coefficient(mesh.faces.size()), raster(domain, s) {
         const auto initialWater = multi::stratified(domain, s, SBX_EAU, 1., gravity);
         liquid.reserve(initialWater.size());
@@ -272,6 +273,7 @@ class World {
         }
     }
     void step() {
+        grains.prepareLoads(gravity, dt);
         if (grains.absorbs()) absorb();
         if (!liquid.empty()) {
             scatter();
@@ -292,6 +294,7 @@ class World {
             regularise();
         }
         contacts.Step(float(dt), 8, 3);
+        grains.finishLoads(dt);
         dirty = true;
         needsIndex = true;
         started = true;
@@ -353,6 +356,8 @@ class World {
     }
     void readSaturation(uint8_t *out) const { grains.readSaturation(out); }
     SbxEnergieMouillage wettingEnergy() const { return grains.wettingEnergy(); }
+    int loadSand(const SbxAppuiSable *loads, int count) { return grains.loadSand(loads, count, gravity, dt); }
+    SbxEnergieAppui sandLoadEnergy() const { return grains.sandLoadEnergy(); }
     multi::Budget budget() const {
         multi::Budget b;
         for (const auto &p : liquid) {

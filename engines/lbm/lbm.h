@@ -56,7 +56,7 @@ static const float W9[9] = {4.f / 9, 1.f / 9, 1.f / 9, 1.f / 9, 1.f / 9,
 
 /* Chaleur du choc et du mouillage sur la matrice solide. Elle se déplace avec
  * le grain, indépendamment du bilan cumulatif des transferts. */
-typedef struct { double chaleur; SbxVitessePore vitesse; uint8_t en_vol; } ThermiqueGrain;
+typedef struct { double chaleur; SbxVitessePore vitesse; uint8_t en_vol; unsigned tassement; } ThermiqueGrain;
 
 typedef struct {
     sbx_retained_transport_energy energie;
@@ -78,6 +78,8 @@ typedef struct {
     /* Disjoint rows in both parallel CA passes, summed in index order when read. */
     LigneTransport *transport_lignes;
     int *appui_colonne;  /* indice signé du dernier support vérifié dans la colonne */
+    int empreintes;
+    sbx_sand_load_energy energie_appuis;
     uint8_t *nrec;
     float *rho, *eps, *epsn, *f[2];
     int cur;
@@ -121,12 +123,15 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
     s->f[0] = calloc((size_t)9 * n, 4); s->f[1] = calloc((size_t)9 * n, 4);
     s->g = g; s->tau = tau; s->ca_chaque = 1;
 }
+static int lbm_active_thermique(lbm *s) {
+    if (!s->thermique) s->thermique = (ThermiqueGrain*)calloc((size_t)s->n, sizeof *s->thermique);
+    return s->thermique != NULL;
+}
 static int lbm_active_pores(lbm *s) {
     s->pores = (int32_t*)calloc((size_t)s->n, sizeof *s->pores);
-    s->thermique = (ThermiqueGrain*)calloc((size_t)s->n, sizeof *s->thermique);
     s->transport_lignes = (LigneTransport*)calloc((size_t)s->hp, sizeof *s->transport_lignes);
     s->appui_colonne = (int*)calloc((size_t)s->L, sizeof *s->appui_colonne);
-    return s->pores && s->thermique && s->transport_lignes && s->appui_colonne;
+    return s->pores && s->transport_lignes && s->appui_colonne && lbm_active_thermique(s);
 }
 static void lbm_libere(lbm *s) {
     free(s->t); free(s->nt); free(s->drap); free(s->pres); free(s->mob); free(s->ligne_conv); free(s->ligne_ca); free(s->ligne_eau); free(s->act);
@@ -502,13 +507,13 @@ static inline void deplace_etat(lbm *s, const int ci[4], const int p[4]) {
     float *F = s->f[s->cur];
     uint8_t t[4]; int32_t m[4]; float r[4], e[4], f[4][9];
     const int L = s->L, y0 = ci[0] / L;
-    if (s->pores) {
+    if (s->thermique) {
         int32_t avant[4]; ThermiqueGrain grains[4];
-        for (int k = 0; k < 4; ++k) { avant[k] = s->pores[ci[k]]; grains[k] = s->thermique[ci[k]]; }
+        for (int k = 0; k < 4; ++k) { avant[k] = s->pores ? s->pores[ci[k]] : 0; grains[k] = s->thermique[ci[k]]; }
         for (int k = 0; k < 4; ++k) {
             int j = p[k];
             if (j == k) continue;
-            s->pores[ci[k]] = avant[j];
+            if (s->pores) s->pores[ci[k]] = avant[j];
             s->thermique[ci[k]] = grains[j];
             if (s->t[ci[j]] == SABLE_L)
                 lbm_arrivee_grain(s,ci[k],(k & 1) - (j & 1),(k >> 1) - (j >> 1),0);

@@ -24,7 +24,7 @@ def couples_attendus(banc):
         (" ".join((moteur, *valeurs)), "confluence", mode)
         for moteur, axes in dimensions.items()
         for valeurs in itertools.product(*axes)
-        for mode in ("temoin", "absorption")
+        for mode in ("temoin", "absorption", "empreintes", "absorption+empreintes")
     }
 
 
@@ -44,13 +44,19 @@ def empreintes(rapport, attendus):
             assert re.fullmatch(r"[0-9a-f]{8}", ligne["empreinte"]), ligne
             debut, fin = (int(ligne[f"eau retenue {moment}"]) for moment in ("début", "fin"))
             assert int(ligne["eau libre début"]) + debut == int(ligne["eau libre fin"]) + fin, ligne
-            assert (fin > debut) == (ligne["interactions"] == "absorption"), ligne
+            actives = ligne["interactions"].split("+")
+            assert (fin > debut) == ("absorption" in actives), ligne
+            assert (int(ligne["segments d’appui"]) > 0) == ("empreintes" in actives), ligne
+            travail = float(ligne["travail des appuis"])
+            assert math.isfinite(travail) and ("empreintes" in actives or travail == 0), ligne
+            if "empreintes" in actives and travail == 0:
+                assert "travail net nul" in ligne["remarque"], ligne
             energies = [float(ligne[f"Δ {forme}"]) for forme in ("pesanteur", "cinétique", "surface", "thermique")]
             assert all(math.isfinite(e) for e in energies), ligne
             assert (energies[2] < 0) == ("absorption" in ligne["interactions"]), ligne
             if ligne["réglages"].split()[0] == "tuyaux":
-                assert "decor sans personnages" in ligne["remarque"], ligne
-        resultat[couple] = (ligne["moteur"], ligne["empreinte"], ligne["eau retenue fin"])
+                assert "parcours au sol" in ligne["remarque"], ligne
+        resultat[couple] = (ligne["moteur"], ligne["empreinte"], ligne["eau retenue fin"], ligne["segments d’appui"])
     assert resultat.keys() == attendus, f"Couples manquants ou inattendus {resultat.keys() ^ attendus}"
     return resultat
 
@@ -81,7 +87,7 @@ def rapport_bouton(executable, dossier):
         # Centre du bouton Mesurer dans la fenêtre initiale de 1280 × 760.
         subprocess.run(["xdotool", "mousemove", "--window", fenetre, "695", "22", "click", "1"], check=True)
         # Le témoin et l'interaction tournent sur tous les réglages, y compris les moteurs GPU.
-        attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=900)
+        attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=1800)
         return subprocess.check_output(["xclip", "-selection", "clipboard", "-out"], text=True, timeout=10)
     finally:
         application.terminate()

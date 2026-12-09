@@ -33,7 +33,8 @@ void* creer(const SbxScene* s, const int* valeurs) {
     if (niveau < 0 || niveau > 2) return nullptr;
     W* w = nullptr;
     try {
-        w = new W(s->largeur, s->hauteur, (s->interactions & SBX_ABSORPTION) != 0);
+        w = new W(s->largeur, s->hauteur, (s->interactions & SBX_ABSORPTION) != 0,
+                  (s->interactions & SBX_EMPREINTES) != 0);
     } catch (const std::bad_alloc&) {
         return nullptr;
     }
@@ -121,6 +122,15 @@ int energieMouillage(void* p, SbxEnergieMouillage* out) {
     *out = static_cast<W*>(p)->gravity().wettingEnergy();
     return 1;
 }
+int appuyerSable(void* p, const SbxAppuiSable* appuis, int n) {
+    auto* w = static_cast<W*>(p);
+    return w->applySandLoads(appuis,n,w->volumes,sbx_case_occupee);
+}
+int energieAppuis(void* p, SbxEnergieAppui* out) {
+    if (!out) return 0;
+    *out = static_cast<W*>(p)->gravity().loadEnergy();
+    return 1;
+}
 int energieTransport(void* p, SbxEnergieTransport* out) {
     if (!out) return 0;
     *out = static_cast<W*>(p)->gravity().transportEnergy();
@@ -158,5 +168,5 @@ extern "C" const SbxMoteur sbx_moteur_pixels = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), 1, REGLAGES, 2, PREREGLAGES,
     "nappes et vases : periode 4, debit 1/8 ; passe suspendue au repos",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr, remuer, occuper,
-    nullptr, nullptr, bilanEauSable, saturationsSable, energieMouillage, energieTransport
+    nullptr, nullptr, bilanEauSable, saturationsSable, energieMouillage, appuyerSable, energieAppuis, energieTransport
 };

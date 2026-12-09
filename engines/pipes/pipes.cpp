@@ -15,6 +15,9 @@
 //   gpu          non / oui               à chaud   passes calculées par la carte graphique
 //   frottement   faible / moyen / fort   à chaud   perte d'élan des tuyaux (vagues plus ou moins longues)
 #include "chaleur_pores.hpp"
+#include "appuis.hpp"
+#include "sol_charge.hpp"
+#include <unordered_map>
 #include <string>
 
 #include <cstdio>
@@ -87,6 +90,7 @@ public:
         if (!v) v = defaut;
         if (v[R_GPU] < 0 || v[R_GPU] > 1 || v[R_FROTTEMENT] < 0 || v[R_FROTTEMENT] > 2) return false;
         w_ = s.largeur; h_ = s.hauteur;
+        empreintes_ = (s.interactions & SBX_EMPREINTES) != 0;
         absorption_ = (s.interactions & SBX_ABSORPTION) != 0;
         if (absorption_) { chaleur_.creer(w_, h_); transport_.creer(w_, h_); }
         t_.creer(w_, h_);
@@ -123,6 +127,7 @@ public:
                 if (absorption_ && avecSable_ && avecEau_) poresCpu();
             }
             phasePores_ = (phasePores_ + 1) & 3;
+            ++pasAppuis_;
         }
         if (gpu_) glFinish();
         imageAJour_ = false;
@@ -131,6 +136,14 @@ public:
     void deposer(int x, int y, int r, int m) {
         if (m != SBX_EAU && m != SBX_SABLE) return;
         avecSable_ |= m == SBX_SABLE; avecEau_ |= m == SBX_EAU;
+        if (m==SBX_SABLE && empreintes_) {
+            // Le matériau ajouté sous une semelle peut la soulever ; il ne
+            // réinitialise pas les appuis des colonnes restées à distance.
+            for (auto& entree:solsCharges_) {
+                const auto dx=std::int64_t(entree.first % w_)-x, dy=std::int64_t(entree.first / w_)-y;
+                if (dx*dx+dy*dy<=std::int64_t(r)*r) entree.second.depot();
+            }
+        }
         centre_ = ivec2(x, y);
         rayon_ = r;
         quantite_ = m == SBX_EAU ? ivec4(0, DEPOT, 0, 0) : ivec4(DEPOT, 0, 0, 0);
@@ -198,6 +211,90 @@ public:
         for (const ivec4& v : t_.lu) { sable += v.x; eau += std::int64_t(v.y) + v.w; }
     }
 
+    int appuyer(const SbxAppuiSable* appuis, int n) {
+        if (!empreintes_ || !appuis || n<=0) return 0;
+        sbx::gpu::Session session;
+        relire();
+        if (gpu_) f_.versCpu();
+        int acceptes=0;
+        const double avant=travail_.external_work;
+        for (int i=0;i<n;++i) {
+            const auto& a=appuis[i];
+            if (!appuiValide(a,w_,h_)) continue;
+            bool porte=false;
+            for (int x=a.x0;x<a.x1;++x) {
+                const int src=a.y*w_+x;
+                const ivec4 sol=t_.lu[src];
+                if (sol.z==1 || sol.x==0) continue;
+                porte=true;
+                auto& support=solsCharges_[src];
+                support.eroder(std::min(sol.x,std::max(0,f_.lu[src].w-1)));
+                support.prendreAppui(pasAppuis_,sol.x);
+                const int durete=support.durete(sol.x);
+                if (durete>=5) continue;
+                // En plan, la semelle occupe la bande horizontale x0..x1.
+                // Le sable refoule sur l'une des quatre faces qui en sort.
+                const int cote=a.sens ? a.sens : x-a.x0 < a.x1-1-x ? -1 : 1;
+                const ivec2 voisins[4]={{x+cote,a.y},{x-cote,a.y},{x,a.y-1},{x,a.y+1}};
+                int dest=-1;
+                for (auto v:voisins) {
+                    if (v.x<0||v.x>=w_||v.y<0||v.y>=h_||(v.y==a.y&&v.x>=a.x0&&v.x<a.x1)) continue;
+                    const int j=v.y*w_+v.x;
+                    if (t_.lu[j].z!=1 && (dest<0 || t_.lu[j].x<t_.lu[dest].x)) dest=j;
+                }
+                if (dest<0) continue;
+                const ivec4 voisin=t_.lu[dest];
+                const double saturation=sol.x>=4 ? 4.*sol.w/sol.x : 0.;
+                const double force=double(a.pression)*h_*(2.5*NIVEAU);
+                // Huit hauteurs de sable forment un paquet de deux pores,
+                // fort et faible. Les stocks de liaison sont transportés.
+                int q=int(std::min({double(sol.x),1024.,double(a.pression)*h_*72/
+                                      (1.+.45*durete+saturation)}))/8*8;
+                if (voisin.x>2147483647-q) continue;
+                auto calcul=noyau();
+                for (;q>=8;q=(q/16)*8) {
+                    const ivec2 pores=calcul.poresEmportes(sol,0,q);
+                    const int liee=pores.x+pores.y;
+                    const ivec4 depart(sol.x-q,sol.y,sol.z-2*pores.y,sol.w-liee);
+                    const ivec4 arrive(voisin.x+q,voisin.y,voisin.z+2*pores.y,voisin.w+liee);
+                    // Variation du moment du sable sec, de la réserve liée
+                    // et de l'eau libre au-dessus des deux substrats.
+                    const double dpEau=double(q)*(arrive.w-depart.w)+double(liee)*(voisin.x-sol.x)
+                                      +2.*q*(voisin.y-sol.y);
+                    const double dp=5.*q*(voisin.x-sol.x+q)+dpEau;
+                    const int course=support.enfoncement(sol.x,depart.x);
+                    if (course==0) break;
+                    const double work=2.*course*force;
+                    const double seuil=double(q)*NIVEAU*(.2+.22*durete+saturation);
+                    if (work<dp+seuil) continue;
+                    t_.lu[src]=depart; t_.lu[dest]=arrive;
+                    t_.ecrit[src]=depart; t_.ecrit[dest]=arrive;
+                    support.abaisser(depart.x);
+                    support.eroder(depart.x);
+                    support.tasser(depart.x,durete+1);
+                    support.chaleur+=work-dp;
+                    f_.lu[src].w=f_.ecrit[src].w=depart.x+1;
+                    for (int j:{src,dest}) change_.actives[std::size_t((j/w_)/Tuiles::COTE)*change_.tw+(j%w_)/Tuiles::COTE]=1;
+                    travail_.external_work+=work; travail_.potential+=dp;
+                    // Perspective de l'eau seule : part du travail total de la
+                    // semelle qui change l'altitude des deux couches d'eau.
+                    if (absorption_) travailExterneEau_+=dpEau;
+                    break;
+                }
+            }
+            acceptes+=porte;
+        }
+        if (travail_.external_work!=avant) {
+            if (gpu_) { t_.versGpu(); f_.versGpu(); }
+            imageAJour_=false;
+        }
+        return acceptes;
+    }
+    SbxEnergieAppui travail() const {
+        auto b=travail_;
+        for (const auto& entree:solsCharges_) b.thermal+=entree.second.chaleur;
+        return b;
+    }
     SbxEnergieTransport transport() {
         const auto v = transport_.bilan(gpu_);
         SbxEnergieTransport b{};
@@ -396,6 +493,10 @@ private:
 
     ChaleurPores chaleur_, transport_;
     double travailExterneEau_ = 0;
+    bool empreintes_ = false;
+    std::uint64_t pasAppuis_ = 0;
+    std::unordered_map<int,SolCharge> solsCharges_;
+    SbxEnergieAppui travail_{};
     bool avecSable_ = false, avecEau_ = false;
     bool absorption_ = false;
     int phasePores_ = 0;
@@ -429,6 +530,8 @@ void statistique(void* p, char* t, int n) { monde(p)->statistique(t, n); }
 int reglage(void* p, int i, int v) { return monde(p)->reglage(i, v); }
 std::int64_t masseEau(void* p) { std::int64_t s, e; monde(p)->sommes(s, e); return e; }
 std::int64_t masseSable(void* p) { std::int64_t s, e; monde(p)->sommes(s, e); return s; }
+int appuyer(void* p, const SbxAppuiSable* a, int n) { return monde(p)->appuyer(a,n); }
+int travail(void* p, SbxEnergieAppui* e) { if (!e) return 0; *e = monde(p)->travail(); return 1; }
 int transport(void* p, SbxEnergieTransport* b) { if (!b) return 0; *b=monde(p)->transport(); return 1; }
 int energie(void* p, SbxEnergieMouillage* b) { if (!b) return 0; *b = monde(p)->energie(); return 1; }
 int bilan(void* p, SbxEauSable* b) { if (!b) return 0; *b = monde(p)->bilan(); return 1; }
@@ -453,5 +556,5 @@ extern "C" const SbxMoteur sbx_moteur_tuyaux = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "vue de dessus ; 256 unites par niveau ; eau 16 niveaux, sable 24 niveaux par pixel de scene ; talus 0.625 ; gain des tuyaux 5/16",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, masseSable,
-    nullptr, nullptr, reliefEau, nuances, bilan, saturations, energie, transport
+    nullptr, nullptr, reliefEau, nuances, bilan, saturations, energie, appuyer, travail, transport
 };

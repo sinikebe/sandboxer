@@ -77,6 +77,23 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
     static int energieMouillage(void* monde, SbxEnergieMouillage* sortie) {
         return e->wetting_energy(m(monde), sortie);
     }
+    static int appuyerSable(void* monde, const SbxAppuiSable* appuis, int nombre) {
+        if (!monde || !appuis || nombre <= 0) return 0;
+        sbx_sand_load lot[16];
+        int acceptes = 0;
+        for (int i = 0; i < nombre;) {
+            int n = 0;
+            for (; n < 16 && i < nombre; ++n, ++i) {
+                const auto& a = appuis[i];
+                lot[n] = {a.x0, a.x1, a.y, a.pression, a.sens};
+            }
+            acceptes += e->apply_sand_loads(m(monde), lot, n);
+        }
+        return acceptes;
+    }
+    static int energieAppuis(void* monde, SbxEnergieAppui* sortie) {
+        return e->sand_load_energy(m(monde), sortie);
+    }
 
     static int energieTransport(void* monde, SbxEnergieTransport* sortie) {
         return e->retained_transport_energy(m(monde), sortie);
@@ -126,6 +143,8 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
         t.saturations_sable = e->read_sand_saturation ? saturationsSable : nullptr;
         t.energie_mouillage = e->wetting_energy ? energieMouillage : nullptr;
         t.energie_transport = e->retained_transport_energy ? energieTransport : nullptr;
+        t.appuyer_sable = e->apply_sand_loads ? appuyerSable : nullptr;
+        t.energie_appuis = e->sand_load_energy ? energieAppuis : nullptr;
         return true;
     }
 };

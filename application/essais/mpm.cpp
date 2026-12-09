@@ -1,6 +1,7 @@
 #include "../../engines/mpm/world.hpp"
 #include "../../engines/multiphase/verify.hpp"
 #include "scenes.hpp"
+#include "appui_granulaire.hpp"
 
 namespace mpm {
 // Run just the capillary operator. Grid forces and the ordinary MPM energy
@@ -95,6 +96,18 @@ std::vector<uint8_t> flatBed(int w, int h, bool wet) {
     for (int y = wet ? h / 2 : 2 * h / 3; y < h; ++y)
         std::fill_n(grid.begin() + y * w, w, y >= 2 * h / 3 ? SBX_SABLE : SBX_EAU);
     return grid;
+}
+
+void granularPath() {
+    essai::cheminGranulaire<mpm::World>([](const mpm::World &w) {
+        std::vector<double> state;
+        w.visitMaterial(SBX_SABLE, [&](const mpm::Marker &p) {
+            if (p.pos.x >= 38.)
+                state.insert(state.end(), {p.pos.x, p.pos.y, p.velocity.x, p.velocity.y, p.mass,
+                                           p.thermal, p.logVolume, p.deviator, p.shear});
+        });
+        return state;
+    });
 }
 
 void wettingEnergy() {
@@ -405,6 +418,8 @@ void fallingAlongWall() {
 
 int main() {
     wettingEnergy();
+    essai::appuiGranulaire<mpm::World>(1.e-8);
+    granularPath();
     multi::verify<mpm::World>();
     fallingGrainEnergy();
     thinWall(1);

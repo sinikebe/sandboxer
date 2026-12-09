@@ -229,7 +229,7 @@ class World {
         const Vec pos = vector(a.body->GetWorldPoint(shape.m_centroid));
         // A clipped brush grain can wrap around a corner. Sample each convex
         // part on its own side, even when the body's centroid lies in rock.
-        const double total = a.pixels / domain.area;
+        const double total = (1. - a.compaction) * a.pixels / domain.area;
         const double volume =
             fixture.GetNext() || &fixture != a.body->GetFixtureList() ? Polygon(fixture).area() : total;
         const double diameter = 2 * std::sqrt(total / multi::pi);
@@ -399,7 +399,8 @@ class World {
         : domain(s, settings && settings[0] ? 48 : 112, settings && settings[0] ? 28 : 64),
           gravity(.055 * domain.ny / 27.), bulk(10. * (domain.ny / 27.) * (domain.ny / 27.)),
           maxSpeed(2. * domain.ny / 27.), averaged(settings && settings[0]), contacts({0, float(gravity)}),
-          solid(domain, contacts, s.graine, 0, (s.interactions & SBX_ABSORPTION) != 0),
+          solid(domain, contacts, s.graine, 0, (s.interactions & SBX_ABSORPTION) != 0,
+                (s.interactions & SBX_EMPREINTES) != 0),
           grid(domain, dt * (std::sqrt(bulk) + maxSpeed)),
           water(grid.size()), change(water.size()), pores(water.size()), open(water.size()),
           pressure(water.size()), hydrostatic(water.size()), liquidFraction(water.size()),
@@ -581,6 +582,7 @@ class World {
         water[k].energy += wake.work(u, du, m);
     }
     void step() {
+        if (solid.prepareLoads(gravity, dt)) geometry();
         if (!sourceMaterial.empty()) {
             std::vector<uint8_t>().swap(sourceMaterial);
             std::vector<int16_t>().swap(sourceTemperature);
@@ -595,6 +597,7 @@ class World {
         });
         advanceFluid();
         contacts.Step(float(dt), 8, 3);
+        solid.finishLoads(dt);
         needsIndex = true;
         geometry(solid.absorbs());
     }
@@ -690,6 +693,8 @@ class World {
     }
     void readSaturation(uint8_t *out) const { solid.readSaturation(out); }
     SbxEnergieMouillage wettingEnergy() const { return solid.wettingEnergy(); }
+    int loadSand(const SbxAppuiSable *loads, int count) { return solid.loadSand(loads, count, gravity, dt); }
+    SbxEnergieAppui sandLoadEnergy() const { return solid.sandLoadEnergy(); }
     template <class F> void visitFluid(F sample) const {
         for (int k = 0; k < grid.size(); ++k)
             sample(grid.patches[k], water[k].amount, open[k]);

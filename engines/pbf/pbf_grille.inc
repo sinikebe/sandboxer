@@ -109,10 +109,9 @@ ivec4 passePoids(ivec2 a) {
 
 // Sable : même règle que le moteur « grille » (vol, chute, glissement). L'eau
 // est faite de particules : elles sont chassées du pixel où un grain arrive.
-ivec4 passeSable(ivec2 p) {
-    ivec4 moi = solideEn(p);
+ivec2 origineSable(ivec2 p) {
     ivec2 b = p - ivec2((p.x - phase) & 1, (p.y - phase) & 1);
-    if (b.x < 0 || b.y < 0 || b.x + 1 >= taille.x || b.y + 1 >= taille.y) return moi;
+    if (b.x < 0 || b.y < 0 || b.x + 1 >= taille.x || b.y + 1 >= taille.y) return p;
     int hg = solideEn(b).x;
     int hd = solideEn(b + ivec2(1, 0)).x;
     int bg = solideEn(b + ivec2(0, 1)).x;
@@ -132,14 +131,18 @@ ivec4 passeSable(ivec2 p) {
         if (chuteG) { oHG = 2; oBG = 0; }
         if (chuteD) { oHD = 3; oBD = 1; }
         if (!chuteG && !chuteD) {
-            if (hg == SABLE && bg != 0 && hd == 0 && bd == 0 && int(alea & 255u) >= solideEn(b).y * 3) { oHG = 3; oBD = 0; }
-            else if (hd == SABLE && bd != 0 && hg == 0 && bg == 0 && int(alea & 255u) >= solideEn(b + ivec2(1, 0)).y * 3) { oHD = 2; oBG = 1; }
+            if (hg == SABLE && bg != 0 && hd == 0 && bd == 0 && int(alea & 255u) >= min(248, solideEn(b).y * 3 + ((solideEn(b).w >> 4) & 7) * 24)) { oHG = 3; oBD = 0; }
+            else if (hd == SABLE && bd != 0 && hg == 0 && bg == 0 && int(alea & 255u) >= min(248, solideEn(b + ivec2(1, 0)).y * 3 + ((solideEn(b + ivec2(1, 0)).w >> 4) & 7) * 24)) { oHD = 2; oBG = 1; }
         }
     }
     int place = (p.x - b.x) + 2 * (p.y - b.y);
     int origine = place == 0 ? oHG : (place == 1 ? oHD : (place == 2 ? oBG : oBD));
-    ivec4 grain = solideEn(b + ivec2(origine & 1, origine >> 1));
-    if (place != origine && grain.x == SABLE && grain.y > 0) grain.w = -(grain.w + 128) - 1;
+    return b + ivec2(origine & 1, origine >> 1);
+}
+ivec4 passeSable(ivec2 p) {
+    ivec2 origine = origineSable(p);
+    ivec4 grain = solideEn(origine);
+    if (p.y > origine.y && grain.x == SABLE && grain.y > 0) grain.w = -(grain.w + 128) - 1;
     return grain;
 }
 

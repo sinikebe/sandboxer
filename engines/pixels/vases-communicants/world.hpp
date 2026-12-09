@@ -24,7 +24,7 @@ public:
     // « union » pass of the Margolus engine.
     static constexpr int kPeriod = 4, kRateDivisor = 8;
 
-    World(int width, int height, bool absorption = false);
+    World(int width, int height, bool absorption = false, bool footprints = false);
     int width() const { return gravity_.width(); }
     int height() const { return gravity_.height(); }
     Material at(int x, int y) const { return gravity_.at(x, y); }
@@ -33,6 +33,12 @@ public:
     void set(int x, int y, Material material, State state = {}) {
         gravity_.set(x, y, material, state);
         calm_ = false;
+    }
+    int applySandLoads(const SbxAppuiSable* loads, int n, const SbxVolumesCellules* bodies, SbxCaseDeCorps occupied) {
+        const double before = gravity_.loadEnergy().external_work;
+        const int accepted = gravity_.applySandLoads(loads,n,bodies,occupied);
+        if (gravity_.loadEnergy().external_work > before) calm_ = false;
+        return accepted;
     }
     void moveToAir(int src, int dst) {
         const int x = src % width(), y = src / width(), nx = dst % width(), ny = dst / width();

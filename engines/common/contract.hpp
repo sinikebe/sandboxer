@@ -13,6 +13,7 @@
 #include "sbx_interne.h"
 
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -81,6 +82,25 @@ template <const SbxMoteur& M> struct Export {
     static int wettingEnergy(sbx_world* w, sbx_wetting_energy* out) {
         return w && out && M.energie_mouillage(w, out);
     }
+    static int applySandLoads(sbx_world* w, const sbx_sand_load* loads, int count) {
+        if (!w || !loads || count <= 0) return 0;
+        SbxAppuiSable batch[16];
+        int accepted = 0;
+        for (int i = 0; i < count;) {
+            int n = 0;
+            while (n < 16 && i < count) {
+                const auto& l = loads[i++];
+                if (l.x0 < 0 || l.x1 <= l.x0 || l.y < 0 || !std::isfinite(l.pressure) ||
+                    l.pressure <= 0 || l.direction < -1 || l.direction > 1) continue;
+                batch[n++] = {l.x0, l.x1, l.y, l.pressure, l.direction};
+            }
+            if (n) accepted += M.appuyer_sable(w, batch, n);
+        }
+        return accepted;
+    }
+    static int sandLoadEnergy(sbx_world* w, sbx_sand_load_energy* out) {
+        return w && out && M.energie_appuis(w, out);
+    }
 
     static int retainedTransportEnergy(sbx_world* w, sbx_retained_transport_energy* out) {
         return w && out && M.energie_transport(w, out);
@@ -129,6 +149,8 @@ template <const SbxMoteur& M> struct Export {
             e.read_sand_saturation = M.saturations_sable ? readSandSaturation : nullptr;
             e.wetting_energy = M.energie_mouillage ? wettingEnergy : nullptr;
             e.retained_transport_energy = M.energie_transport ? retainedTransportEnergy : nullptr;
+            e.apply_sand_loads = M.appuyer_sable ? applySandLoads : nullptr;
+            e.sand_load_energy = M.energie_appuis ? sandLoadEnergy : nullptr;
         }
     };
     static const sbx_engine* get(std::uint32_t rules) {

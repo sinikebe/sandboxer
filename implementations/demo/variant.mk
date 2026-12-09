@@ -10,6 +10,7 @@ COMMON = scene.cpp world.cpp $(EXTRA_SOURCES)
 # targets depend on the relayed files too.
 RELAYED = $(wildcard ../../engines/pixels/*/world.* ../../engines/common/blocks/*.h) \
           ../../engines/common/mouillage_cellule.h ../../engines/common/transport_pore.h ../../engines/include/sandboxer/sandboxer.h
+RELAYED += ../../engines/common/appui_grains.h ../../engines/common/sbx_interne.h ../../engines/common/volumes_cellules.h
 HEADERS = scene.hpp world.hpp ../cpp-sdl2/world.hpp ../cpp-sdl2/sand-scene.hpp $(EXTRA_HEADERS) $(RELAYED)
 UI_HEADERS = ../demo/app.hpp ../cpp-sdl2/playback.hpp
 BUILD_RULES = Makefile ../demo/variant.mk

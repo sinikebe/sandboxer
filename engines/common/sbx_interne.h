@@ -12,7 +12,7 @@
 #ifndef SBX_INTERNE_H
 #define SBX_INTERNE_H
 #include <stdint.h>
-#include "sandboxer/sandboxer.h"
+#include "../include/sandboxer/sandboxer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,6 +28,7 @@ extern "C" {
 #define SBX_CORPS SBX_BODY
 #define SBX_TOUS_MATERIAUX SBX_ALL_MATERIALS
 #define SBX_ABSORPTION SBX_SAND_ABSORPTION
+#define SBX_EMPREINTES SBX_SAND_FOOTPRINTS
 
 /* Parcours des personnages de l'application de test : les moteurs les
  * ignorent, ils ne font pas partie du contrat public.
@@ -80,6 +81,8 @@ typedef struct {
 typedef struct { int64_t libre, retenue; uint32_t unites_par_masse; } SbxEauSable;
 typedef sbx_wetting_energy SbxEnergieMouillage;
 typedef sbx_retained_transport_energy SbxEnergieTransport;
+typedef struct { int x0, x1, y; float pression; int sens; } SbxAppuiSable;
+typedef sbx_sand_load_energy SbxEnergieAppui;
 
 /* Capacités */
 enum {
@@ -170,6 +173,8 @@ typedef struct SbxMoteur {
     int (*bilan_eau_sable)(void *monde, SbxEauSable *bilan);
     void (*saturations_sable)(void *monde, uint8_t *sortie);
     int (*energie_mouillage)(void *monde, SbxEnergieMouillage *bilan);
+    int (*appuyer_sable)(void *monde, const SbxAppuiSable *appuis, int nombre);
+    int (*energie_appuis)(void *monde, SbxEnergieAppui *bilan);
     int (*energie_transport)(void *monde, SbxEnergieTransport *bilan);
 } SbxMoteur;
 
