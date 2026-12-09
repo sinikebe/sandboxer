@@ -144,14 +144,14 @@ Les APK sont signés par une clé privée gardée dans les secrets de l’intég
 ```sh
 sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000] \
                [--scenes confluence] [--matrice | --moteurs claude-margolus,margolus:etat=oui+niveau=union] \
-               [--interactions temoin,absorption] [--fils N] [--graine 1] [--liste]
+               [--interactions temoin,absorption,empreintes,absorption+empreintes] [--fils N] [--graine 1] [--liste]
 ```
 
 `--matrice` mesure toutes les combinaisons de réglages de tous les moteurs. Le nombre de lignes dépend des moteurs et des réglages proposés dans le build. Les moteurs à maillage grossier indiquent leur résolution physique. Chaque ligne du rapport donne la configuration, ses réglages en clair, les temps et l’empreinte ; l’en-tête donne les paramètres numériques des passes. Le rapport se termine par un contrôle de couverture : le banc compare les lignes produites aux lignes attendues (configuration × scène × interactions) et échoue s’il en manque une. Une combinaison impossible à une taille donnée garde sa ligne, avec sa raison. `--liste` donne les préréglages, les moteurs, leurs réglages et toutes les combinaisons.
 
-L’option `--scenes` remplace la sélection par défaut. Utiliser `--scenes chute,nuage` pour comparer un ancien relevé, `--scenes confluence-temoin,confluence` pour mesurer le coût des trois personnages dans le même décor, ou `--scenes personnages-temoin,personnages` pour le mesurer sur la berge. Pour comparer les anciens relevés, sélectionner aussi `--interactions temoin`. En vue de dessus, Tuyaux mesure l’absorption et son témoin sur le décor de Confluence. Le rapport indique que les parcours latéraux sont écartés.
+L’option `--scenes` remplace la sélection par défaut. Utiliser `--scenes chute,nuage` pour comparer un ancien relevé, `--scenes confluence-temoin,confluence` pour mesurer le coût des trois personnages dans le même décor, ou `--scenes personnages-temoin,personnages` pour le mesurer sur la berge. Pour comparer les anciens relevés, sélectionner aussi `--interactions temoin`. Sur Tuyaux, les personnages suivent un parcours en vue de dessus. Leurs appuis portent sur les colonnes de sable traversées.
 
-Les colonnes d’eau libre et d’eau retenue sont relevées avant et après la période chronométrée. Leur somme doit rester constante. Les quantités utilisent les unités natives de chaque moteur.
+Les colonnes d’eau libre et d’eau retenue sont relevées avant et après la période chronométrée. Leur somme doit rester constante. Les quantités utilisent les unités natives de chaque moteur. La colonne « segments d’appui » compte les contacts acceptés sur le sable pendant les pas mesurés. Un sol déjà tassé peut soutenir un pied sans se déformer davantage. Le travail reçu par le terrain et les quatre variations d’énergie du mouillage sont relevés hors chronométrage.
 
 ## Empreintes des préréglages
 

@@ -15,7 +15,8 @@
 //
 // Réglage :
 //   gpu          non / oui       à chaud   passes calculées par la carte graphique
-#include "noyau.hpp"
+#include "chaleur_pores.hpp"
+#include <string>
 #include "sillage_pixels.hpp"
 #include "volumes_cellules.h"
 
@@ -63,21 +64,21 @@ const char* const TEXTE =
 #undef SBX_NOYAU
     ;
 const char* const DECLARATIONS =
-    "uniform isampler2D M; uniform isampler2D V; uniform isampler2D P; uniform isampler2D CX; uniform isampler2D CS; uniform isampler2D GX;"
+    "uniform isampler2D E; uniform isampler2D M; uniform isampler2D V; uniform isampler2D P; uniform isampler2D CX; uniform isampler2D CS; uniform isampler2D GX;"
     "uniform ivec2 taille; uniform ivec2 centre; uniform ivec2 tailleC;"
     "uniform int gravite; uniform int amorti; uniform int omega; uniform int damier; uniform int axe; uniform int phase; uniform int rayon; uniform int depot; uniform int prolonge; uniform int neuf; uniform uint sel;";
 
 enum { P_VITESSES, P_SECOND, P_JACOBI, P_PROJECTION, P_TRANSPORT, P_SABLE, P_DEPOT, P_IMAGE,
-       P_RESTREINDRE_FIN, P_RESTREINDRE, P_LISSER_DEUX, P_PROLONGER_FIN_DAMIER0, P_PORES, NB_PASSES };
+       P_RESTREINDRE_FIN, P_RESTREINDRE, P_LISSER_DEUX, P_PROLONGER_FIN_DAMIER0, P_PORES, P_CHALEUR, NB_PASSES };
 const char* const FONCTIONS[NB_PASSES] = {"passeVitesses", "passeSecondMembre", "passePression", "passeProjection",
                                           "passeTransport", "passeSable", "passeDepot", "passeImage",
-                                          "passeRestreindreFin", "passeRestreindre", "passeLisserDeux", "passeProlongerFinDamier0", "passePores"};
+                                          "passeRestreindreFin", "passeRestreindre", "passeLisserDeux", "passeProlongerFinDamier0", "passePores", "passeChaleur"};
 // Emplacements des uniformes, demandés une fois par programme (les redemander
 // à chaque passe coûte sur les pilotes de téléphone).
 enum { U_TAILLE_C, U_TAILLE, U_CENTRE, U_GRAVITE, U_AMORTI, U_OMEGA, U_DAMIER, U_AXE, U_PHASE, U_RAYON, U_DEPOT, U_PROLONGE, U_NEUF, U_SEL, NB_UNIFORMES };
 const char* const UNIFORMES[NB_UNIFORMES] = {"tailleC", "taille", "centre", "gravite", "amorti", "omega", "damier", "axe", "phase", "rayon", "depot", "prolonge", "neuf", "sel"};
-const int NB_TEXTURES = 6;
-const char* const TEXTURES[NB_TEXTURES] = {"M", "V", "P", "CX", "CS", "GX"};
+const int NB_TEXTURES = 7;
+const char* const TEXTURES[NB_TEXTURES] = {"M", "V", "P", "CX", "CS", "GX", "E"};
 struct Programmes {
     bool essaye = false, ok = false;
     GLuint p[NB_PASSES] = {};
@@ -89,8 +90,9 @@ bool preparerProgrammes() {
     if (g.essaye) return g.ok;
     g.essaye = true;
     g.ok = true;
+    const std::string thermique = std::string(TEXTE) + REDUIRE_CHALEUR;
     for (int i = 0; i < NB_PASSES; ++i) {
-        g.ok &= (g.p[i] = compilerPasse(DECLARATIONS, TEXTE, FONCTIONS[i], i == P_IMAGE ? OCTETS : ENTIERS)) != 0;
+        g.ok &= (g.p[i] = compilerPasse(DECLARATIONS, i == P_CHALEUR ? thermique.c_str() : TEXTE, FONCTIONS[i], i == P_IMAGE ? OCTETS : ENTIERS)) != 0;
         if (!g.p[i]) continue;
         glUseProgram(g.p[i]);
         for (int k = 0; k < NB_UNIFORMES; ++k) g.u[i][k] = glGetUniformLocation(g.p[i], UNIFORMES[k]);
@@ -117,6 +119,7 @@ public:
         if (v[R_GPU] < 0 || v[R_GPU] > 1) return false;
         w_ = s.largeur; h_ = s.hauteur;
         absorption_ = (s.interactions & SBX_ABSORPTION) != 0;
+        if (absorption_) chaleur_.creer(w_, h_);
         graine_ = s.graine;
         m_.creer(w_, h_);
         v_.creer(w_, h_);
@@ -130,6 +133,7 @@ public:
         precedente_.creer(w_, h_, true);
         for (std::size_t i = 0; i < m_.lu.size(); ++i) {
             const int m = s.materiaux[i] & 3;
+            avecSable_ |= m == SBX_SABLE; avecEau_ |= m == SBX_EAU;
             m_.lu[i] = ivec4(m >= SBX_SABLE ? m : 0, m == SBX_EAU ? UNITE : 0, 0, 0);
         }
         omega_ = OMEGA;
@@ -154,9 +158,15 @@ public:
     void avancer(int n) {
         sbx::gpu::Session session;
         for (int i = 0; i < n; ++i, ++pas_) {
-            if (absorption_) {
+            if (absorption_ && avecSable_ && avecEau_) {
                 phase_ = int(pas_ & 3);
-                passe(P_PORES, m_);
+                if (gpu_) {
+                    passe(P_CHALEUR, chaleur_.totaux);
+                    passe(P_PORES, m_);
+                } else {
+                    Noyau k = noyau();
+                    chaleur_.appliquer(m_, [&](ivec2 p) { return k.effetPores(p); });
+                }
             }
             if (!gpu_) { pasCpu(); continue; }
             passe(P_VITESSES, v_);
@@ -198,6 +208,7 @@ public:
 
     void deposer(int x, int y, int r, int m) {
         if (m != SBX_EAU && m != SBX_SABLE) return;
+        avecSable_ |= m == SBX_SABLE; avecEau_ |= m == SBX_EAU;
         centre_ = ivec2(x, y);
         rayon_ = r;
         depot_ = m;
@@ -314,6 +325,8 @@ public:
         return 1;
     }
 
+    SbxEnergieMouillage energie() { return chaleur_.bilan(gpu_); }
+
     SbxEauSable bilan() {
         relire();
         SbxEauSable b{};
@@ -350,7 +363,7 @@ private:
     // Textures et uniformes d'une passe : `l` est le niveau lu (textures CX et
     // CS), `g` le niveau plus grossier dont la correction est lue (texture GX).
     void uniformes(int laquelle, int l, int g) {
-        const GLuint textures[NB_TEXTURES] = {m_.texture(), v_.texture(), p_.texture(), nx_[l].texture(), ns_[l].texture(), nx_[g].texture()};
+        const GLuint textures[NB_TEXTURES] = {m_.texture(), v_.texture(), p_.texture(), nx_[l].texture(), ns_[l].texture(), nx_[g].texture(), chaleur_.totaux.texture()};
         for (int k = 0; k < NB_TEXTURES; ++k) {
             glActiveTexture(GLenum(GL_TEXTURE0 + k));
             glBindTexture(GL_TEXTURE_2D, textures[k]);
@@ -539,14 +552,14 @@ private:
         if (gpu_ || !sbx::gpu::disponible()) return;
         sbx::gpu::Session session;
         if (!preparerProgrammes()) return;
-        bool cree = m_.creerGpu() && v_.creerGpu() && p_.creerGpu() && sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4);
+        bool cree = (!absorption_ || chaleur_.totaux.creerGpu()) && m_.creerGpu() && v_.creerGpu() && p_.creerGpu() && sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4);
         for (int l = 0; l < NIVEAUX; ++l) cree = cree && nx_[l].creerGpu() && ns_[l].creerGpu();
         if (!cree) {
-            m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+            chaleur_.totaux.detruireGpu(); m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
             for (int l = 0; l < NIVEAUX; ++l) { nx_[l].detruireGpu(); ns_[l].detruireGpu(); }
             return;
         }
-        m_.versGpu(); v_.versGpu(); p_.versGpu();
+        m_.versGpu(); v_.versGpu(); p_.versGpu(); if (absorption_) chaleur_.totaux.versGpu();
         gpu_ = true;
         cpuAJour_ = true;
         imageAJour_ = false;
@@ -554,9 +567,9 @@ private:
     void couperGpu(bool garder) {
         if (!gpu_) return;
         sbx::gpu::Session session;
-        if (garder) { m_.versCpu(); v_.versCpu(); p_.versCpu(); }
+        if (garder) { m_.versCpu(); v_.versCpu(); p_.versCpu(); if (absorption_) chaleur_.totaux.versCpu(); }
         precedente_.remplir(true);  // les exemplaires « écrits » du CPU ne sont plus à jour
-        m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+        chaleur_.totaux.detruireGpu(); m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
         for (int l = 0; l < NIVEAUX; ++l) {
             nx_[l].detruireGpu(); ns_[l].detruireGpu();
             std::fill(nx_[l].lu.begin(), nx_[l].lu.end(), ivec4());
@@ -583,6 +596,8 @@ private:
     // relaxation ne change pas (second membre, diagonale, liens).
     ChampCourt nx_[NIVEAUX], ns_[NIVEAUX];
     Tuiles brut_, zone_, calcul_, precedente_;
+    ChaleurPores chaleur_;
+    bool avecSable_ = false, avecEau_ = false;
     bool absorption_ = false;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, imageAJour_ = false;
     sbx::gpu::Cible image8_;
@@ -611,6 +626,7 @@ std::int64_t masseEau(void* p) { return monde(p)->eau(); }
 void remuer(void* p, const SbxContactEau* c, int n) { monde(p)->remuer(c, n); }
 int occuper(void* p, const SbxBande* b, int n) { return monde(p)->occuper(b, n); }
 
+int energie(void* p, SbxEnergieMouillage* b) { if (!b) return 0; *b = monde(p)->energie(); return 1; }
 int bilan(void* p, SbxEauSable* b) { if (!b) return 0; *b = monde(p)->bilan(); return 1; }
 void saturations(void* p, std::uint8_t* o) { monde(p)->image(o, true); }
 
@@ -629,5 +645,5 @@ extern "C" const SbxMoteur sbx_moteur_grille = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "grille MAC ; 1024 unites d eau par maille ; gravite 24/1024 ; vitesse max 960/1024 ; pression : multigrille, 2 cycles de 4 niveaux grossiers et 2 iterations fines par pas ; amorti 1/64",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr,
-    remuer, occuper, nullptr, nullptr, bilan, saturations
+    remuer, occuper, nullptr, nullptr, bilan, saturations, energie
 };

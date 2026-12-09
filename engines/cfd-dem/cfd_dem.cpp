@@ -30,4 +30,5 @@ extern "C" const SbxMoteur sbx_moteur_cfd_dem = {
     Engine::water,
     Engine::grid,
     Engine::sand,
-    Engine::wake, Engine::occupy, nullptr, nullptr, Engine::storage, Engine::saturation};
+    Engine::wake, Engine::occupy, nullptr, nullptr, Engine::storage, Engine::saturation,
+    Engine::wettingEnergy, Engine::loadSand, Engine::sandLoadEnergy};

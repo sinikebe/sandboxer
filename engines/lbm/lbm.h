@@ -34,6 +34,7 @@
  * deux options, le noyau de calcul n'est pas vectorisé (la racine carrée peut
  * toucher errno, les comparaisons lever une exception flottante) et coûte
  * 2,4 fois plus cher. Les résultats ne changent pas. */
+#include "mouillage_cellule.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -53,6 +54,10 @@ static const int MIROIR[9] = {0, 3, 2, 1, 4, 6, 5, 8, 7}; /* même c_y, c_x oppo
 static const float W9[9] = {4.f / 9, 1.f / 9, 1.f / 9, 1.f / 9, 1.f / 9,
                             1.f / 36, 1.f / 36, 1.f / 36, 1.f / 36};
 
+/* Chaleur du choc et du mouillage sur la matrice solide. Elle se déplace avec
+ * le grain, indépendamment du bilan cumulatif des transferts. */
+typedef struct { double chaleur; SbxVitessePore vitesse; unsigned tassement; } ThermiqueGrain;
+
 typedef struct {
     int w, h, L, hp, n;  /* monde w × h, bord d'une cellule de roche, ligne L = w + 2 */
     int off[9];          /* décalage mémoire de la voisine x + c_q */
@@ -63,6 +68,10 @@ typedef struct {
     uint8_t *ligne_don;  /* lignes qui ont un grain donneur (rend_eau_des_grains) */
     int32_t *m, *exc;
     int32_t *pores;      /* eau capillaire attachée au grain, distincte de l'eau déplacée en transit dans m */
+    ThermiqueGrain *thermique;
+    sbx_wetting_energy energie_mouillage;
+    int empreintes;
+    sbx_sand_load_energy energie_appuis;
     uint8_t *nrec;
     float *rho, *eps, *epsn, *f[2];
     int cur;
@@ -106,10 +115,18 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
     s->f[0] = calloc((size_t)9 * n, 4); s->f[1] = calloc((size_t)9 * n, 4);
     s->g = g; s->tau = tau; s->ca_chaque = 1;
 }
+static int lbm_active_thermique(lbm *s) {
+    if (!s->thermique) s->thermique = (ThermiqueGrain*)calloc((size_t)s->n, sizeof *s->thermique);
+    return s->thermique != NULL;
+}
+static int lbm_active_pores(lbm *s) {
+    s->pores = (int32_t*)calloc((size_t)s->n, sizeof *s->pores);
+    return s->pores && lbm_active_thermique(s);
+}
 static void lbm_libere(lbm *s) {
     free(s->t); free(s->nt); free(s->drap); free(s->pres); free(s->mob); free(s->ligne_conv); free(s->ligne_ca); free(s->ligne_eau); free(s->act);
     free(s->leve); free(s->relie); free(s->ligne_leve); free(s->garde); free(s->col3); free(s->noy); free(s->ligne_don);
-    free(s->m); free(s->exc); free(s->pores); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
+    free(s->m); free(s->exc); free(s->pores); free(s->thermique); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
 }
 static inline int idx(const lbm *s, int x, int y) { return (y + 1) * s->L + (x + 1); }
 /* Distributions rangées par ligne : pour chaque ligne y, les 9 directions
@@ -457,10 +474,21 @@ static inline void deplace_etat(lbm *s, const int ci[4], const int p[4]) {
     float *F = s->f[s->cur];
     uint8_t t[4]; int32_t m[4]; float r[4], e[4], f[4][9];
     const int L = s->L, y0 = ci[0] / L;
-    if (s->pores) {
-        int32_t avant[4];
-        for (int k = 0; k < 4; ++k) avant[k] = s->pores[ci[k]];
-        for (int k = 0; k < 4; ++k) s->pores[ci[k]] = avant[p[k]];
+    if (s->thermique) {
+        int32_t avant[4]; ThermiqueGrain grains[4];
+        for (int k = 0; k < 4; ++k) { avant[k] = s->pores ? s->pores[ci[k]] : 0; grains[k] = s->thermique[ci[k]]; }
+        for (int k = 0; k < 4; ++k) {
+            int j = p[k];
+            if (j == k) continue;
+            if (s->pores) s->pores[ci[k]] = avant[j];
+            s->thermique[ci[k]] = grains[j];
+            if (s->t[ci[j]] == SABLE_L) {
+                SbxVitessePore *v = &s->thermique[ci[k]].vitesse;
+                v->x = ((k & 1) - (j & 1)) / (double)s->ca_chaque;
+                v->y = ((k >> 1) - (j >> 1)) / (double)s->ca_chaque;
+                v->pas = s->pas_ca; v->capture = 0;
+            }
+        }
     }
     for (int k = 0; k < 4; k++) {
         int i = ci[k], yi = y0 + (k >> 1);
@@ -1012,6 +1040,18 @@ static double lbm_h(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t
 /* Réveille l'eau (dépôt de matière, changement de réglage). */
 static void lbm_reveille(lbm *s) { s->dort = 0; s->calme = 0; }
 
+/* Premier moment des populations de la cellule après le pas LBM. */
+static SbxVitessePore lbm_vitesse_eau(const lbm *s, int i) {
+    SbxVitessePore v = {0., 0., s->pas_ca};
+    double r = 0.;
+    for (int q = 0; q < 9; ++q) {
+        double f = s->f[s->cur][fidx(s, q, i)];
+        r += f; v.x += f * CX[q]; v.y += f * CY[q];
+    }
+    if (r > 0.) { v.x /= r; v.y /= r; }
+    return v;
+}
+
 /* La masse m de Körner règle la fraction remplie ; les distributions portent
  * la densité et la vitesse intrinsèques de la phase liquide. En retirant un
  * volume à une cellule, l'eau libre restante garde donc sa vitesse et sa
@@ -1021,20 +1061,28 @@ static void mouiller_face(lbm *s, int a, int b) {
         if (s->t[b] != SABLE_L) return;
         const int tmp = a; a = b; b = tmp;
     }
-    if (s->t[b] == SABLE_L) {
-        int32_t q = (s->pores[b] - s->pores[a]) / 2;
-        if (q > DEBIT_PORES) q = DEBIT_PORES;
-        if (q < -DEBIT_PORES) q = -DEBIT_PORES;
-        if (!q) return;
-        s->pores[a] += q;
+    const int libre = s->t[b] != SABLE_L;
+    int dy = a / s->L - b / s->L;
+    if (libre && (!est_eau(s->t[b]) || s->m[b] <= 0)) return;
+    /* Entre deux grains la différence de charge hydraulique peut favoriser
+     * celui du bas même si les deux saturations sont proches. */
+    if (!libre && s->pores[b] - s->pores[a] + dy * CAPACITE_PORES / SBX_HAUTEUR_CAPILLAIRE < 0.) {
+        const int tmp = a; a = b; b = tmp; dy = -dy;
+    }
+    const int de = libre ? s->m[b] : s->pores[b];
+    const int q = sbx_debit_pore(libre, de, s->pores[a], CAPACITE_PORES, dy, DEBIT_PORES);
+    if (!q) return;
+    SbxVitessePore vd = libre ? lbm_vitesse_eau(s, b) : sbx_vitesse_pore(s->thermique[b].vitesse, s->pas_ca);
+    ThermiqueGrain *grain = &s->thermique[a];
+    grain->vitesse = sbx_vitesse_pore(grain->vitesse, s->pas_ca);
+    sbx_wetting_energy e = sbx_mouillage_contact(libre, de, s->pores[a], CAPACITE_PORES,
+                                                 q, dy, s->g, vd, &grain->vitesse);
+    grain->chaleur += e.thermal;
+    sbx_ajouter_mouillage(&s->energie_mouillage, e);
+    s->pores[a] += q;
+    if (!libre) {
         s->pores[b] -= q;
     } else {
-        if (!est_eau(s->t[b]) || s->m[b] <= 0) return;
-        int32_t q = CAPACITE_PORES - s->pores[a];
-        if (q > DEBIT_PORES) q = DEBIT_PORES;
-        if (q > s->m[b]) q = s->m[b];
-        if (!q) return;
-        s->pores[a] += q;
         s->m[b] -= q;
         s->t[b] = s->m[b] ? INTERF : GAZ;
         s->eps[b] = s->m[b] ? fminf(1.f, s->m[b] / (s->rho[b] * UNF)) : 0.f;

@@ -2,6 +2,56 @@
 #include "../../engines/multiphase/verify.hpp"
 #include "configuration.hpp"
 #include "scenes.hpp"
+#include "appui_granulaire.hpp"
+
+namespace lgca {
+struct CapillaryTrial {
+    static void run(int drop, Direction from, Direction to, bool pore, bool accepted) {
+        constexpr int h = 8;
+        std::vector<uint8_t> air(h*h, SBX_AIR);
+        World world({h, h, air.data(), nullptr, nullptr, 1, nullptr, 0, SBX_ABSORPTION}, nullptr);
+        const int row = 4;
+        const int src = world.mesh.at(4, row), dst = world.mesh.at(4, row + drop);
+        auto &a = world.grid[src], &b = world.grid[dst];
+        auto &donor = pore ? a.sand[from] : a.water[from];
+        donor = {1, pore ? 84 : 21}; // 21 units of heat for each unit of donor mass
+        if (pore) { a.ns = 1; world.pores[src][from] = {1, 1}; }
+        else a.nw = 1;
+        b.sand[to] = {1, 117};
+        b.ns = 1;
+        world.pores[dst][to] = {1, 0};
+        // Read stocks directly from integer channel populations, material masses,
+        // geometry and internal heat, separately from level(), budget() and the ledger.
+        const auto stocks = [&] {
+            SbxEnergieMouillage s{};
+            for (int k : {src, dst}) for (int q = 0; q < 5; ++q) {
+                const auto &site = world.grid[k];
+                const int bound = world.pores[k][q].filled;
+                const int mass = site.water[q].count + 3 * site.sand[q].count + bound;
+                s.potential += mass * 2 * (h - 1 - (k == src ? row : row + drop));
+                s.kinetic += mass * (q != rest);
+                s.surface -= 8 * bound;
+                s.thermal += site.water[q].heat + site.sand[q].heat;
+            }
+            return s;
+        };
+        const auto start = stocks();
+        const auto donorHeat = donor.heat;
+        const int n = world.takeWater(src, dst, 1, pore);
+        const auto end = stocks(), log = world.wettingEnergy();
+        multi::require(n == int(accepted) && world.pores[dst][to].filled == n &&
+                           donorHeat - donor.heat == 21 * n && a.ns + b.ns == (pore ? 2 : 1) &&
+                           a.nw + world.pores[src][from].filled + world.pores[dst][to].filled == 1,
+                       "le paquet LGCA emporte sa chaleur et sa masse");
+        multi::require(log.potential == end.potential - start.potential && log.potential == -2 * drop * n &&
+                           log.kinetic == end.kinetic - start.kinetic && log.kinetic == ((to != rest) - (from != rest)) * n &&
+                           log.surface == end.surface - start.surface && log.surface == (pore ? 0 : -8 * n) &&
+                           log.thermal == end.thermal - start.thermal &&
+                           log.thermal + log.potential + log.kinetic + log.surface == 0,
+                       "les quatre stocks LGCA se compensent à l’unité près");
+    }
+};
+} // namespace lgca
 
 namespace {
 void impact() {
@@ -68,6 +118,10 @@ void brush() {
 }
 
 void wettingEnergy() {
+    lgca::CapillaryTrial::run(-1, lgca::south, lgca::rest, false, true);
+    lgca::CapillaryTrial::run(1, lgca::rest, lgca::east, false, true);
+    lgca::CapillaryTrial::run(1, lgca::north, lgca::east, true, true);
+    lgca::CapillaryTrial::run(-1, lgca::north, lgca::rest, true, false);
     constexpr int w = 48, h = 28;
     std::vector<uint8_t> material(w * h, SBX_AIR), frame(w * h);
     std::vector<int16_t> temperature(w * h, 100);
@@ -173,6 +227,7 @@ void tube(int w, bool closed, bool dryArm) {
 
 int main() {
     wettingEnergy();
+    essai::appuiGranulaire<lgca::World>(0.);
     multi::verify<lgca::World>();
     impact();
     brush();

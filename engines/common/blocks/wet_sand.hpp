@@ -1,60 +1,99 @@
 #pragma once
 
+#include <cstddef>
+
 #include "sbx_interne.h"
 #include "surface.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace sbx::blocks {
+
+// The cell rules transport all stacks in exactly the same order as material.
+template<class Parcel>
+inline void permuteParcels(std::vector<Parcel>& parcels, int k, int stride, unsigned permutation) {
+    const Parcel old[] = {parcels[k], parcels[k + 1], parcels[k + stride], parcels[k + stride + 1]};
+    parcels[k] = old[permutation & 3];
+    parcels[k + 1] = old[(permutation >> 2) & 3];
+    parcels[k + stride] = old[(permutation >> 4) & 3];
+    parcels[k + stride + 1] = old[permutation >> 6];
+}
+
+template<class Parcel>
+inline void lowerJetParcels(std::vector<Parcel>& parcels, int water, int destination, int top, int stride) {
+    const Parcel air = parcels[destination];
+    parcels[destination] = parcels[water];
+    for (int k = water; k > top; k -= stride) parcels[k] = parcels[k - stride];
+    parcels[top] = air;
+}
 
 // A free water pixel holds 64 quanta. A sand pixel can bind 16 of them in
 // its pores. Both wet sand and partially filled free pixels keep their exact
 // parcel when a block, a body, a surface pass or the brush moves matter.
 class WetSand {
-    enum { Full = 64, Capacity = 16, Intake = 2 };
+    enum { Full = 64, Capacity = 16, Intake = 2, Gravity = 4 };
     struct Parcel {
-        std::int32_t sensible = 0;  // quanta times the native water temperature
+        std::int64_t sensible = 0;  // 1 unit heats 1 quantum by 1 native temperature unit
         std::uint8_t amount = 0;
     };
+    struct Changes {
+        std::int64_t potential = 0, surface = 0, thermal = 0;
+    };
     std::vector<Parcel> parcels_;
+    // Each tile (or row of blocks for the untiled solver) has a single writer
+    // within either phase. Integer sums make the reported work thread independent.
+    std::vector<Changes> changes_;
 
-    void move(int src, int dst, int amount) {
-        auto& a = parcels_[src];
-        auto& b = parcels_[dst];
-        // Keep the division remainder with the donor. The last quantum takes
-        // its remaining heat, including for temperatures below zero.
-        const int heat = a.sensible * amount / a.amount;
-        a.amount -= amount;
-        a.sensible -= heat;
-        b.amount += amount;
-        b.sensible += heat;
+    // An unwetted grain stores 16² units of interfacial energy. At n bound
+    // quanta it has (16-n)² left. The unfilled pores thus have the strongest
+    // suction. Gravity costs 4 units per quantum raised by one lattice row.
+    static int surface(int material, int n) {
+        return material == SABLE ? (Capacity - n) * (Capacity - n) : 0;
     }
 
-    // Only the two sites sharing this face may exchange a parcel. Emptying
-    // the last free quantum opens an air pixel for the native flow rule.
-    unsigned face(std::uint8_t* material, std::uint32_t* state, int a, int b, bool vertical) {
+    // Only sites sharing this face exchange water. Kinetic energy is zero
+    // for the overdamped transfer. Wetting and gravitational work that is
+    // not spent raising liquid thermalizes in the arriving parcel.
+    unsigned face(std::uint8_t* material, std::uint32_t* state, int a, int b, bool vertical,
+                  Changes& changes) {
         const int ma = material[a], mb = material[b];
-        int src = a, dst = b, amount = 0;
-        if ((ma == EAU && mb == SABLE) || (ma == SABLE && mb == EAU)) {
-            if (mb == EAU) std::swap(src, dst);
-            amount = std::min({int(Intake), int(parcels_[src].amount), Capacity - parcels_[dst].amount});
-        } else if (ma == SABLE && mb == SABLE) {
-            // A saturation gradient wets the next grain. Gravity biases a
-            // vertical exchange downwards by one quantum of capillary head.
-            int difference = parcels_[a].amount - parcels_[b].amount + int(vertical);
-            if (difference < 0) { difference = -difference; std::swap(src, dst); }
-            amount = std::min({difference / 2, int(Intake), int(parcels_[src].amount),
-                               Capacity - parcels_[dst].amount});
-        } else if (vertical && ma == EAU && mb == EAU) {
-            // Refill a partially drained pixel from immediately above. The
-            // volume change reaches the free surface as the lower pores fill.
-            amount = std::min(int(parcels_[a].amount), Full - parcels_[b].amount);
-        }
-        if (amount <= 0) return 0;
-        move(src, dst, amount);
-        if (material[src] == EAU && !parcels_[src].amount) {
+        int src = a, dst = b;
+        if ((ma == SABLE && mb == EAU) ||
+            (ma == SABLE && mb == SABLE && 2 * (parcels_[a].amount - parcels_[b].amount) +
+                                           Gravity * int(vertical) < 0))
+            std::swap(src, dst);
+        const int from = material[src], to = material[dst];
+        const bool refill = vertical && from == EAU && to == EAU;
+        if (!refill && !(to == SABLE && (from == SABLE || from == EAU))) return 0;
+        auto& donor = parcels_[src];
+        auto& receiver = parcels_[dst];
+        int amount = std::min(int(donor.amount), (refill ? Full : Capacity) - receiver.amount);
+        if (!refill) amount = std::min(int(Intake), amount);
+        const int rise = vertical ? (src == a ? -1 : 1) : 0;
+        const auto surfaceAfter = [&](int q) {
+            return surface(from, donor.amount - q) + surface(to, receiver.amount + q);
+        };
+        // Require every quantum to be driven downhill in total potential.
+        // Near saturation the remaining surface work can no longer lift water.
+        while (amount > 0 && Gravity * rise + surfaceAfter(amount) - surfaceAfter(amount - 1) >= 0)
+            --amount;
+        if (!amount) return 0;
+        const int dPotential = Gravity * rise * amount;
+        const int dSurface = surfaceAfter(amount) - surfaceAfter(0);
+        const auto before = donor.sensible + receiver.sensible;
+        // The last quantum takes the residual heat, even below zero.
+        const auto heat = donor.sensible * amount / donor.amount;
+        donor.amount -= amount;
+        donor.sensible -= heat;
+        receiver.amount += amount;
+        receiver.sensible += heat - dPotential - dSurface;
+        changes.potential += dPotential;
+        changes.surface += dSurface;
+        changes.thermal += donor.sensible + receiver.sensible - before;
+        if (from == EAU && !donor.amount) {
             material[src] = AIR;
             if (state) state[src] = 0;
             return Transferred | Vacated;
@@ -67,9 +106,10 @@ public:
 
     bool active() const { return !parcels_.empty(); }
 
-    void initialize(const grille& g, const SbxScene& s) {
+    void initialize(const grille& g, const SbxScene& s, std::size_t workerRegions) {
         if (!(s.interactions & SBX_ABSORPTION)) return;
         parcels_.resize(std::size_t(g.ligne) * g.hp);
+        changes_.resize(workerRegions);
         for (int y = 0; y < g.h; ++y) {
             for (int x = 0; x < g.w; ++x) {
                 const int k = (y + 1) * g.ligne + x + 1;
@@ -80,28 +120,41 @@ public:
 
     void depositWater(int k, int temperature) { parcels_[k] = {temperature * Full, Full}; }
 
-    unsigned exchange(std::uint8_t* material, std::uint32_t* state, int k, int stride) {
+    unsigned exchange(std::uint8_t* material, std::uint32_t* state, int k, int stride, int region) {
         // Each phase partitions the world into disjoint 2x2 blocks. In the
         // opposite phase we visit the faces on the other side of each site.
         if (!(parcels_[k].amount | parcels_[k + 1].amount |
               parcels_[k + stride].amount | parcels_[k + stride + 1].amount)) return 0;
-        unsigned changed = face(material, state, k, k + stride, true);
-        changed |= face(material, state, k + 1, k + stride + 1, true);
-        changed |= face(material, state, k, k + 1, false);
-        changed |= face(material, state, k + stride, k + stride + 1, false);
+        auto& changes = changes_[region];
+        unsigned changed = face(material, state, k, k + stride, true, changes);
+        changed |= face(material, state, k + 1, k + stride + 1, true, changes);
+        changed |= face(material, state, k, k + 1, false, changes);
+        changed |= face(material, state, k + stride, k + stride + 1, false, changes);
         return changed;
+    }
+
+    SbxEnergieMouillage energy() const {
+        Changes sum{};
+        for (const auto& c : changes_) {
+            sum.potential += c.potential;
+            sum.surface += c.surface;
+            sum.thermal += c.thermal;
+        }
+        return {double(sum.potential), 0.0, double(sum.surface), double(sum.thermal)};
     }
 
     // Capillary contact with a supporting grain can hold a slope. A grain
     // with an empty space below still falls. The middle of the saturation
     // range binds most strongly; at saturation a bridge holds less readily.
+    static int bridgeStrength(int amount) { return std::min(2 * amount, 3 * Capacity / 2 - amount); }
+    int cohesion(int k) const { return active() ? bridgeStrength(parcels_[k].amount) : 0; }
+
     unsigned bonds(int k, int stride, unsigned materials, unsigned draw) const {
         unsigned bonds = 0;
         for (int x = 0; x < 2; ++x) {
             if (((materials >> (2 * x)) & 0x33u) != (SABLE | SABLE << 4)) continue;
             const int amount = std::max(parcels_[k + x].amount, parcels_[k + stride + x].amount);
-            const int strength = std::min(2 * amount, 3 * Capacity / 2 - amount);
-            if (int(draw) < strength) bonds |= 1u << x;
+            if (int(draw) < bridgeStrength(amount)) bonds |= 1u << x;
         }
         return bonds;
     }
@@ -126,34 +179,33 @@ public:
     }
 
     void permute(int k, int stride, unsigned permutation) {
-        const Parcel old[] = {parcels_[k], parcels_[k + 1], parcels_[k + stride], parcels_[k + stride + 1]};
-        parcels_[k] = old[permutation & 3];
-        parcels_[k + 1] = old[(permutation >> 2) & 3];
-        parcels_[k + stride] = old[(permutation >> 4) & 3];
-        parcels_[k + stride + 1] = old[permutation >> 6];
+        if (active()) permuteParcels(parcels_, k, stride, permutation);
+    }
+    void swap(int a, int b) { if (active()) std::swap(parcels_[a], parcels_[b]); }
+    void lowerJet(int water, int destination, int top, int stride) {
+        if (active()) lowerJetParcels(parcels_, water, destination, top, stride);
     }
 
-    void swap(int a, int b) { if (active()) std::swap(parcels_[a], parcels_[b]); }
-
-    void lowerJet(int water, int destination, int top, int stride) {
-        if (!active()) return;
-        const Parcel air = parcels_[destination];
-        parcels_[destination] = parcels_[water];
-        for (int k = water; k > top; k -= stride) parcels_[k] = parcels_[k - stride];
-        parcels_[top] = air;
+    int quantityAt(int material, int k) const {
+        if (material != EAU && material != SABLE) return 0;
+        return active() ? int(parcels_[k].amount) : (material == EAU ? Full : 0);
     }
 
     std::uint8_t saturation(int material, int k) const {
         return active() && material == SABLE ? std::uint8_t(parcels_[k].amount * 255 / Capacity) : 0;
     }
 
-    std::int16_t temperature(int material, int k, std::int16_t native) const {
-        if (!active() || !parcels_[k].amount) return native;
-        const auto& p = parcels_[k];
-        if (material == EAU) return std::int16_t(p.sensible / p.amount);
-        // The skeleton and the retained water carry their separate sensible
-        // heat. The inspector shows the temperature of the wet mixture.
-        return std::int16_t((Full * native + p.sensible) / (Full + p.amount));
+    std::int64_t sensibleHeat(int k) const { return parcels_[k].sensible; }
+
+    std::int16_t temperature(int material, int k, std::int16_t native, double extraHeat = 0.) const {
+        const int n = active() ? parcels_[k].amount : 0;
+        if (!n && (material != SABLE || extraHeat == 0.)) return native;
+        // The skeleton and retained water carry separate heat. Only the
+        // displayed mixture temperature is rounded and limited to the ABI.
+        const int skeleton = material == SABLE ? Full : 0;
+        const auto heat = double(n ? sensibleHeat(k) : 0) + skeleton * int(native) + extraHeat;
+        return std::int16_t(std::clamp(heat / (skeleton + n), double(std::numeric_limits<std::int16_t>::min()),
+                                                              double(std::numeric_limits<std::int16_t>::max())));
     }
 
     SbxEauSable water(const grille& g) const {

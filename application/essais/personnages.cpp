@@ -21,7 +21,8 @@ bool memeActeur(const sbx::Personnage& a, const sbx::Personnage& b) {
     return a.x == b.x && a.y == b.y && a.vitesseY == b.vitesseY && a.cible == b.cible &&
            a.sens == b.sens && a.attente == b.attente && a.passages == b.passages &&
            a.sauts == b.sauts && a.appui == b.appui && a.mouille == b.mouille &&
-           a.pasContreSable == b.pasContreSable && a.attentePlacement == b.attentePlacement;
+           a.pasContreSable == b.pasContreSable && a.attentePlacement == b.attentePlacement &&
+           a.altitude == b.altitude && a.vitesseImpact == b.vitesseImpact && a.vueDessus == b.vueDessus;
 }
 
 int reglageGpu(const SbxMoteur& m) {
@@ -285,6 +286,144 @@ bool obstacle(sbx::Configuration c) {
     const auto& humain = acteurs.liste()[0];
     return humain.x > 60 && humain.x + humain.parcours.largeur / 3 < 67.5 && humain.passages == 0;
 }
+
+// Un sol immobile permet de vérifier où et quand le contrôleur transmet une
+// charge. Les tests de chaque moteur valident ensuite sa déformation effective.
+struct SolInstrumente {
+    const sbx::Scene& scene;
+    std::vector<SbxAppuiSable> appuis;
+    std::uint64_t soutenus = 0;
+    bool acceptePose = true, valide = true;
+};
+
+SbxMoteur instrumenterSol(bool enPlan) {
+    SbxMoteur m{};
+    m.capacites = enPlan ? SBX_VUE_DESSUS : 0;
+    m.avancer = [](void*, int) {};
+    m.inspecter = [](void* monde, int x, int y, SbxPixel* p) {
+        const auto& s = static_cast<SolInstrumente*>(monde)->scene;
+        p->materiau = s.materiaux[std::size_t(y) * s.largeur + x];
+        return 1;
+    };
+    if (!enPlan)
+        m.occuper = [](void* monde, const SbxBande*, int) { return int(static_cast<SolInstrumente*>(monde)->acceptePose); };
+    m.appuyer_sable = [](void* monde, const SbxAppuiSable* appuis, int n) {
+        auto& sol = *static_cast<SolInstrumente*>(monde);
+        const auto& s = sol.scene;
+        int acceptes = 0;
+        for (int i = 0; i < n; ++i) {
+            const auto& a = appuis[i];
+            if (a.x0 < 0 || a.x1 > s.largeur || a.x0 >= a.x1 || a.y < 0 || a.y >= s.hauteur ||
+                !std::isfinite(a.pression) || a.pression <= 0 || std::abs(a.sens) > 1) {
+                sol.valide = false;
+                continue;
+            }
+            sol.appuis.push_back(a);
+            const auto ligne = s.materiaux.begin() + std::size_t(a.y) * s.largeur;
+            acceptes += std::find(ligne + a.x0, ligne + a.x1, SBX_SABLE) != ligne + a.x1;
+        }
+        sol.soutenus += acceptes;
+        return acceptes;
+    };
+    return m;
+}
+
+bool verifierAppuisEnCoupe() {
+    constexpr int w = 320, h = 180, solY = 130;
+    auto scene = sbx::construireScene(*sbx::trouverScene("personnages"), w, h);
+    auto m = instrumenterSol(false);
+    for (auto route : scene.parcours) {
+        std::fill(scene.materiaux.begin(), scene.materiaux.end(), SBX_AIR);
+        std::fill(scene.materiaux.begin() + w * solY, scene.materiaux.end(), SBX_SABLE);
+        if (route.espece != SBX_LIBELLULE)
+            for (int j = 0; j < route.nb_points; ++j) route.points[j].y = solY - 1;
+        auto s = scene.contrat(SBX_EMPREINTES);
+        s.parcours = &route; s.nb_parcours = 1;
+        SolInstrumente sol{scene, {}};
+        sol.acceptePose = false;
+        sbx::Personnages acteurs;
+        acteurs.charger(s, &m);
+        if (acteurs.placer(m, &sol)) return false;
+        acteurs.avancer(m, &sol, 10);
+        if (!sol.appuis.empty()) return false;
+        sol.acceptePose = true;
+        acteurs.charger(s, &m);
+        double chargeRepos = 0, picReception = 0;
+        int enAir = 0;
+        for (int i = 0; i < 180; ++i) {
+            sol.appuis.clear();
+            acteurs.avancer(m, &sol);
+            const auto& a = acteurs.liste().front();
+            if (!a.appui || a.vitesseY < 0 || route.espece == SBX_LIBELLULE) {
+                if (!sol.appuis.empty()) return false;
+                ++enAir;
+                continue;
+            }
+            double charge = 0;
+            for (const auto& appui : sol.appuis) {
+                if (appui.y != solY) return false;
+                int touches = 0;
+                sbx::parcourirSilhouette(a, i, w, h, [&](int x, int y, char) {
+                    if (y + 1 == appui.y && x >= appui.x0 && x < appui.x1) ++touches;
+                });
+                if (touches != appui.x1 - appui.x0) return false;
+                charge += appui.pression * touches;
+            }
+            if (a.vitesseImpact > 0) picReception = std::max(picReception, charge);
+            else if (charge > 0) {
+                if (chargeRepos && std::abs(charge - chargeRepos) > .00001) return false;
+                chargeRepos = charge;
+            }
+        }
+        if (route.espece == SBX_HUMAIN && (enAir || !chargeRepos)) return false;
+        if (route.espece == SBX_GRENOUILLE && (!enAir || !chargeRepos || picReception < 5 * chargeRepos)) return false;
+        if (route.espece == SBX_LIBELLULE && (enAir != 180 || sol.soutenus)) return false;
+        if (!sol.valide || acteurs.appuisSable() != sol.soutenus) return false;
+        std::fill(scene.materiaux.begin() + w * solY, scene.materiaux.end(), SBX_ROCHE);
+        sol.appuis.clear();
+        acteurs.avancer(m, &sol, 180);
+        if (!sol.appuis.empty()) return false;
+    }
+    return true;
+}
+
+bool verifierAppuisEnPlan() {
+    const auto scene = sbx::construireScene(*sbx::trouverScene("confluence"), 320, 180);
+    const auto m = instrumenterSol(true);
+    SolInstrumente sol{scene, {}}, temoin{scene, {}};
+    sbx::Personnages avec, sans;
+    avec.charger(scene.contrat(SBX_ABSORPTION | SBX_EMPREINTES), &m);
+    sans.charger(scene.contrat(SBX_ABSORPTION), &m);
+    if (!avec.parcoursEnPlan() || !sans.parcoursEnPlan() || avec.liste().size() != 3 ||
+        sans.liste().size() != 3 || !avec.placer(m, &sol) || !sans.placer(m, &temoin)) return false;
+    for (int n = 0; n < 1000; ++n) {
+        sol.appuis.clear();
+        avec.avancer(m, &sol); sans.avancer(m, &temoin);
+        for (std::size_t i = 0; i < avec.liste().size(); ++i)
+            if (!memeActeur(avec.liste()[i], sans.liste()[i])) return false;
+        for (const auto& appui : sol.appuis) {
+            for (int x = appui.x0; x < appui.x1; ++x) {
+                bool sousPatte = false;
+                for (const auto& a : avec.liste()) {
+                    if (!a.appui || a.altitude > 0 || a.parcours.espece == SBX_LIBELLULE) continue;
+                    sbx::parcourirSilhouette(a, avec.pas(), scene.largeur, scene.hauteur, [&](int px, int py, char) {
+                        if (px == x && py == appui.y) sousPatte = true;
+                    });
+                }
+                if (!sousPatte) return false;
+            }
+        }
+    }
+    const auto& a = avec.liste();
+    return sol.valide && sol.soutenus > 0 && avec.appuisSable() == sol.soutenus &&
+           temoin.appuis.empty() && sans.appuisSable() == 0 && a[0].passages >= 2 && a[1].sauts >= 2 && a[2].passages >= 4;
+}
+
+bool verifierAppuis() {
+    if (!verifierAppuisEnCoupe()) { std::fputs("Charge, réception ou contour de la semelle en coupe\n", stderr); return false; }
+    if (!verifierAppuisEnPlan()) { std::fputs("Appuis ou trajectoires comparées en vue de dessus\n", stderr); return false; }
+    return true;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -292,15 +431,15 @@ int main(int argc, char** argv) {
     const auto scene = sbx::construireScene(*sbx::trouverScene("personnages"), 144, 81);
     if (argc == 2 && !std::strcmp(argv[1], "--exiger-gpu")) return basculesGpu(scene) ? 0 : 1;
     if (argc == 2 && !std::strcmp(argv[1], "--progression")) return parcoursLongs() ? 0 : 1;
+    if (argc == 2 && !std::strcmp(argv[1], "--appuis")) return verifierAppuis() ? 0 : 1;
     if (argc != 1) return 2;
-    // Les personnages vivent dans une coupe verticale : les moteurs vus de
-    // dessus (un pixel = une colonne d'eau) ne les reçoivent pas.
+    // Les essais de sillage et d'occupation de cette matrice concernent la coupe.
     auto configs = sbx::matrice();
     configs.erase(std::remove_if(configs.begin(), configs.end(),
                                  [](const sbx::Configuration& c) { return (c.moteur->capacites & SBX_VUE_DESSUS) != 0; }),
                   configs.end());
     int indisponibles = 0;
-    bool ok = !configs.empty();
+    bool ok = !configs.empty() && verifierAppuis();
     for (const auto& c : configs) ok &= valider(c, scene, indisponibles);
     sbx::Configuration pixels;
     if (!sbx::lireConfiguration("cpp-pixels", pixels)) return 1;

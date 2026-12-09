@@ -15,7 +15,13 @@ double maintenant() {
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 const char* nomInteractions(unsigned interactions) {
-    return interactions & SBX_ABSORPTION ? "absorption" : "temoin";
+    switch (interactions) {
+    case 0: return "temoin";
+    case SBX_ABSORPTION: return "absorption";
+    case SBX_EMPREINTES: return "empreintes";
+    case SBX_ABSORPTION | SBX_EMPREINTES: return "absorption+empreintes";
+    default: return "inconnu";
+    }
 }
 
 std::string cle(const std::string& moteur, const std::string& scene, unsigned interactions) {
@@ -34,8 +40,8 @@ InfoVersion infoVersion() { return {SBX_BUILD, SBX_BRANCHE, SBX_COMMIT, SBX_PLAT
 
 Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
     if (p_.interactions.empty()) {
-        if (p_.matrice) p_.interactions.push_back(0);
-        p_.interactions.push_back(SBX_ABSORPTION);
+        if (p_.matrice) p_.interactions = {0, SBX_ABSORPTION, SBX_EMPREINTES};
+        p_.interactions.push_back(SBX_ABSORPTION | SBX_EMPREINTES);
     }
     std::vector<Configuration> configs;
     if (p_.matrice) configs = matrice();
@@ -138,6 +144,7 @@ void Banc::demarrer() {
     }
     bilanInitial_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauInitiale_);
     bilanEchauffe_ = false;
+    energieEchauffee_ = false;
 }
 
 void Banc::terminer() {
@@ -148,7 +155,18 @@ void Banc::terminer() {
     moteur.materiaux(monde_, m.data());
     r.empreinte = empreinte(m.data(), m.size());
     r.debut = eauApresEchauffement_;
+    r.appuisMesures = personnages_.appuisSable() - appuisApresEchauffement_;
+    SbxEnergieAppui energieAppuis{};
+    r.bilanAppuis = bilanAppuisInitial_ && moteur.energie_appuis(monde_, &energieAppuis);
+    if (r.bilanAppuis) r.travailAppuis = energieAppuis.external_work - energieAppuisInitiale_.external_work;
     r.bilanEau = bilanInitial_ && bilanEchauffe_ && moteur.bilan_eau_sable(monde_, &r.fin);
+    SbxEnergieMouillage finale{};
+    r.bilanMouillage = energieEchauffee_ && moteur.energie_mouillage(monde_, &finale);
+    if (r.bilanMouillage) {
+        const auto& d = energieApresEchauffement_;
+        r.energie = {finale.potential - d.potential, finale.kinetic - d.kinetic,
+                     finale.surface - d.surface, finale.thermal - d.thermal};
+    }
     const SbxGrille grille = moteur.grille_physique ? moteur.grille_physique(monde_) : SbxGrille{};
     // Avec le réglage « gpu » : quelques pas de plus, hors mesure et après
     // l'empreinte, où chaque passe est attendue une à une pour dire où part le
@@ -175,9 +193,14 @@ void Banc::terminer() {
     }
     const Scene scene = construireScene(*t.scene, p_.largeur, p_.hauteur, p_.graine);
     r.remarque = decrireIncompatibilites(moteur, incompatibilites(scene, moteur));
-    if (personnages_.decorSeulEnVueDeDessus()) r.remarque += "Vue de dessus, decor sans personnages";
-    if (!personnages_.liste().empty() && !moteur.remuer_eau)
-        r.remarque += "SILLAGE INDISPONIBLE";
+    auto noter = [&](const char* texte) {
+        if (!r.remarque.empty()) r.remarque += " / ";
+        r.remarque += texte;
+    };
+    if (personnages_.parcoursEnPlan()) noter("Vue de dessus, parcours au sol");
+    else if (personnages_.decorSeulEnVueDeDessus()) noter("Vue de dessus, decor sans personnages");
+    if (!personnages_.liste().empty() && !personnages_.parcoursEnPlan() && !moteur.remuer_eau)
+        noter("SILLAGE INDISPONIBLE");
     if (grille.largeur > 0 && grille.hauteur > 0) {
         char resolution[120];
         std::snprintf(resolution, sizeof resolution, "Grille physique %d x %d mailles (%.1f x %.1f pixels/maille)",
@@ -199,6 +222,14 @@ void Banc::terminer() {
         r.remarque += r.bilanEau ? "BILAN EAU NON CONSERVE" : "BILAN EAU INDISPONIBLE";
         r.ok = false;
     }
+    if ((r.interactions & SBX_ABSORPTION) && r.bilanEau && r.bilanMouillage &&
+        r.fin.retenue == r.debut.retenue && r.energie.potential == 0 && r.energie.kinetic == 0 &&
+        r.energie.surface == 0 && r.energie.thermal == 0) {
+        if (!r.remarque.empty()) r.remarque += " / ";
+        r.remarque += "Aucune variation de mouillage mesurable pendant les pas chronométrés";
+    }
+    if ((r.interactions & SBX_EMPREINTES) && !r.appuisMesures)
+        noter("Aucun appui sur le sable pendant les pas chronométrés");
     resultats_.push_back(r);
     ++courante_;
 }
@@ -211,7 +242,10 @@ bool Banc::travailler(double budget) {
         while (pas_ < p_.echauffement + p_.mesures) {
             if (pas_ == p_.echauffement) {
                 const SbxMoteur& m = *t.config.moteur;
+                energieEchauffee_ = m.energie_mouillage && m.energie_mouillage(monde_, &energieApresEchauffement_);
                 bilanEchauffe_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauApresEchauffement_);
+                appuisApresEchauffement_ = personnages_.appuisSable();
+                bilanAppuisInitial_ = m.energie_appuis && m.energie_appuis(monde_, &energieAppuisInitiale_);
             }
             const double a = maintenant();
             personnages_.avancer(*t.config.moteur, monde_);
@@ -243,7 +277,9 @@ std::string Banc::rapport() const {
     for (int k = 0; k < sbx_nb_moteurs; ++k)
         if (sbx_moteurs[k]->parametres) t += std::string("Paramètres ") + sbx_moteurs[k]->id + " : " + sbx_moteurs[k]->parametres + "\n";
     t += "\nEau libre et retenue en unites natives de chaque moteur, relevees hors chronometrage.\n";
-    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\n";
+    t += "Les segments d’appui comptent les contacts acceptés pendant la mesure. Le travail reçu par le terrain est en unités natives.\n";
+    t += "Variations d’énergie dues au mouillage pendant la mesure, en unités propres au moteur.\n";
+    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\tsegments d’appui\ttravail des appuis\tΔ pesanteur\tΔ cinétique\tΔ surface\tΔ thermique\n";
     for (const auto& r : resultats_) {
         if (r.ok)
             std::snprintf(ligne, sizeof ligne, "%s\t%s\t%s\t%.3f\t%.3f\t%.3f\t%08x\t%s", r.moteur.c_str(), r.reglages.c_str(),
@@ -256,8 +292,18 @@ std::string Banc::rapport() const {
         t += nomInteractions(r.interactions);
         if (r.bilanEau)
             t += "\t" + std::to_string(r.debut.libre) + "\t" + std::to_string(r.debut.retenue)
-               + "\t" + std::to_string(r.fin.libre) + "\t" + std::to_string(r.fin.retenue) + "\n";
-        else t += "\t-\t-\t-\t-\n";
+               + "\t" + std::to_string(r.fin.libre) + "\t" + std::to_string(r.fin.retenue);
+        else t += "\t-\t-\t-\t-";
+        t += r.ok ? "\t" + std::to_string(r.appuisMesures) : "\t-";
+        if (r.bilanAppuis) {
+            std::snprintf(ligne, sizeof ligne, "\t%.9g", r.travailAppuis);
+            t += ligne;
+        } else t += "\t-";
+        if (r.bilanMouillage) {
+            std::snprintf(ligne, sizeof ligne, "\t%.9g\t%.9g\t%.9g\t%.9g\n",
+                          r.energie.potential, r.energie.kinetic, r.energie.surface, r.energie.thermal);
+            t += ligne;
+        } else t += "\t-\t-\t-\t-\n";
     }
     const auto absents = manquants();
     if (const auto n = echecs()) t += "\nMesures en échec : " + std::to_string(n) + "\n";

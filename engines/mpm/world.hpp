@@ -37,6 +37,7 @@ struct Node {
     Vec mixture{};
 };
 class World {
+    friend struct CapillaryTrial;
     static constexpr double gravity = .035, dt = .11, bulkWater = 12., bulkSand = 24., shearModulus = 7.;
 
     // Dynamic shear viscosity in grid units (water density = 1).
@@ -55,7 +56,10 @@ class World {
     std::vector<uint8_t> solidNode, settlingRegions;
     mutable multi::ParticleRaster raster;
     mutable bool dirty = false;
-    bool wetting;
+    bool wetting, footprints;
+    SbxEnergieMouillage exchanges{};
+    std::vector<double> compaction;
+    SbxEnergieAppui loadEnergy{};
     struct SandCell { int head = -1; int64_t capacity = 0, retained = 0; };
     mutable std::vector<SandCell> sandCells;
     mutable std::vector<int> nextGrain;
@@ -111,13 +115,13 @@ class World {
         const double dm = units / (double(multi::quantum) * domain.area);
         // Binding exchanges surface energy, gravitational work and the kinetic
         // energy lost when the two velocities mix. Momentum transfers with water.
-        double released = dm * gravity * (to.pos.y - from.pos.y)
-                        + wettingEnergy(to.retained, cap) - wettingEnergy(to.retained + units, cap);
+        const double potential = dm * gravity * (from.pos.y - to.pos.y);
+        double surface = wettingEnergy(to.retained + units, cap) - wettingEnergy(to.retained, cap);
         if (poreSource) {
             const auto sourceCap = poreCapacity(from);
-            released += wettingEnergy(from.retained, sourceCap) -
-                        wettingEnergy(from.retained - units, sourceCap);
+            surface += wettingEnergy(from.retained - units, sourceCap) - wettingEnergy(from.retained, sourceCap);
         }
+        const double released = -potential - surface;
         if (released < -1e-14 * dm) return; // the capillary head cannot lift this water
         const double share = poreSource ? dm / from.mass : double(units) / available;
         const double heat = from.thermal * share;
@@ -135,6 +139,10 @@ class World {
             from.pixels = double(available - units) / multi::quantum;
             from.restVolume *= 1. - share;
         }
+        exchanges.potential += potential;
+        exchanges.surface += surface;
+        exchanges.kinetic -= dissipation;
+        exchanges.thermal += released + dissipation;
         absorbed[destIndex] += units;
     }
     void soak() {
@@ -290,8 +298,8 @@ class World {
         const Vec stored = frictionLimited(rotated + strainRate * (shearModulus * dt), pressure, cohesion);
         p.deviator = stored.x;
         p.shear = stored.y;
-        // Only deformation dissipates energy. Contacts cannot pull grains together
-        // or transmit shear above the friction cone, even during unloading.
+        // Contact is compressive. Liquid bridges add bounded shear strength to
+        // the friction cone, including while external pressure is unloading.
         const double contactPressure = std::max(0., pressure - sandBulkDamping * dilation);
         const Vec contact = frictionLimited(stored + strainRate * sandShearDamping, contactPressure, cohesion);
         p.stress = {contact.x - contactPressure, contact.y, contact.y, -contact.x - contactPressure};
@@ -637,11 +645,54 @@ class World {
             }
         }
     }
+    // Quasistatic plane-strain indentation of the upper granular layer.
+    // The settlement profile (1-2u²) exp(-u²) integrates to zero across the
+    // sole and shoulders: material spreads outwards to form lateral ridges.
+    void indent(int first, int end, int y, double pressure, int direction) {
+        const double centre = (first + .5 * (end - first)) / domain.dx;
+        const double width = (end - first) / domain.dx;
+        const double radius = std::max(.85, .5 * width);
+        const double depth = std::max(1., std::min(3., radius));
+        const double head = std::min(1., width / (2 * radius)) * pressure * domain.ny;
+        for (size_t i = 0; i < points[1].size(); ++i) {
+            Marker &p = points[1][i];
+            const double u = (p.pos.x - centre) / radius, z = p.pos.y - (y + .5) / domain.dy;
+            if (std::abs(u) > 2.5 || z < -1. || z > 3. * depth) continue;
+            const int foot = std::clamp(domain.pixelX(p.pos.x), first, end - 1);
+            if (!multi::visibleSegment(domain, domain.position(foot, y), p.pos)) continue;
+            const double strength = 1. + .6 * saturation(p);
+            const double target = std::min(3., 1.25 * std::log1p(head / strength)) *
+                                  std::exp(-u*u - std::max(0., z) / depth);
+            // Plastic hardening travels with each material point. Repeating an
+            // unchanged static pressure can only approach its finite yield depth.
+            const double increment = std::min(.75, .65 * (target - compaction[i]));
+            if (increment <= 1.e-6) continue;
+            Vec displacement{increment * (u * std::min(1.5, radius / depth) + .12 * direction),
+                             increment * (1. - 2. * u * u)};
+            const Vec initial = p.pos;
+            multi::advect(domain, p.pos, displacement, 1.);
+            const Vec actual = p.pos - initial;
+            const double distance = multi::norm(actual);
+            if (distance == 0.) continue;
+            compaction[i] += increment;
+            // External work lifts the ridges and overcomes granular friction.
+            // A descending point releases its gravitational energy as heat.
+            const double potential = -p.mass * gravity * actual.y;
+            const double friction = p.mass * gravity * sandFriction * strength * distance;
+            const double work = std::max(0., potential) + friction;
+            const double heat = work - potential;
+            p.thermal += heat;
+            loadEnergy.external_work += work;
+            loadEnergy.potential += potential;
+            loadEnergy.thermal += heat;
+        }
+    }
 
   public:
     World(const SbxScene &s, const int *)
         : domain(s, 72, 42), nodes(domain.nx * domain.ny), previousPressure(nodes.size()),
-          neighbors(nodes.size()), solidNode(nodes.size()), raster(domain, s), wetting((s.interactions & SBX_ABSORPTION) != 0) {
+          neighbors(nodes.size()), solidNode(nodes.size()), raster(domain, s), wetting((s.interactions & SBX_ABSORPTION) != 0),
+          footprints((s.interactions & SBX_EMPREINTES) != 0) {
         updateWalls();
         for (int phase = 0; phase < 2; ++phase)
             for (const auto &p :
@@ -663,6 +714,34 @@ class World {
         for (auto &p : points[0])
             p.velocity += wake.delta(p.pos, p.velocity);
         // Marker thermal energy is independent of externally supplied kinetic work.
+    }
+    SbxEnergieAppui sandLoadEnergy() const { return loadEnergy; }
+    int loadSand(const SbxAppuiSable *loads, int count) {
+        if (!footprints || !loads || count <= 0 || points[1].empty()) return 0;
+        refresh();
+        compaction.resize(points[1].size());
+        int accepted = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto &l = loads[i];
+            if (l.x0 < 0 || l.x1 > domain.width || l.x0 >= l.x1 || l.y < 0 || l.y >= domain.height ||
+                !std::isfinite(l.pression) || l.pression <= 0 || l.sens < -1 || l.sens > 1) continue;
+            bool supported = false;
+            auto carries = [&](int x) {
+                const int k = l.y * domain.width + x;
+                return raster.material[k] == SBX_SABLE &&
+                       (l.y == 0 || raster.material[k - domain.width] != SBX_SABLE);
+            };
+            for (int x = l.x0; x < l.x1;) {
+                if (!carries(x)) { ++x; continue; }
+                const int first = x++;
+                while (x < l.x1 && carries(x)) ++x;
+                indent(first, x, l.y, l.pression, l.sens);
+                supported = true;
+            }
+            accepted += supported;
+        }
+        if (accepted) { dirty = true; sandIndexDirty = true; }
+        return accepted;
     }
     void step() {
         // A settling grain opens gaps in the water quadrature. Leave an
@@ -725,6 +804,7 @@ class World {
         for (const auto &p : points[1]) state.retenue += p.retained;
         return state;
     }
+    SbxEnergieMouillage wettingEnergy() const { return exchanges; }
     void readSaturation(uint8_t *out) const {
         if (!wetting) {
             std::fill_n(out, domain.rock.size(), 0);

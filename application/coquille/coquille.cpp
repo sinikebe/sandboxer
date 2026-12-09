@@ -140,7 +140,7 @@ std::uint32_t couleurSable(std::uint32_t sec, std::uint8_t saturation) {
 // Vue de dessus : la nuance du moteur assombrit la couleur du matériau (eau
 // profonde plus sombre, terrain haut plus clair).
 void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& nuances,
-                  const std::vector<std::uint8_t>& saturations, int w, int h) {
+                  const std::vector<std::uint8_t>& saturations, int w, int h, const sbx::Personnages& personnages) {
     static const int base[4][3] = {{150, 140, 120}, {70, 170, 215}, {226, 184, 120}, {110, 118, 114}};
     void* pixels = nullptr;
     int pitch = 0;
@@ -155,6 +155,7 @@ void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const s
             out[x] = m[i] == SBX_SABLE && !saturations.empty() ? couleurSable(couleur, saturations[i]) : couleur;
         }
     }
+    dessinerPersonnages(pixels, pitch, w, h, personnages);
     SDL_UnlockTexture(tex);
 }
 
@@ -248,7 +249,7 @@ private:
         if (monde_) { moteurMonde_->detruire(monde_); monde_ = nullptr; }
         const auto& def = sbx::scenes()[std::size_t(scene_)];
         const sbx::Scene s = sbx::construireScene(def, largeur(), hauteur(), graine_);
-        const SbxScene contrat = s.contrat(SBX_ABSORPTION);
+        const SbxScene contrat = s.contrat(SBX_ABSORPTION | SBX_EMPREINTES);
         personnages_.charger(contrat, &moteur());
         monde_ = config_.creer(contrat);
         moteurMonde_ = config_.moteur;
@@ -261,6 +262,8 @@ private:
             avertir("VOLUME INDISPONIBLE POUR LES CORPS");
         if (personnages_.decorSeulEnVueDeDessus())
             avertir("VUE DE DESSUS / DECOR SANS PERSONNAGES");
+        else if (personnages_.parcoursEnPlan())
+            avertir("VUE DE DESSUS / PERSONNAGES EN PLAN, APPUIS SUR LE TERRAIN");
         else if (!s.parcours.empty() && !moteur().remuer_eau)
             avertir("SILLAGE DES PERSONNAGES INDISPONIBLE SUR CE MOTEUR");
         if (!monde_) avertir(config_.nom() + " : CREATION IMPOSSIBLE A CETTE TAILLE");
@@ -580,7 +583,7 @@ void Coquille::dessiner(int sx, int sy) {
         if (moteur().nuances) {
             nuances_.resize(materiaux_.size());
             moteur().nuances(monde_, nuances_.data());
-            dessinerCarte(texture_.get(), materiaux_, nuances_, saturations_, largeur(), hauteur());
+            dessinerCarte(texture_.get(), materiaux_, nuances_, saturations_, largeur(), hauteur(), personnages_);
         } else dessinerGrille(texture_.get(), materiaux_, saturations_, largeur(), hauteur(), *palette_, personnages_);
         sale_ = false;
     }

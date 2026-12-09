@@ -16,6 +16,7 @@ struct Site {
     int nw = 0, ns = 0;
 };
 class World {
+    friend struct CapillaryTrial;
   public:
     multi::Domain domain;
 
@@ -50,9 +51,13 @@ class World {
         void remove(Pores p) { capacity -= p.capacity; filled -= p.filled; }
     };
     using PoreChannels = std::array<Pores, 5>;
-    bool wetting;
+    bool wetting, footprints;
+    SbxEnergieMouillage exchanges{};
+    SbxEnergieAppui loadEnergy{};
+    struct Crust { int level = -1, yield = 0; };
+    std::vector<Crust> bearing;
     std::vector<PoreChannels> pores, nextPores;
-    std::vector<int> seen, capillaryQueue;
+    std::vector<int> seen, capillaryQueue, mobilePores;
     unsigned injectedSand = 0;
     static constexpr int bindingEnergy = 8; // gravitational cost of four native links
     static int64_t shareHeat(int64_t heat, int64_t mass, int64_t total) {
@@ -108,6 +113,10 @@ class World {
                 if (!fromPore) grid[src].nw -= n;
                 grid[dst].sand[b].heat += heat + int64_t(n) * release;
                 receiver.filled += n;
+                exchanges.potential += int64_t(n) * (cells[dst].potential - cells[src].potential);
+                exchanges.kinetic += int64_t(n) * ((b != rest) - (a != rest));
+                if (!fromPore) exchanges.surface -= int64_t(n) * bindingEnergy;
+                exchanges.thermal += int64_t(n) * release;
                 left -= n;
             }
         }
@@ -118,6 +127,9 @@ class World {
         // represents capillary bridges even on a lattice with a single dry
         // grain per site and discrete pores on only one grain in four.
         seen.assign(mesh.size(), -1);
+        mobilePores.resize(mesh.size());
+        for (int k = 0; k < mesh.size(); ++k)
+            mobilePores[k] = totalPores(k).filled;
         for (int src = 0; src < mesh.size(); ++src) {
             if (!grid[src].nw) continue;
             capillaryQueue.clear();
@@ -150,8 +162,8 @@ class World {
             }
         }
         // Transport retained water further through a concentration gradient.
-        // Each face is visited once, bottom first; gravity may empty a single
-        // saturated pore downwards without alternating it back on the next step.
+        // Only water already bound at the start of this pass can travel, once.
+        // Gravity can drain one whole pore downhill despite integer rounding.
         for (const auto &face : mesh.faces) {
             if (!grid[face.a].ns || !grid[face.b].ns) continue;
             const auto a = totalPores(face.a), b = totalPores(face.b);
@@ -163,8 +175,9 @@ class World {
             const bool downhill = cells[src].potential > cells[dst].potential;
             const int n = int((std::abs(gradient) + (downhill ? denominator - 1 : 0)) / denominator);
             const int dir = face.normal.x != 0 ? east : south;
-            if (n && touching(face.a, SBX_SABLE, face.b, SBX_SABLE, dir))
-                takeWater(src, dst, std::min(n, std::max(1, cells[src].width / 4)), true);
+            const int amount = std::min({n, mobilePores[src], std::max(1, cells[src].width / 4)});
+            if (amount && touching(face.a, SBX_SABLE, face.b, SBX_SABLE, dir))
+                mobilePores[src] -= takeWater(src, dst, amount, true);
         }
     }
     static constexpr int heatScale = 16, kelvinOffset = 2732;
@@ -470,12 +483,75 @@ class World {
             link(f.b, f.a, horizontal ? west : north, limit);
         }
     }
+    int groundMaterial(int x, int y) const {
+        const int k = mesh.at(x, y);
+        if (k < 0) return SBX_ROCHE;
+        refresh(k);
+        return frame[y * domain.width + x];
+    }
+    // One quiescent packet is displaced by the external contact. Heat and
+    // pore water follow the ordinary transport rule. Lifting a packet costs
+    // its actual mass times the elevation change; shearing sand adds friction.
+    bool pushPacket(int src, int dst, int material) {
+        auto &channels = phase(grid[src], material);
+        for (int q = 0; q <= 4; ++q) {
+            if (!channels[q].count) continue;
+            const int bound = wetting && material == SBX_SABLE ?
+                              pores[src][q].share(1, channels[q].count).filled : 0;
+            const int mass = density(material) + bound;
+            const int lift = mass * (level(dst, rest) - level(src, q));
+            const int travel = std::abs(mesh.patches[src].base % domain.nx - mesh.patches[dst].base % domain.nx);
+            const int friction = material == SBX_SABLE ? mass * std::max(1, travel) : 0;
+            const int work = std::max(0, lift) + friction;
+            if (!move(grid, src, q, dst, rest, material, 1, work)) return false;
+            const int potential = mass * (cells[dst].potential - cells[src].potential);
+            loadEnergy.external_work += work;
+            loadEnergy.potential += potential;
+            loadEnergy.kinetic += lift - potential;
+            loadEnergy.thermal += work - lift;
+            valid[src] = valid[dst] = 0;
+            return true;
+        }
+        return false;
+    }
+    bool buildRim(int x, int y, int first, int end, int side, int depth) {
+        const int src = mesh.at(x, y);
+        const auto &patch = mesh.patches[src];
+        const int shoulder = std::max(1, (end - first) / 4);
+        const int edge = side < 0 ? std::min(first - shoulder - 1, patch.x0 - 1) :
+                                    std::max(end + shoulder, patch.x1);
+        const int spread = std::max((end - first + 1) / 2, int(std::ceil(domain.dx)));
+        int out = -1, lowest = -1;
+        for (int n = 0; n < spread; ++n) {
+            const int target = edge + side * n;
+            if (target < 0 || target >= domain.width) break;
+            const auto corner = domain.position(target, y);
+            if (!multi::visibleSegment(domain, domain.position(x, y), corner)) break;
+            for (int top = std::max(1, y - depth); top <= std::min(domain.height - 1, y + depth); ++top) {
+                if (groundMaterial(target, top) != SBX_SABLE) continue;
+                const int above = groundMaterial(target, top - 1), dst = mesh.at(target, top - 1);
+                if ((above == SBX_AIR || above == SBX_EAU) && top > lowest && dst != src &&
+                    (space(cells[dst], grid[dst]) > 0 || grid[dst].nw) &&
+                    multi::visibleSegment(domain, corner, domain.position(target, top - 1))) {
+                    lowest = top;
+                    out = dst;
+                }
+                break;
+            }
+        }
+        if (out < 0) return false;
+        const bool exchange = space(cells[out], grid[out]) == 0;
+        if (!pushPacket(src, out, SBX_SABLE)) return false;
+        if (exchange) pushPacket(out, src, SBX_EAU);
+        return true;
+    }
 
   public:
     World(const SbxScene &s, const int *)
         : domain(s, 160, 90), mesh(domain, 0), cells(mesh.size()), grid(mesh.size()), next(mesh.size()),
           parent(mesh.size()), depth(mesh.size()), parentLimit(mesh.size()), frame(domain.rock.size()),
-          valid(mesh.size(), 1), wetting((s.interactions & SBX_ABSORPTION) != 0) {
+          valid(mesh.size(), 1), wetting((s.interactions & SBX_ABSORPTION) != 0),
+          footprints((s.interactions & SBX_EMPREINTES) != 0) {
         if (wetting) pores.resize(mesh.size());
         buildLinks();
         for (int y = 0; y < domain.height; ++y)
@@ -553,6 +629,45 @@ class World {
         valid.assign(mesh.size(), 0);
     }
     void wake(SbxContactEau c) { wakes.push_back(c); }
+    SbxEnergieAppui sandLoadEnergy() const { return loadEnergy; }
+    int loadSand(const SbxAppuiSable *loads, int count) {
+        if (!footprints || !loads || count <= 0) return 0;
+        if (bearing.empty()) bearing.resize(domain.width);
+        int accepted = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto &l = loads[i];
+            if (l.x0 < 0 || l.x1 > domain.width || l.x0 >= l.x1 || l.y < 0 || l.y >= domain.height ||
+                !std::isfinite(l.pression) || l.pression <= 0 || l.sens < -1 || l.sens > 1) continue;
+            bool supported = false;
+            for (int x = l.x0; x < l.x1; ++x) {
+                if (groundMaterial(x, l.y) != SBX_SABLE ||
+                    (l.y && groundMaterial(x, l.y - 1) == SBX_SABLE)) continue;
+                supported = true;
+                const int k = mesh.at(x, l.y);
+                const Pores pore = wetting ? totalPores(k) : Pores{};
+                const double strength = pore.capacity ? 1. + double(pore.filled) / pore.capacity : 1.;
+                // Bearing depth in source pixels, capped at two native layers.
+                const int depth = int(std::min(std::ceil(2 * domain.dy),
+                                      .85 * std::sqrt(double(l.pression) * domain.height / strength)));
+                // Compression hardens the supporting column until a greater
+                // load arrives. Refill or erosion exceeding the loaded layer
+                // exposes a different bed at this horizontal coordinate.
+                auto &crust = bearing[x];
+                if (crust.level < 0 || std::abs(l.y - crust.level) > 2 * std::ceil(domain.dy))
+                    crust = {l.y, 0};
+                const int side = l.sens ? l.sens : (x - l.x0 < l.x1 - x ? -1 : 1);
+                const int remaining = depth - crust.yield;
+                for (int dy = 0; dy < remaining && l.y + dy < domain.height; ++dy) {
+                    if (groundMaterial(x, l.y + dy) != SBX_SABLE) break;
+                    if (!buildRim(x, l.y + dy, l.x0, l.x1, side, depth) &&
+                        !buildRim(x, l.y + dy, l.x0, l.x1, -side, depth)) break;
+                    ++crust.yield;
+                }
+            }
+            accepted += supported;
+        }
+        return accepted;
+    }
     void step() {
         for (int k = 0; k < mesh.size(); ++k)
             collide(k);
@@ -638,6 +753,7 @@ class World {
                 return;
             at = uint8_t(m);
             inject(k, m, m == SBX_EAU ? 180 : 220);
+            if (m == SBX_SABLE && !bearing.empty()) bearing[i] = {};
         });
     }
     SbxEauSable waterStorage() const {
@@ -648,6 +764,7 @@ class World {
         }
         return result;
     }
+    SbxEnergieMouillage wettingEnergy() const { return exchanges; }
     void readSaturation(uint8_t *out) const {
         std::fill_n(out, domain.rock.size(), 0);
         if (!wetting) return;
@@ -666,7 +783,7 @@ class World {
     }
     multi::Budget budget() const {
         multi::Budget result;
-        int64_t energy = 0;
+        int64_t heat = 0, potential = 0, kinetic = 0, surface = 0;
         for (int k = 0; k < mesh.size(); ++k) {
             const Site &s = grid[k];
             result.water += int64_t(s.nw) * multi::quantum;
@@ -674,12 +791,17 @@ class World {
             for (int q = 0; q < 5; ++q) {
                 const int held = wetting ? pores[k][q].filled : 0;
                 result.water += int64_t(held) * multi::quantum;
-                energy += s.water[q].heat + s.sand[q].heat +
-                          (int64_t(s.water[q].count) + 3LL * s.sand[q].count + held) * level(k, q)
-                          - int64_t(held) * bindingEnergy;
+                const int64_t mass = int64_t(s.water[q].count) + 3LL * s.sand[q].count + held;
+                heat += s.water[q].heat + s.sand[q].heat;
+                potential += mass * cells[k].potential;
+                if (q != rest) kinetic += mass;
+                surface -= int64_t(held) * bindingEnergy;
             }
         }
-        result.energy = double(energy);
+        result.thermal = double(heat);
+        result.potential = double(potential);
+        result.kinetic = double(kinetic);
+        result.energy = double(heat + potential + kinetic + surface);
         return result;
     }
 };

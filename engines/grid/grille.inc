@@ -397,15 +397,30 @@ ivec4 passeTransport(ivec2 p) {
 
 // La réserve de chaque grain reçoit au plus 1/4 de maille. L'eau propre à
 // la maille et l'eau qui touche la face active alimentent les pores.
-ivec4 passePores(ivec2 p) {
-    ivec4 moi = matiere(p);
-    if (moi.x == ROCHE) return moi;
-    ivec4 v = matiere(voisinePores(p, phase));
-    if (v.x == ROCHE) v.y = 0;
-    ivec2 eau = echangePores(moi.y, moi.z, moi.x == SABLE ? PLEIN / 4 : 0,
-                            v.y, v.z, v.x == SABLE ? PLEIN / 4 : 0, PLEIN / 32);
-    return ivec4(moi.x, eau.x, eau.y, 0);
+ReservePore reserveGrille(ivec2 p, ivec4 m) {
+    int cin = 0;
+    if (m.y > 0 && m.x != ROCHE) {
+        ivec4 v = vitesse(p);
+        int vx = (v.x + vitesse(p + ivec2(1,0)).x) / 2;
+        int vy = (v.y + vitesse(p + ivec2(0,1)).y) / 2;
+        cin = (vx * vx + vy * vy) / (8 * gravite);
+    }
+    return reservePore(m.x == ROCHE ? 0 : m.y, m.z, m.x == SABLE ? PLEIN / 4 : 0,
+                       -256 * p.y, -256 * p.y, 0, cin);
 }
+MouillagePore effetPores(ivec2 p) {
+    ivec4 m = matiere(p);
+    if (m.x == ROCHE || (m.x != SABLE && m.y == 0)) return mouillagePore(m, ivec4(0));
+    ivec2 q = voisinePores(p, phase);
+    ivec4 v = matiere(q);
+    if ((m.x != SABLE && v.x != SABLE) || (m.y == 0 && v.y == 0 && m.z == 0 && v.z == 0))
+        return mouillagePore(m, ivec4(0));
+    MouillagePore r = echangePores(reserveGrille(p, m), reserveGrille(q, v), PLEIN / 32);
+    r.matiere = ivec4(m.x, r.matiere.x, r.matiere.y, 0);
+    return r;
+}
+ivec4 passePores(ivec2 p) { return effetPores(p).matiere; }
+ivec4 energieAuPixel(ivec2 p) { return effetPores(p).energie; }
 
 // ---- Passe 6 : le sable, par blocs de 2 × 2 (règle de Margolus) ----
 // Un grain seul dans son bloc part parfois en diagonale (une fois sur quatre

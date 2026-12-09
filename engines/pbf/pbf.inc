@@ -7,7 +7,9 @@
 // Texture G (grille de recherche, une case par unité) : x, y = numéro + 1 de deux particules de la case
 // (la plus grande et la plus petite ; le même numéro s'il n'y en a qu'une), ou 0. Une seule texture :
 // chaque lecture coûte sur un téléphone, et une passe en fait jusqu'à 25 dans la grille.
-// Texture S (solides, une maille par pixel) : x = 0 rien, 2 sable, 3 roche, 4 corps.
+// Texture S (une maille par pixel) : matériau (0 rien, 2 sable, 3 roche, 4 corps),
+// eau retenue par le grain, identifiant du dernier donneur et montant reçu.
+// Texture W (particules) : eau libre en 1/256 de pixel source, lorsque l’absorption est active.
 SBX_NOYAU(
 
 const int UN = 65536;
@@ -123,7 +125,11 @@ int fractionLibre(ivec2 a) {
     return min(256, (texelFetch(W, a, 0).x + echelle * echelle / 2) / (echelle * echelle));
 }
 int pondere(int v, int fraction) {
-    return fraction == 256 ? v : dec(v * fraction, 8);
+    if (fraction == 256) return v;
+    // Le noyau de densité atteint 2^24 : répartir le produit évite de
+    // déborder un entier signé quand les particules sont presque pleines.
+    int entier = dec(v, 8);
+    return entier * fraction + dec((v - entier * 256) * fraction, 8);
 }
 
 // ---- Passe 2, à chaque itération : densité autour de la particule et pression ----
