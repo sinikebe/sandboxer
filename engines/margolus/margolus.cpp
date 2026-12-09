@@ -806,7 +806,7 @@ extern "C" const SbxMoteur sbx_moteur_margolus = {
     "margolus", "MARGOLUS", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
     NB_REGLAGES, REGLAGES, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
-    "union : periode 4, debit 1/8 ; flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee",
+    "union : periode 4, debit 1/8 ; flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr, remuer, occuper,
     nullptr, nullptr, bilan, saturations, energie
 };

@@ -108,6 +108,15 @@ def verifier(build):
     assert empreintes(cli, attendus) == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
     print(f"{len(attendus)} couples distincts et les mêmes empreintes dans le presse-papiers et la CLI")
 
+    # Sur cette petite carte, le LGCA a fini son mouillage pendant l'échauffement.
+    repos = subprocess.check_output(
+        [banc, "--moteurs", "lgca-thermique", "--interactions", "absorption", *protocole,
+         "--largeur", "96", "--hauteur", "54"], text=True
+    )
+    ligne_repos, = lignes(repos)
+    assert ligne_repos["eau retenue début"] == ligne_repos["eau retenue fin"]
+    assert "Aucune variation de mouillage" in ligne_repos["remarque"], ligne_repos
+
     scenes = ["chute", "nuage", "confluence-temoin"]
     choix = subprocess.check_output([banc, "--moteurs", "cpp-pixels", "--scenes", ",".join(scenes), *protocole], text=True)
     assert [ligne["scène"] for ligne in lignes(choix)] == scenes

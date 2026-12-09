@@ -207,6 +207,12 @@ void Banc::terminer() {
         r.remarque += r.bilanEau ? "BILAN EAU NON CONSERVE" : "BILAN EAU INDISPONIBLE";
         r.ok = false;
     }
+    if ((r.interactions & SBX_ABSORPTION) && r.bilanEau && r.bilanMouillage &&
+        r.fin.retenue == r.debut.retenue && r.energie.potential == 0 && r.energie.kinetic == 0 &&
+        r.energie.surface == 0 && r.energie.thermal == 0) {
+        if (!r.remarque.empty()) r.remarque += " / ";
+        r.remarque += "Aucune variation de mouillage mesurable pendant les pas chronométrés";
+    }
     resultats_.push_back(r);
     ++courante_;
 }
