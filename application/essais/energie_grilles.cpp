@@ -3,7 +3,11 @@
 // d'autres travaux pendant un pas complet. Les altitudes et les énergies de
 // liaison ci-dessous sont reconstruites à partir des états et des débits.
 #include "../../engines/gpu/noyau.hpp"
+#include <sandboxer/grid.h>
+#include <sandboxer/pbf.h>
+#include <sandboxer/pipes.h>
 #include <array>
+#include <memory>
 #include <cstdio>
 #include <stdexcept>
 namespace {
@@ -160,9 +164,46 @@ void tuyaux(int niveau, int eau, int hauteurCible, bool courant, bool cloison) {
         verifier(t[at(cible)].w>0,"colonne de destination sèche");
     else verifier(t[at(cible)].w==0,"mur ou hauteur inaccessible franchis");
 }
+// Comparaison des passes effectivement exécutées par OpenGL ES, avec
+// relecture des quatre compteurs et bascule entre les deux implémentations.
+void verifierGpu(const sbx_engine& moteur) {
+    constexpr int W=65, H=36;
+    std::vector<std::uint8_t> mat(W*H), a(W*H), b(W*H);
+    for (int y=0;y<H;++y) for (int x=0;x<W;++x)
+        mat[y*W+x]=y>=H-2 ? SBX_ROCK : y>=H/2 ? SBX_SAND : y>=H/3 && x<W/2 ? SBX_WATER : SBX_AIR;
+    for (unsigned mode : {0u, unsigned(SBX_SAND_ABSORPTION)}) {
+        sbx_scene sc{W,H,mat.data(),nullptr,nullptr,1,mode};
+        std::vector<int> cfg(moteur.presets[0].values,moteur.presets[0].values+moteur.setting_count);
+        int gi=-1;
+        for (int i=0;i<moteur.setting_count;++i) if(std::string(moteur.settings[i].id)=="gpu")gi=i;
+        verifier(gi>=0,"réglage GPU absent");
+        cfg[gi]=0;
+        using Monde=std::unique_ptr<sbx_world,decltype(moteur.world_destroy)>;
+        Monde cpu(moteur.world_create(&sc,cfg.data()),moteur.world_destroy);
+        cfg[gi]=1; Monde gpu(moteur.world_create(&sc,cfg.data()),moteur.world_destroy);
+        verifier(cpu && gpu && moteur.setting(gpu.get(),gi,-1)==1,"exécution OpenGL ES requise");
+        double derniere=0;
+        for (int t=0;t<48;t+=4) {
+            if(t==24) verifier(moteur.setting(cpu.get(),gi,1)==1 && moteur.setting(gpu.get(),gi,0)==0,"bascule GPU");
+            moteur.step(cpu.get(),4); moteur.step(gpu.get(),4);
+            sbx_wetting_energy ec{}, eg{};
+            verifier(moteur.wetting_energy(cpu.get(),&ec) && moteur.wetting_energy(gpu.get(),&eg),"lecture énergie");
+            verifier(ec.potential==eg.potential && ec.kinetic==eg.kinetic && ec.surface==eg.surface && ec.thermal==eg.thermal,"énergie CPU/GPU");
+            verifier(ec.potential+ec.kinetic+ec.surface+ec.thermal==0 && ec.thermal>=derniere,"conservation CPU/GPU");
+            moteur.read_sand_saturation(cpu.get(),a.data()); moteur.read_sand_saturation(gpu.get(),b.data());
+            verifier(a==b,"saturation CPU/GPU");
+            derniere=ec.thermal;
+        }
+        verifier((derniere>0)==(mode!=0),"témoin ou chaleur absente");
+    }
 }
-int main() {
+}
+int main(int argc, char** argv) {
     try {
+        if (argc==2 && std::string(argv[1])=="--exiger-gpu") {
+            sbx_set_thread_count(1);
+            for (const auto* e : {sbx_grid_engine(),sbx_pbf_engine(),sbx_pipes_engine()}) verifierGpu(*e);
+        }
         Particules k;
         verifier(k.pondere(1<<24,255)==16711680 && k.pondere(-257,255)==-255 &&
                  k.pondere(1<<24,0)==0 && k.pondere(-(1<<24),256)==-(1<<24),"densité PBF fractionnaire");

@@ -128,6 +128,7 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
   add_executable(essai-energie-grilles essais/energie_grilles.cpp)
   target_include_directories(essai-energie-grilles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engines/common
                                                         ${CMAKE_CURRENT_SOURCE_DIR}/../engines/include)
+  target_link_libraries(essai-energie-grilles PRIVATE sandboxer::grid sandboxer::pbf sandboxer::pipes)
   add_test(NAME energie-grilles COMMAND essai-energie-grilles)
   add_executable(essai-mouillage-blocs essais/mouillage_blocs.cpp)
   target_link_libraries(essai-mouillage-blocs PRIVATE sbx_moteurs)
