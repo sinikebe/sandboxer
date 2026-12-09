@@ -74,7 +74,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
       # libegl1 et libgles2 : OpenGL ES logiciel de Mesa, pour essayer le réglage « gpu » sans carte graphique.
-      - run: application/outils/paquets-ci.sh libsdl2-dev xvfb xauth xdotool xclip libegl1 libgles2
+      - run: application/outils/paquets-ci.sh libsdl2-dev xvfb xauth xdotool xclip imagemagick libegl1 libgles2
       - name: Compiler
         run: |
           cmake -S application -B build -DSBX_BUILD=${{ needs.preparer.outputs.build }} \
@@ -83,15 +83,14 @@ jobs:
       - name: Essais
         run: |
           ctest --test-dir build --output-on-failure
-          if ./build/sandboxer-banc --liste | awk '$1=="reglage" && $3=="gpu"{gpu=1} END{exit !gpu}'; then
-            ./build/essai-personnages --exiger-gpu
-            ./build/essai-volumes --exiger-gpu
-            ./build/essai-sable-humide --exiger-gpu
-            ./build/essai-energie-grilles --exiger-gpu
-            ./build/essai-appuis-sable --exiger-gpu
-            ./build/essai-appuis-tuyaux --exiger-gpu
-            ./build/essai-appui-grille --exiger-gpu
-          fi
+          # Tests de compatibilité des bibliothèques GPU du SDK sous Mesa.
+          ./build/essai-personnages --exiger-gpu
+          ./build/essai-volumes --exiger-gpu
+          ./build/essai-sable-humide --exiger-gpu
+          ./build/essai-energie-grilles --exiger-gpu
+          ./build/essai-appuis-sable --exiger-gpu
+          ./build/essai-appuis-tuyaux --exiger-gpu
+          ./build/essai-appui-grille --exiger-gpu
           for m in $(./build/sandboxer-banc --liste | awk '$1=="moteur"{print $2}'); do
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene u-ferme
             SDL_VIDEODRIVER=dummy ./build/sandboxer --smoke-test --moteur "$m" --scene personnages --taille 320X180 --fils 1
@@ -114,14 +113,16 @@ jobs:
         # par Clang ; hôtes C++ seul et C seul avec add_subdirectory.
         # Paquet partagé : mêmes hôtes, et seuls les symboles du contrat sont exportés.
         run: |
-          cmake -S application -B build-partage -DSBX_SHARED=ON -DSBX_COQUILLE=OFF
-          cmake --build build-partage -j --target sandboxer-banc
+          cmake -S application -B build-partage -DSBX_SHARED=ON -DSBX_COQUILLE=OFF -DBUILD_TESTING=OFF
+          cmake --build build-partage -j
           cmake --install build-partage --prefix paquet-partage
           SBX_EXIGER_CLANG=1 engines/tests/sdk.sh paquet-engines/sandboxer-engines paquet-partage
-          # En mode partagé, le banc lit le profil des passes du moteur GPU qu'il mesure.
-          ./build-partage/sandboxer-banc --scenes chute --moteurs grille:gpu=oui \
-            --largeur 160 --hauteur 90 --echauffement 2 --mesures 5 | tee profil-partage.txt
-          grep -q "passePression" profil-partage.txt
+          cmake --build build-partage -j --target essai-profil-partage
+          ./build-partage/essai-profil-partage
+          # Le banc distribué retrouve les mêmes quatre modes avec la bibliothèque partagée.
+          ./build-partage/sandboxer-banc --scenes chute --largeur 160 --hauteur 90 \
+            --echauffement 2 --mesures 5 | tee banc-partage.txt
+          grep -q '4 lignes attendues, 0 manquantes' banc-partage.txt
       - name: Matrice du bouton Mesurer et de la CLI (issue 33)
         run: xvfb-run -a -s '-screen 0 1280x800x24' python3 application/essais/banc_interface.py build
       - name: Tests des moteurs Pixels et LBM

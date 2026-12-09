@@ -1,4 +1,4 @@
-// Généré par CMake à partir de application/moteurs.cmake. Ne pas modifier.
+// Registre généré par CMake pour la cible qui l’utilise. Ne pas modifier.
 #include "adaptateur.hpp"
 
 #include <cstdio>

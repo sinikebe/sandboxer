@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <vector>
 
@@ -75,48 +76,46 @@ class WetSand {
         if (p.kinetic) t.arrivals.push_back(to);
     }
 
-    // An unwetted grain stores 16² units of interfacial energy. At n bound
-    // quanta it has (16-n)² left. The unfilled pores thus have the strongest
-    // suction. Gravity costs 4 units per quantum raised by one lattice row.
-    static int surface(int material, int n) {
-        return material == SABLE ? (Capacity - n) * (Capacity - n) : 0;
-    }
-
-    // Only sites sharing this face exchange water. Kinetic energy is zero
-    // for the overdamped transfer. Wetting and gravitational work that is
-    // not spent raising liquid thermalizes in the arriving parcel.
-    unsigned face(std::uint8_t* material, std::uint32_t* state, int a, int b, bool vertical,
+    // Filling n quanta leaves (Capacity - n)^2 units of surface energy.
+    // On a sand/sand face the minimum of the two quadratics balances the
+    // amounts, shifted downhill by Gravity / 2. Truncating toward zero
+    // excludes a last quantum whose total energy change would be zero.
+    static_assert(Gravity % 2 == 0);
+    template<bool Vertical>
+    unsigned face(std::uint8_t* material, std::uint32_t* state, int a, int b,
                   Changes& changes) {
         const int ma = material[a], mb = material[b];
         int src = a, dst = b;
-        if ((ma == SABLE && mb == EAU) ||
-            (ma == SABLE && mb == SABLE && 2 * (parcels_[a].amount - parcels_[b].amount) +
-                                           Gravity * int(vertical) < 0))
-            std::swap(src, dst);
-        const int from = material[src], to = material[dst];
-        const bool refill = vertical && from == EAU && to == EAU;
-        if (!refill && !(to == SABLE && (from == SABLE || from == EAU))) return 0;
+        int amount = 0, dSurface = 0;
+        if (ma == SABLE && mb == SABLE) {
+            const int balance = (int(parcels_[a].amount) - parcels_[b].amount +
+                                 (Vertical ? Gravity / 2 : 0)) / 2;
+            if (!balance) return 0;
+            if (balance < 0) std::swap(src, dst);
+            const int from = parcels_[src].amount, to = parcels_[dst].amount;
+            amount = std::min({std::abs(balance), int(Intake), from, Capacity - to});
+            dSurface = 2 * amount * (to - from + amount);
+        } else if ((ma == SABLE && mb == EAU) || (ma == EAU && mb == SABLE)) {
+            if (ma == SABLE) std::swap(src, dst);
+            // Upward flow stops when the surface energy released by the
+            // next quantum would no longer pay its gain in height.
+            const int available = Capacity - parcels_[dst].amount;
+            const int limit = available - (Vertical && src == b ? Gravity / 2 : 0);
+            amount = std::min({int(parcels_[src].amount), int(Intake), limit});
+            dSurface = amount * (amount - 2 * available);
+        } else if (Vertical && ma == EAU && mb == EAU) {
+            amount = std::min(int(parcels_[a].amount), Full - parcels_[b].amount);
+        }
+        if (amount <= 0) return 0;
         auto& donor = parcels_[src];
         auto& receiver = parcels_[dst];
-        int amount = std::min(int(donor.amount), (refill ? Full : Capacity) - receiver.amount);
-        if (!refill) amount = std::min(int(Intake), amount);
-        const int rise = vertical ? (src == a ? -1 : 1) : 0;
-        const auto surfaceAfter = [&](int q) {
-            return surface(from, donor.amount - q) + surface(to, receiver.amount + q);
-        };
-        // Require every quantum to be driven downhill in total potential.
-        // Near saturation the remaining surface work can no longer lift water.
-        while (amount > 0 && Gravity * rise + surfaceAfter(amount) - surfaceAfter(amount - 1) >= 0)
-            --amount;
-        if (!amount) return 0;
-        const int dPotential = Gravity * rise * amount;
-        const int dSurface = surfaceAfter(amount) - surfaceAfter(0);
+        const int dPotential = !Vertical ? 0 : (src == a ? -Gravity : Gravity) * amount;
         const auto before = donor.sensible + receiver.sensible;
         // The last quantum takes the residual heat, even below zero.
         const auto heat = donor.sensible * amount / donor.amount;
         // Inter-grain redistribution carries its share of any existing
         // motion; neither diagnostic creates nor destroys kinetic energy.
-        const auto carried = donor.kinetic * amount / donor.amount;
+        const auto carried = donor.kinetic ? donor.kinetic * amount / donor.amount : 0;
         donor.kinetic -= carried;
         receiver.kinetic += carried;
         donor.amount -= amount;
@@ -126,7 +125,7 @@ class WetSand {
         changes.potential += dPotential;
         changes.surface += dSurface;
         changes.thermal += donor.sensible + receiver.sensible - before;
-        if (from == EAU && !donor.amount) {
+        if (material[src] == EAU && !donor.amount) {
             material[src] = AIR;
             if (state) state[src] = 0;
             return Transferred | Vacated;
@@ -157,13 +156,25 @@ public:
     unsigned exchange(std::uint8_t* material, std::uint32_t* state, int k, int stride, int region) {
         // Each phase partitions the world into disjoint 2x2 blocks. In the
         // opposite phase we visit the faces on the other side of each site.
-        if (!(parcels_[k].amount | parcels_[k + 1].amount |
-              parcels_[k + stride].amount | parcels_[k + stride + 1].amount)) return 0;
+        // Without a pore in contact, only free water above a partially filled
+        // water cell can move. Free parcels never carry grain kinetic energy.
+        if (material[k] != SABLE && material[k + 1] != SABLE &&
+            material[k + stride] != SABLE && material[k + stride + 1] != SABLE) {
+            unsigned changed = 0;
+            if (material[k] == EAU && material[k + stride] == EAU && parcels_[k + stride].amount < Full)
+                changed = face<true>(material, state, k, k + stride, changes_[region]);
+            if (material[k + 1] == EAU && material[k + stride + 1] == EAU && parcels_[k + stride + 1].amount < Full)
+                changed |= face<true>(material, state, k + 1, k + stride + 1, changes_[region]);
+            return changed;
+        }
+        const int a = parcels_[k].amount, b = parcels_[k + 1].amount;
+        const int c = parcels_[k + stride].amount, d = parcels_[k + stride + 1].amount;
+        if (!(a | b | c | d)) return 0;
         auto& changes = changes_[region];
-        unsigned changed = face(material, state, k, k + stride, true, changes);
-        changed |= face(material, state, k + 1, k + stride + 1, true, changes);
-        changed |= face(material, state, k, k + 1, false, changes);
-        changed |= face(material, state, k + stride, k + stride + 1, false, changes);
+        unsigned changed = face<true>(material, state, k, k + stride, changes);
+        changed |= face<true>(material, state, k + 1, k + stride + 1, changes);
+        changed |= face<false>(material, state, k, k + 1, changes);
+        changed |= face<false>(material, state, k + stride, k + stride + 1, changes);
         // An immobile block can acquire moving bound water by redistribution,
         // or a new support may have appeared since its previous visit.
         for (const int i : {k, k+1, k+stride, k+stride+1})

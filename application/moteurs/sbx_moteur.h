@@ -15,7 +15,8 @@
 extern "C" {
 #endif
 
-/* Registre généré par CMake à partir de moteurs.cmake */
+/* Le registre du binaire distribué contient le principal. Les outils de
+ * non-régression du SDK disposent du registre historique. */
 extern const SbxMoteur *const sbx_moteurs[];
 extern const int sbx_nb_moteurs;
 

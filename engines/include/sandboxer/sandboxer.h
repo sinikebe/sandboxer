@@ -40,8 +40,8 @@ enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUN
 #define SBX_BIT(m) (1u << (m))
 #define SBX_ALL_MATERIALS (SBX_BIT(SBX_AIR) | SBX_BIT(SBX_WATER) | SBX_BIT(SBX_SAND) | SBX_BIT(SBX_ROCK))
 
-/* Optional interactions selected when the world is created. Zero selects
- * the original rules and provides a control for comparisons. */
+/* Bit mask fixed at world creation. Combine known bits with |. Zero selects
+ * the control. This ABI ignores unknown bits. Record the mask for replays. */
 enum { SBX_SAND_ABSORPTION = 1u, SBX_SAND_FOOTPRINTS = 2u };
 
 /* Initial content of a world. Arrays hold width * height values, row by row,
@@ -65,7 +65,10 @@ typedef struct sbx_pixel {
 
 /* Quantities share an integer storage unit. Where water_mass is available,
  * free_water + retained_water == units_per_water_mass * water_mass(world).
- * In a closed world the sum is constant. Retained water travels with sand. */
+ * In a closed world the sum is constant. Retained water travels with sand.
+ * In the principal and Margolus engines, both water_mass and water_storage
+ * use 64 units per full water pixel. Without SBX_SAND_ABSORPTION all water
+ * is free, in the same units. */
 typedef struct sbx_water_storage {
     int64_t free_water, retained_water;
     uint32_t units_per_water_mass;
@@ -94,7 +97,10 @@ typedef struct sbx_retained_transport_energy {
  * In a top view the load acts down the columns. Pressure is the mean normal
  * load per covered pixel, relative to the weight per pixel of a full-height
  * column of dry sand. A landing includes its impulse averaged over the step.
- * Direction is -1, 0 or +1 along the x axis. */
+ * Acceptable pressure is finite and in (0, SBX_MAX_SAND_LOAD_PRESSURE].
+ * Each out-of-range segment is ignored before it can affect the terrain or
+ * its energy. Direction is -1, 0 or +1 along the x axis. */
+#define SBX_MAX_SAND_LOAD_PRESSURE 1024.0f
 typedef struct sbx_sand_load {
     int x0, x1, y;
     float pressure;
@@ -157,8 +163,9 @@ typedef struct sbx_world sbx_world;
 
 typedef struct sbx_engine {
     uint32_t abi_version;   /* SBX_ABI_VERSION the engine was built with */
-    uint32_t rules_version; /* grows whenever the engine's physical rule changes: worlds
-                               and replays are only comparable for the same value */
+    uint32_t rules_version; /* engine-specific revision of the physical rules, including
+                               optional ones. Replay with the same id, rules_version,
+                               settings, interaction mask, initial scene/seed and inputs. */
     const char *id;         /* stable identifier ("principal", "lbm"...) */
     const char *name;       /* display name */
     unsigned capabilities;
@@ -203,8 +210,14 @@ typedef struct sbx_engine {
     /* Shade of each pixel (width * height bytes, 255 = plain material colour,
      * less = darker), to show a height or a depth. */
     void (*read_shades)(sbx_world *world, uint8_t *out);
+    /* water_storage and the three energy queries below return 1 for a valid
+     * measurement (including zero), 0 on failure (including NULL world/out).
+     * Read out only on success. A NULL function pointer means the engine
+     * does not expose that measurement. Energies share a native unit within
+     * each engine. A disabled interaction contributes zero to its ledger. */
     int (*water_storage)(sbx_world *world, sbx_water_storage *out);
-    /* One saturation byte per visible pixel, zero outside sand. */
+    /* One saturation byte per visible pixel, zero outside sand or when
+     * SBX_SAND_ABSORPTION is disabled. A full pore volume reads as 255. */
     void (*read_sand_saturation)(sbx_world *world, uint8_t *out);
     int (*wetting_energy)(sbx_world *world, sbx_wetting_energy *out);
     /* Returns the number of segments supported by sand. An invalid segment

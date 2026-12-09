@@ -8,6 +8,12 @@ Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Mar
 - [Reviewer](agents/reviewer.md)
 - [Arbitre](agents/arbitre.md)
 
+## Moteur actif et mesures
+
+Développe les nouvelles interactions dans `principal`. La branche `archive`, au commit `cd17a55` du build 150, conserve les douze moteurs et leur banc historique. Le développement des onze autres moteurs est en pause. Le suivi de cette décision est dans #68.
+
+Dans l’application et le banc, compare le moteur principal à lui-même. Mesure un témoin avec toutes les fonctionnalités coupées et chaque combinaison de fonctionnalités actives sur Confluence. Utilise le même build, la même scène, la même graine, les mêmes dimensions et le même protocole pour toutes les lignes. Pour un essai sur appareil, observe d’abord l’effet en scène, puis consigne le relevé dans #42 selon le protocole de #23.
+
 ## Revue adversariale des modifications
 
 L’agent qui pilote la tâche réunit ses modifications et celles des auteurs délégués. Toute modification du dépôt, y compris de configuration ou de documentation, est relue avant livraison et chaque constat est arbitré. Sur les branches où un push publie un build, ces étapes précèdent le premier push qui contient la modification ou sa correction.

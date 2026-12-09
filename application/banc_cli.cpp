@@ -3,10 +3,8 @@
 //                  [--scenes confluence] [--moteurs config,config | --matrice]
 //                  [--interactions temoin,absorption,empreintes,absorption+empreintes]
 //                  [--fils N] [--graine 1] [--liste]
-// Sans --moteurs : tous les préréglages (les anciens identifiants de moteurs).
-// --matrice : toutes les combinaisons de réglages de tous les moteurs. Une
-// configuration s'écrit comme un préréglage (claude-pression) ou
-// moteur:reglage=valeur+reglage=valeur (margolus:etat=oui+niveau=flux).
+// Par défaut, le moteur principal est mesuré sans interaction puis avec chaque
+// combinaison. --matrice conserve cette sélection et --interactions la filtre.
 // Échec (code 1) si une mesure échoue ou si une ligne attendue manque.
 #include "banc.hpp"
 
@@ -26,6 +24,7 @@ static std::vector<std::string> decouper(const char* t) {
 
 int main(int argc, char** argv) {
     sbx::ProtocoleBanc p;
+    bool matrice = false;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
@@ -43,6 +42,7 @@ int main(int argc, char** argv) {
                 }
             }
             for (const auto& c : sbx::matrice()) std::printf("combinaison %s\n", c.id().c_str());
+            for (const auto& mode : sbx::modesBanc()) std::printf("interaction %s\n", mode.nom.c_str());
             for (const auto& s : sbx::scenes()) std::printf("scene %s\n", s.id);
             for (const auto& s : sbx::scenes()) if (s.temoin) std::printf("scene %s\n", s.temoin->id);
             return 0;
@@ -56,16 +56,17 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--interactions") && v) {
             const auto noms = decouper(v);
             if (noms.empty()) { std::fputs("--interactions attend une liste non vide\n", stderr); return 2; }
+            const auto& modes = sbx::modesBanc();
             for (const auto& nom : noms) {
-                unsigned mode = 0;
-                if (nom == "absorption") mode = SBX_ABSORPTION;
-                else if (nom == "empreintes") mode = SBX_EMPREINTES;
-                else if (nom == "absorption+empreintes") mode = SBX_ABSORPTION | SBX_EMPREINTES;
-                else if (nom != "temoin") { std::fprintf(stderr, "Interaction inconnue : %s\n", nom.c_str()); return 2; }
-                if (std::find(p.interactions.begin(), p.interactions.end(), mode) != p.interactions.end()) {
+                const auto mode = std::find_if(modes.begin(), modes.end(),
+                    [&](const sbx::ModeInteraction& m) { return nom == m.nom; });
+                if (mode == modes.end()) {
+                    std::fprintf(stderr, "Interaction inconnue : %s\n", nom.c_str()); return 2;
+                }
+                if (std::find(p.interactions.begin(), p.interactions.end(), mode->masque) != p.interactions.end()) {
                     std::fprintf(stderr, "Interaction deja selectionnee : %s\n", nom.c_str()); return 2;
                 }
-                p.interactions.push_back(mode);
+                p.interactions.push_back(mode->masque);
             }
             ++i;
         }
@@ -75,11 +76,11 @@ int main(int argc, char** argv) {
             if (selection.empty()) { std::fprintf(stderr, "%s attend une liste non vide\n", a); return 2; }
             ++i;
         }
-        else if (!std::strcmp(a, "--matrice")) p.matrice = true;
+        else if (!std::strcmp(a, "--matrice")) matrice = true;
         else { std::fprintf(stderr, "Option inconnue : %s\n", a); return 2; }
     }
-    if (p.matrice && !p.moteurs.empty()) {
-        std::fprintf(stderr, "--matrice mesure tous les moteurs et ne peut pas être combiné avec --moteurs\n");
+    if (matrice && !p.moteurs.empty()) {
+        std::fprintf(stderr, "--matrice et --moteurs sont deux sélections exclusives\n");
         return 2;
     }
     sbx::Banc banc(p);

@@ -88,6 +88,35 @@ bool capillaryColumn() {
     return pores.saturation(SABLE, 9 * line + 1) > 0;
 }
 
+bool partialWaterColumn(int column) {
+    std::array<std::uint8_t, TAILLE_GRILLE(width, height)> cells{};
+    cells.fill(ROCHE);
+    grille g{width, height, stride, height + 2, cells.data()};
+    const int top = index(1, 1), bottom = top + stride;
+    const int grain = bottom + (column ? 1 : -1);
+    cells[top] = cells[bottom] = EAU;
+    cells[grain] = SABLE;
+    std::array<std::int16_t, width * height> temperatures{};
+    temperatures.fill(-3);
+    temperatures[width + 1] = 17;
+    SbxScene scene{};
+    scene.temperature = temperatures.data();
+    scene.interactions = SBX_ABSORPTION;
+    sbx::blocks::WetSand water;
+    water.initialize(g, scene, 1);
+
+    // The lower pixel gives two quanta to a grain outside the next block.
+    water.exchange(cells.data(), nullptr, std::min(grain, bottom), stride, 0);
+    if (water.quantityAt(EAU, bottom) != 62 || water.quantityAt(SABLE, grain) != 2) return false;
+    // With only rock and free water in that block, it must still refill.
+    if (water.exchange(cells.data(), nullptr, top - column, stride, 0) != sbx::blocks::WetSand::Transferred ||
+        water.exchange(cells.data(), nullptr, top - column, stride, 0) != 0) return false;
+    const auto energy = water.energy();
+    return water.quantityAt(EAU, top) == 62 && water.quantityAt(EAU, bottom) == 64 &&
+           water.sensibleHeat(top) == 62 * 17 && water.sensibleHeat(bottom) == 62 * -3 + 2 * 17 + 8 &&
+           energy.potential == -8 && energy.surface == -60 && energy.thermal == 68;
+}
+
 bool imposedTransport() {
     constexpr int W=4, H=8, L=LARGEUR_LIGNE(W);
     std::array<std::uint8_t,TAILLE_GRILLE(W,H)> cells{};
@@ -215,6 +244,10 @@ int main() {
                 }
     if (!capillaryColumn()) {
         std::fputs("capillary head or energy in the vertical sand column\n", stderr);
+        return 1;
+    }
+    for (int column : {0, 1}) if (!partialWaterColumn(column)) {
+        std::fputs("partial free water did not refill in a block without sand\n", stderr);
         return 1;
     }
     if (!imposedTransport()) { std::fputs("imposed transport or jet work\n",stderr); return 1; }

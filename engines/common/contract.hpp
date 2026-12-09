@@ -35,7 +35,8 @@ template <const SbxMoteur& M> struct Export {
         }
         const SbxScene scene{s->width, s->height, s->materials,
                              s->temperature ? s->temperature : temperature.data(),
-                             s->humidity ? s->humidity : humidity.data(), s->seed, nullptr, 0, s->interactions};
+                             s->humidity ? s->humidity : humidity.data(), s->seed, nullptr, 0,
+                             s->interactions & (SBX_SAND_ABSORPTION | SBX_SAND_FOOTPRINTS)};
         return static_cast<sbx_world*>(M.creer(&scene, values));
     }
     static void destroy(sbx_world* w) { M.detruire(w); }
@@ -74,7 +75,7 @@ template <const SbxMoteur& M> struct Export {
     static void readShades(sbx_world* w, std::uint8_t* out) { M.nuances(w, out); }
     static int waterStorage(sbx_world* w, sbx_water_storage* out) {
         SbxEauSable b{};
-        if (!out || !M.bilan_eau_sable(w, &b)) return 0;
+        if (!w || !out || !M.bilan_eau_sable(w, &b)) return 0;
         *out = {b.libre, b.retenue, b.unites_par_masse ? b.unites_par_masse : 1u};
         return 1;
     }
@@ -91,7 +92,8 @@ template <const SbxMoteur& M> struct Export {
             while (n < 16 && i < count) {
                 const auto& l = loads[i++];
                 if (l.x0 < 0 || l.x1 <= l.x0 || l.y < 0 || !std::isfinite(l.pressure) ||
-                    l.pressure <= 0 || l.direction < -1 || l.direction > 1) continue;
+                    l.pressure <= 0 || l.pressure > SBX_MAX_SAND_LOAD_PRESSURE ||
+                    l.direction < -1 || l.direction > 1) continue;
                 batch[n++] = {l.x0, l.x1, l.y, l.pressure, l.direction};
             }
             if (n) accepted += M.appuyer_sable(w, batch, n);

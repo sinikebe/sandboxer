@@ -1,5 +1,5 @@
-// Coquille commune de l'application de test : fenêtre SDL2, sélecteur de
-// moteur et de scène, pinceau, vitesse, zoom, inspection d'un pixel, banc de
+// Coquille commune de l'application de test : fenêtre SDL2, choix des
+// interactions et de la scène, pinceau, vitesse, zoom, inspection d'un pixel, banc de
 // mesure. Elle part de implementations/demo/app.hpp et ne connaît les moteurs
 // que par l'interface SbxMoteur.
 #ifndef __ANDROID__
@@ -249,7 +249,7 @@ private:
         if (monde_) { moteurMonde_->detruire(monde_); monde_ = nullptr; }
         const auto& def = sbx::scenes()[std::size_t(scene_)];
         const sbx::Scene s = sbx::construireScene(def, largeur(), hauteur(), graine_);
-        const SbxScene contrat = s.contrat(SBX_ABSORPTION | SBX_EMPREINTES);
+        const SbxScene contrat = s.contrat(interactions_);
         personnages_.charger(contrat, &moteur());
         monde_ = config_.creer(contrat);
         moteurMonde_ = config_.moteur;
@@ -298,6 +298,11 @@ private:
         peinture_ = false;
     }
 
+    void basculerInteraction(unsigned regle) {
+        interactions_ ^= regle;
+        chargerScene();
+    }
+
     void signalerRefus(const SbxReglage& r, int v) {
         const bool gpu = !std::strcmp(r.id, "gpu");
         message_ = gpu ? std::string(sbx::gpu::description())
@@ -334,8 +339,6 @@ private:
         sbx::ProtocoleBanc p;
         p.largeur = largeur(); p.hauteur = hauteur(); p.graine = graine_;
         p.echauffement = 100; p.mesures = 300;
-        // Toutes les combinaisons de réglages, quel que soit le moteur affiché (issue #33).
-        p.matrice = true;
         banc_ = std::make_unique<sbx::Banc>(p);
         message_ = "MESURE EN COURS";
     }
@@ -369,6 +372,7 @@ private:
 
     sbx::Configuration config_;             // moteur et réglages choisis
     const SbxMoteur* moteurMonde_ = nullptr; // moteur qui a créé monde_
+    unsigned interactions_ = 0;
     int scene_, taille_;
     bool fumee_;
     std::uint32_t graine_ = 1;
@@ -405,11 +409,12 @@ private:
     int echelle_ = 1, largeurFenetre_ = 0, hauteurFenetre_ = 0;
     SDL_Rect vue_{};
     Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, taille_b_, versions_, replier_;
+    Bouton absorption_, empreintes_;
     // Rangées des préréglages et des réglages : -1 selon la place (repliées dans
     // une petite fenêtre, issue #36), 0 repliées, 1 dépliées par l'utilisateur.
     int reglagesVisibles_ = -1;
     bool temoinEcrit_ = false, quitter_ = false;
-    std::vector<Bouton> moteurs_, prereglages_, reglages_, scenes_;
+    std::vector<Bouton> prereglages_, reglages_, scenes_;
     int ligneStatut_ = 0;
 };
 
@@ -453,13 +458,14 @@ void Coquille::disposer(int w, int h) {
     ralentir_.actif = lecture_.canSlowDown(); accelerer_.actif = lecture_.canSpeedUp();
     aLaLigne();
 
-    // Rangée 2 : moteurs (un par modèle physique)
-    moteurs_.resize(std::size_t(sbx_nb_moteurs));
-    for (int i = 0; i < sbx_nb_moteurs; ++i) {
-        bouton(moteurs_[i], sbx_moteurs[i]->nom);
-        moteurs_[i].choisi = sbx_moteurs[i] == config_.moteur;
-        placer(moteurs_[i]);
-    }
+    // Changer une règle recrée la scène avec la même graine.
+    auto interaction = [&](Bouton& b, const char* nom, unsigned regle) {
+        b.choisi = (interactions_ & regle) != 0;
+        bouton(b, std::string(nom) + (b.choisi ? " OUI" : " NON"));
+        placer(b);
+    };
+    interaction(absorption_, "ABSORPTION (A)", SBX_ABSORPTION);
+    interaction(empreintes_, "EMPREINTES (E)", SBX_EMPREINTES);
     // Rangées 3 et 4 : préréglages du moteur, puis un bouton par réglage (clic : valeur suivante).
     // Dans une petite fenêtre, elles se replient derrière le bouton « REGLAGES »
     // pour laisser la place à la scène.
@@ -554,16 +560,13 @@ void Coquille::cliquer(int x, int y) {
     else if (touche(eau_) && eau_.actif) pinceau_ = SBX_EAU;
     else if (touche(taille_b_)) { taille_ = (taille_ + 1) % int(std::size(tailles)); chargerScene(); }
     else if (touche(mesurer_)) lancerBanc();
+    else if (touche(absorption_)) basculerInteraction(SBX_ABSORPTION);
+    else if (touche(empreintes_)) basculerInteraction(SBX_EMPREINTES);
     else if (touche(replier_)) reglagesVisibles_ = replier_.choisi ? 0 : 1;
     else if (dans(vue_, x, y)) {
         peinture_ = true;
         if (monde_) { const auto p = camera_.pixel(vue_, x, y); moteur().deposer(monde_, p.x, p.y, pinceauRayon_, pinceau_); sale_ = true; }
     } else {
-        for (int i = 0; i < int(moteurs_.size()); ++i)
-            if (touche(moteurs_[i])) {
-                if (sbx_moteurs[i] != config_.moteur) { config_ = sbx::configurationDuPrereglage(*sbx_moteurs[i], 0); chargerScene(); }
-                return;
-            }
         for (int i = 0; i < int(prereglages_.size()); ++i)
             if (touche(prereglages_[i])) { config_ = sbx::configurationDuPrereglage(moteur(), i); chargerScene(); return; }
         for (int i = 0; i < int(reglages_.size()); ++i)
@@ -592,7 +595,8 @@ void Coquille::dessiner(int sx, int sy) {
 
     for (auto* b : {&pause_, &pasAPas_, &ralentir_, &accelerer_, &sable_, &eau_, &taille_b_, &mesurer_, &aProposB_})
         dessinerBouton(r, *b, e, b == &sable_ ? 0xe3b77a : b == &eau_ ? 0x71c6cc : 0x8ea89d);
-    for (auto& b : moteurs_) dessinerBouton(r, b, e, 0xe5bc80);
+    dessinerBouton(r, absorption_, e, 0x71c6cc);
+    dessinerBouton(r, empreintes_, e, 0xe3b77a);
     if (replier_.r.w) dessinerBouton(r, replier_, e, 0xc9b2e0);
     for (auto& b : prereglages_) dessinerBouton(r, b, e, 0xe5bc80);
     for (auto& b : reglages_) dessinerBouton(r, b, e, 0xc9b2e0);
@@ -601,7 +605,7 @@ void Coquille::dessiner(int sx, int sy) {
 
     // Ligne d'état : vitesse, pas, temps par pas, statistique du moteur, avertissement
     char ligne[256];
-    std::snprintf(ligne, sizeof ligne, "%s  VITESSE %s  PAS %ld  %.2f MS/PAS  FILS %d", enPause_ ? "PAUSE" : "SIMULATION",
+    std::snprintf(ligne, sizeof ligne, "%s  %s  VITESSE %s  PAS %ld  %.2f MS/PAS  FILS %d", moteur().nom, enPause_ ? "PAUSE" : "SIMULATION",
                   lecture_.label(), pas_, msParPas_, sbx_fils());
     std::string etat = ligne;
     if (monde_ && moteur().statistique) {
@@ -634,8 +638,10 @@ void Coquille::dessiner(int sx, int sy) {
 
     // Inspection du pixel sous le curseur
     const int hl = 7 * e + 8;
-    std::string inspection = "DEPOSER : CLIC   PAUSE : ESPACE   UN PAS : N   SCENE : R   NIVEAU : M   ZOOM : MOLETTE   VUE : 0";
-    if (monde_ && !aPropos_ && dans(vue_, sx, sy) && moteur().inspecter) {
+    std::string inspection = "DEPOSER : CLIC   PAUSE : ESPACE   UN PAS : N   RECOMMENCER : R   ZOOM : MOLETTE   VUE : 0";
+    if (!aPropos_ && (dans(absorption_.r, sx, sy) || dans(empreintes_.r, sx, sy))) {
+        inspection = "CHANGER UNE INTERACTION RELANCE LA SCENE AVEC LA MEME GRAINE";
+    } else if (monde_ && !aPropos_ && dans(vue_, sx, sy) && moteur().inspecter) {
         const auto p = camera_.pixel(vue_, sx, sy);
         SbxPixel px{};
         if (moteur().inspecter(monde_, p.x, p.y, &px)) {
@@ -773,6 +779,8 @@ bool Coquille::image() {
             case SDLK_MINUS: case SDLK_KP_MINUS: lecture_.adjustSpeed(-1); break;
             case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS: lecture_.adjustSpeed(1); break;
             case SDLK_r: chargerScene(); pasDus = 0; break;
+            case SDLK_a: if (!aPropos_) { basculerInteraction(SBX_ABSORPTION); pasDus = 0; } break;
+            case SDLK_e: if (!aPropos_) { basculerInteraction(SBX_EMPREINTES); pasDus = 0; } break;
             case SDLK_m: if (monde_) reglageSuivant(); break;
             case SDLK_g:
                 for (int i = 0; monde_ && i < moteur().nb_reglages; ++i)
@@ -860,7 +868,6 @@ int main(int argc, char** argv) {
         if (a == "--smoke-test" || a == "--fumee") fumee = true;
         else if (a == "--a-propos") aPropos = true;
         else if (a == "--moteur" && v) {
-            // Un préréglage (cpp-vases), un moteur (margolus) ou moteur:reglage=valeur+reglage=valeur.
             std::string erreur;
             if (!sbx::lireConfiguration(v, config, &erreur)) { std::fprintf(stderr, "Moteur : %s\n", erreur.c_str()); return 2; }
             ++i;

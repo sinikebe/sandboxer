@@ -13,16 +13,20 @@
 
 namespace sbx {
 
+struct ModeInteraction {
+    unsigned masque;
+    std::string nom;
+};
+const std::vector<ModeInteraction>& modesBanc();
+
 struct ProtocoleBanc {
     int largeur = 960, hauteur = 540;
     int echauffement = 200, mesures = 1000;
     std::uint32_t graine = 1;
     std::vector<std::string> scenes{sbx::scenes().front().id};
-    // Configurations à mesurer (voir configuration.hpp) ; vide : tous les
-    // préréglages, ou toutes les combinaisons de réglages si `matrice`.
+    // Sans sélection explicite, mesurer tous les réglages du moteur principal.
     std::vector<std::string> moteurs;
-    bool matrice = false;
-    // Vide : le mode actif, ou tous les modes (témoin compris) pour la matrice.
+    // Sans filtre, mesurer le témoin et toutes les combinaisons de fonctionnalités.
     std::vector<unsigned> interactions;
 };
 

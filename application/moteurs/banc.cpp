@@ -9,19 +9,32 @@
 #include <set>
 
 namespace sbx {
+const std::vector<ModeInteraction>& modesBanc() {
+    static const std::vector<ModeInteraction> modes = [] {
+        const ModeInteraction fonctionnalites[] = {{SBX_ABSORPTION, "absorption"}, {SBX_EMPREINTES, "empreintes"}};
+        std::vector<ModeInteraction> combinaisons{{0, "temoin"}};
+        for (const auto& ajout : fonctionnalites) {
+            const auto nombre = combinaisons.size();
+            for (std::size_t i = 0; i < nombre; ++i) {
+                const auto& base = combinaisons[i];
+                auto nom = base.masque == 0 ? ajout.nom : base.nom + "+" + ajout.nom;
+                combinaisons.push_back({base.masque | ajout.masque, std::move(nom)});
+            }
+        }
+        return combinaisons;
+    }();
+    return modes;
+}
+
 namespace {
 double maintenant() {
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 const char* nomInteractions(unsigned interactions) {
-    switch (interactions) {
-    case 0: return "temoin";
-    case SBX_ABSORPTION: return "absorption";
-    case SBX_EMPREINTES: return "empreintes";
-    case SBX_ABSORPTION | SBX_EMPREINTES: return "absorption+empreintes";
-    default: return "inconnu";
-    }
+    for (const auto& mode : modesBanc())
+        if (mode.masque == interactions) return mode.nom.c_str();
+    return "inconnu";
 }
 
 std::string cle(const std::string& moteur, const std::string& scene, unsigned interactions) {
@@ -40,12 +53,10 @@ InfoVersion infoVersion() { return {SBX_BUILD, SBX_BRANCHE, SBX_COMMIT, SBX_PLAT
 
 Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
     if (p_.interactions.empty()) {
-        if (p_.matrice) p_.interactions = {0, SBX_ABSORPTION, SBX_EMPREINTES};
-        p_.interactions.push_back(SBX_ABSORPTION | SBX_EMPREINTES);
+        for (const auto& mode : modesBanc()) p_.interactions.push_back(mode.masque);
     }
     std::vector<Configuration> configs;
-    if (p_.matrice) configs = matrice();
-    else if (p_.moteurs.empty()) configs = prereglages();
+    if (p_.moteurs.empty()) configs = matrice();
     else for (const auto& id : p_.moteurs) {
         Configuration c;
         std::string erreur;
@@ -288,10 +299,10 @@ std::string Banc::rapport() const {
     if (aGpu && !gpu::sonde().empty()) t += "Sonde GPU, ms par passe (64 passes enchainees, cible, format, lectures) : " + gpu::sonde() + "\n";
     for (int k = 0; k < sbx_nb_moteurs; ++k)
         if (sbx_moteurs[k]->parametres) t += std::string("Paramètres ") + sbx_moteurs[k]->id + " : " + sbx_moteurs[k]->parametres + "\n";
-    t += "\nEau libre et retenue en unites natives de chaque moteur, relevees hors chronometrage.\n";
+    t += "\nEau libre et retenue hors chronométrage (64 unités par pixel plein pour principal).\n";
     t += "Les segments d’appui comptent les contacts acceptés pendant la mesure. Le travail reçu par le terrain est en unités natives.\n";
     t += "Variations d’énergie dues au mouillage pendant la mesure, en unités propres au moteur.\n";
-    t += "Transport de l’eau retenue : les moteurs qui portent cette eau dans leur masse native ont un tiret dans ces colonnes.\n";
+    t += "Les colonnes de transport décrivent l’énergie emportée par l’eau retenue.\n";
     t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\tsegments d’appui\ttravail des appuis\tΔ pesanteur\tΔ cinétique\tΔ surface\tΔ thermique\ttransport pesanteur\ttransport cinétique\ttransport thermique\ttravail du squelette\ttravail extérieur transport\n";
     for (const auto& r : resultats_) {
         if (r.ok)
