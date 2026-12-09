@@ -79,6 +79,7 @@ typedef struct {
  * toujours un facteur strictement positif. */
 typedef struct { int64_t libre, retenue; uint32_t unites_par_masse; } SbxEauSable;
 typedef sbx_wetting_energy SbxEnergieMouillage;
+typedef sbx_retained_transport_energy SbxEnergieTransport;
 
 /* Capacités */
 enum {
@@ -169,6 +170,7 @@ typedef struct SbxMoteur {
     int (*bilan_eau_sable)(void *monde, SbxEauSable *bilan);
     void (*saturations_sable)(void *monde, uint8_t *sortie);
     int (*energie_mouillage)(void *monde, SbxEnergieMouillage *bilan);
+    int (*energie_transport)(void *monde, SbxEnergieTransport *bilan);
 } SbxMoteur;
 
 /* Nombre de fils de calcul (OpenMP si disponible, sinon 1). */

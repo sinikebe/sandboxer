@@ -392,7 +392,7 @@ ivec4 passeTransport(ivec2 p) {
     else if (c0 < 0) eau -= traverse(-c0, c1, -cm, p + e, p, p - e);
     if (c1 > 0) eau -= traverse(c1, -c0, cp, p - e, p, p + e);
     else if (c1 < 0) eau += traverse(-c1, cp, -c0, p + e + e, p + e, p);
-    return ivec4(moi.x, eau, moi.z, 0);
+    return ivec4(moi.x, eau, moi.z, moi.w);
 }
 
 // La réserve de chaque grain reçoit au plus 1/4 de maille. L'eau propre à
@@ -405,8 +405,10 @@ ReservePore reserveGrille(ivec2 p, ivec4 m) {
         int vy = (v.y + vitesse(p + ivec2(0,1)).y) / 2;
         cin = (vx * vx + vy * vy) / (8 * gravite);
     }
-    return reservePore(m.x == ROCHE ? 0 : m.y, m.z, m.x == SABLE ? PLEIN / 4 : 0,
+    ReservePore r = reservePore(m.x == ROCHE ? 0 : m.y, m.z, m.x == SABLE ? PLEIN / 4 : 0,
                        -256 * p.y, -256 * p.y, 0, cin);
+    r.cinetiqueLiee = 256 * (m.w >> 3);
+    return r;
 }
 MouillagePore effetPores(ivec2 p) {
     ivec4 m = matiere(p);
@@ -416,7 +418,7 @@ MouillagePore effetPores(ivec2 p) {
     if ((m.x != SABLE && v.x != SABLE) || (m.y == 0 && v.y == 0 && m.z == 0 && v.z == 0))
         return mouillagePore(m, ivec4(0));
     MouillagePore r = echangePores(reserveGrille(p, m), reserveGrille(q, v), PLEIN / 32);
-    r.matiere = ivec4(m.x, r.matiere.x, r.matiere.y, 0);
+    r.matiere = ivec4(m.x, r.matiere.x, r.matiere.y, r.matiere.y > 0 ? m.w : (m.w & 7));
     return r;
 }
 ivec4 passePores(ivec2 p) { return effetPores(p).matiere; }
@@ -460,10 +462,34 @@ ivec4 passeSable(ivec2 p) {
     int origine = place == 0 ? oHG : (place == 1 ? oHD : (place == 2 ? oBG : oBD));
     if (origine == place) return moi;
     ivec4 autre = origine == 0 ? hg : (origine == 1 ? hd : (origine == 2 ? bg : bd));
-    return ivec4(autre.x, moi.y, autre.z, 0);
+    // Le signe signale une chute effective jusqu'à la passe de contact. Les
+    // trois bits bas sont disponibles pour le tassement de la semelle.
+    int memoire = autre.x == SABLE && autre.z > 0 ? -(autre.w + 8) - 1 : autre.w;
+    return ivec4(autre.x, moi.y, autre.z, memoire);
 }
 
 // ---- Pinceau ----
+// K spécifique de l'eau portée = m·g fois le nombre de lignes réellement
+// descendues depuis le repos. Une file de grains qui tombe ensemble ne
+// dissipe rien avant d'être portée par de la roche, un corps ou le fond.
+MouillagePore effetVol(ivec2 p) {
+    ivec4 s = matiere(p);
+    if (s.x != SABLE || s.z == 0) return mouillagePore(s, ivec4(0));
+    bool descendu = s.w < 0;
+    int memoire = descendu ? -(s.w + 1) : s.w;
+    int hauteur = memoire >> 3;
+    if (hauteur == 0) return mouillagePore(s, ivec4(0));
+    int y = p.y + 1;
+    while (y < taille.y && matiere(ivec2(p.x,y)).x == SABLE) ++y;
+    bool pose = y == taille.y || matiere(ivec2(p.x,y)).x != 0;
+    int chute = descendu ? s.z : 0;
+    int choc = pose ? s.z * hauteur : 0;
+    s.w = pose ? (memoire & 7) : memoire;
+    return mouillagePore(s, ivec4(-chute,chute-choc,choc,0));
+}
+ivec4 passeVol(ivec2 p) { return effetVol(p).matiere; }
+ivec4 energieVol(ivec2 p) { return effetVol(p).energie; }
+
 ivec4 passeDepot(ivec2 p) {
     ivec4 moi = matiere(p);
     ivec2 e = p - centre;

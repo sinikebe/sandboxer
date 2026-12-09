@@ -139,6 +139,7 @@ void Banc::demarrer() {
     bilanInitial_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauInitiale_);
     bilanEchauffe_ = false;
     energieEchauffee_ = false;
+    transportEchauffe_ = false;
 }
 
 void Banc::terminer() {
@@ -156,6 +157,14 @@ void Banc::terminer() {
         const auto& d = energieApresEchauffement_;
         r.energie = {finale.potential - d.potential, finale.kinetic - d.kinetic,
                      finale.surface - d.surface, finale.thermal - d.thermal};
+    }
+    SbxEnergieTransport transportFinal{};
+    r.bilanTransport = transportEchauffe_ && moteur.energie_transport(monde_, &transportFinal);
+    if (r.bilanTransport) {
+        const auto& d = transportApresEchauffement_;
+        r.transport = {transportFinal.potential - d.potential, transportFinal.kinetic - d.kinetic,
+                       transportFinal.thermal - d.thermal, transportFinal.carrier_work - d.carrier_work,
+                       transportFinal.external_work - d.external_work};
     }
     const SbxGrille grille = moteur.grille_physique ? moteur.grille_physique(monde_) : SbxGrille{};
     // Avec le réglage « gpu » : quelques pas de plus, hors mesure et après
@@ -225,6 +234,7 @@ bool Banc::travailler(double budget) {
         while (pas_ < p_.echauffement + p_.mesures) {
             if (pas_ == p_.echauffement) {
                 const SbxMoteur& m = *t.config.moteur;
+                transportEchauffe_ = m.energie_transport && m.energie_transport(monde_, &transportApresEchauffement_);
                 energieEchauffee_ = m.energie_mouillage && m.energie_mouillage(monde_, &energieApresEchauffement_);
                 bilanEchauffe_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauApresEchauffement_);
             }
@@ -259,7 +269,8 @@ std::string Banc::rapport() const {
         if (sbx_moteurs[k]->parametres) t += std::string("Paramètres ") + sbx_moteurs[k]->id + " : " + sbx_moteurs[k]->parametres + "\n";
     t += "\nEau libre et retenue en unites natives de chaque moteur, relevees hors chronometrage.\n";
     t += "Variations d’énergie dues au mouillage pendant la mesure, en unités propres au moteur.\n";
-    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\tΔ pesanteur\tΔ cinétique\tΔ surface\tΔ thermique\n";
+    t += "Transport de l’eau retenue : les moteurs qui portent cette eau dans leur masse native ont un tiret dans ces colonnes.\n";
+    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\tΔ pesanteur\tΔ cinétique\tΔ surface\tΔ thermique\ttransport pesanteur\ttransport cinétique\ttransport thermique\ttravail du squelette\ttravail extérieur transport\n";
     for (const auto& r : resultats_) {
         if (r.ok)
             std::snprintf(ligne, sizeof ligne, "%s\t%s\t%s\t%.3f\t%.3f\t%.3f\t%08x\t%s", r.moteur.c_str(), r.reglages.c_str(),
@@ -275,10 +286,16 @@ std::string Banc::rapport() const {
                + "\t" + std::to_string(r.fin.libre) + "\t" + std::to_string(r.fin.retenue);
         else t += "\t-\t-\t-\t-";
         if (r.bilanMouillage) {
-            std::snprintf(ligne, sizeof ligne, "\t%.9g\t%.9g\t%.9g\t%.9g\n",
+            std::snprintf(ligne, sizeof ligne, "\t%.9g\t%.9g\t%.9g\t%.9g",
                           r.energie.potential, r.energie.kinetic, r.energie.surface, r.energie.thermal);
             t += ligne;
-        } else t += "\t-\t-\t-\t-\n";
+        } else t += "\t-\t-\t-\t-";
+        if (r.bilanTransport) {
+            std::snprintf(ligne, sizeof ligne, "\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g\n",
+                          r.transport.potential, r.transport.kinetic, r.transport.thermal,
+                          r.transport.carrier_work, r.transport.external_work);
+            t += ligne;
+        } else t += "\t-\t-\t-\t-\t-\n";
     }
     const auto absents = manquants();
     if (const auto n = echecs()) t += "\nMesures en échec : " + std::to_string(n) + "\n";

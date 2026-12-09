@@ -1,4 +1,5 @@
 #include "world.hpp"
+#include "../../common/transport_pore.h"
 
 #include <algorithm>
 #include <limits>
@@ -112,13 +113,25 @@ void World::wake(int minX, int minY, int maxX, int maxY, bool freeSurface) {
     }
 }
 
-// The discrete solver sets a terminal speed of one site per direction per
-// step. A surface remap represents the local arrival of the parcel, even
-// when the free-surface solver reassigned it across several columns.
-void World::arrival(int from, int to) {
+// The automaton advances sand at most one row per step. A wet grain carries
+// an impact velocity between those positions. For dry grains and free water
+// the existing contact model reads the direction of the last local hop.
+void World::arrival(int from, int to, bool imposed) {
     if (water_.empty()) return;
     const int dx = to % width_ - from % width_, dy = to / width_ - from / width_;
-    water_[to].velocity = {double((dx > 0) - (dx < 0)), double((dy > 0) - (dy < 0)), tick_};
+    auto& w = water_[to];
+    if (materials_[to] == Material::Sand && w.amount) {
+        sbx_deplacer_eau_portee(w.amount,dx,dy,1.,tick_,imposed,&w.velocity,&w.inFlight,&w.grainHeat,&transport_);
+        return;
+    }
+    w.inFlight = 0;
+    w.velocity = {double((dx > 0) - (dx < 0)), double((dy > 0) - (dy < 0)), tick_};
+}
+
+void World::stopGrain(int cell) {
+    if (water_.empty()) return;
+    auto& w = water_[cell];
+    sbx_arreter_eau_portee(w.amount,&w.velocity,&w.inFlight,&w.grainHeat,&transport_);
 }
 
 void World::exchange(int x, int y, int source, int dx, int dy) {
@@ -268,6 +281,7 @@ void World::sink(int x, int y, int source, int dx) {
             // rise into the freed cell.
             exchange(x, y, source, dx, 1);
         } else {
+            stopGrain(source);  // a held grain is stopped by contact with the liquid
             wake(x, y, x, y);  // inside a stream: try again next step
         }
         return;
@@ -383,6 +397,10 @@ void World::update(int x, int y, int source) {
             }
         }
     }
+    // Being skipped by a movement stamp above was not an impact. Here all
+    // allowed paths were tried; brake only at a physical supporting contact.
+    if (material == Material::Sand && !water_.empty() && water_[source].inFlight &&
+        (y + 1 == height_ || materials_[source + width_] >= Material::Sand)) stopGrain(source);
 }
 
 // Follow a free surface horizontally only when it leads to a lower cell.

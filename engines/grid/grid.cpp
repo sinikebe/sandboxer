@@ -69,10 +69,10 @@ const char* const DECLARATIONS =
     "uniform int gravite; uniform int amorti; uniform int omega; uniform int damier; uniform int axe; uniform int phase; uniform int rayon; uniform int depot; uniform int prolonge; uniform int neuf; uniform uint sel;";
 
 enum { P_VITESSES, P_SECOND, P_JACOBI, P_PROJECTION, P_TRANSPORT, P_SABLE, P_DEPOT, P_IMAGE,
-       P_RESTREINDRE_FIN, P_RESTREINDRE, P_LISSER_DEUX, P_PROLONGER_FIN_DAMIER0, P_PORES, P_CHALEUR, NB_PASSES };
+       P_RESTREINDRE_FIN, P_RESTREINDRE, P_LISSER_DEUX, P_PROLONGER_FIN_DAMIER0, P_PORES, P_CHALEUR, P_VOL, P_ENERGIE_VOL, NB_PASSES };
 const char* const FONCTIONS[NB_PASSES] = {"passeVitesses", "passeSecondMembre", "passePression", "passeProjection",
                                           "passeTransport", "passeSable", "passeDepot", "passeImage",
-                                          "passeRestreindreFin", "passeRestreindre", "passeLisserDeux", "passeProlongerFinDamier0", "passePores", "passeChaleur"};
+                                          "passeRestreindreFin", "passeRestreindre", "passeLisserDeux", "passeProlongerFinDamier0", "passePores", "passeChaleur", "passeVol", "passeChaleur"};
 // Emplacements des uniformes, demandés une fois par programme (les redemander
 // à chaque passe coûte sur les pilotes de téléphone).
 enum { U_TAILLE_C, U_TAILLE, U_CENTRE, U_GRAVITE, U_AMORTI, U_OMEGA, U_DAMIER, U_AXE, U_PHASE, U_RAYON, U_DEPOT, U_PROLONGE, U_NEUF, U_SEL, NB_UNIFORMES };
@@ -91,8 +91,9 @@ bool preparerProgrammes() {
     g.essaye = true;
     g.ok = true;
     const std::string thermique = std::string(TEXTE) + REDUIRE_CHALEUR;
+    const std::string vol = std::string(TEXTE) + "\n#define energieAuPixel energieVol\n" + REDUIRE_CHALEUR;
     for (int i = 0; i < NB_PASSES; ++i) {
-        g.ok &= (g.p[i] = compilerPasse(DECLARATIONS, i == P_CHALEUR ? thermique.c_str() : TEXTE, FONCTIONS[i], i == P_IMAGE ? OCTETS : ENTIERS)) != 0;
+        g.ok &= (g.p[i] = compilerPasse(DECLARATIONS, i == P_CHALEUR ? thermique.c_str() : i == P_ENERGIE_VOL ? vol.c_str() : TEXTE, FONCTIONS[i], i == P_IMAGE ? OCTETS : ENTIERS)) != 0;
         if (!g.p[i]) continue;
         glUseProgram(g.p[i]);
         for (int k = 0; k < NB_UNIFORMES; ++k) g.u[i][k] = glGetUniformLocation(g.p[i], UNIFORMES[k]);
@@ -119,7 +120,7 @@ public:
         if (v[R_GPU] < 0 || v[R_GPU] > 1) return false;
         w_ = s.largeur; h_ = s.hauteur;
         absorption_ = (s.interactions & SBX_ABSORPTION) != 0;
-        if (absorption_) chaleur_.creer(w_, h_);
+        if (absorption_) { chaleur_.creer(w_, h_); transport_.creer(w_, h_); }
         graine_ = s.graine;
         m_.creer(w_, h_);
         v_.creer(w_, h_);
@@ -168,7 +169,14 @@ public:
                     chaleur_.appliquer(m_, [&](ivec2 p) { return k.effetPores(p); });
                 }
             }
-            if (!gpu_) { pasCpu(); continue; }
+            if (!gpu_) {
+                pasCpu();
+                if (absorption_ && avecSable_ && avecEau_) {
+                    auto k=noyau();
+                    transport_.appliquer(m_,[&](ivec2 p) { return k.effetVol(p); });
+                }
+                continue;
+            }
             passe(P_VITESSES, v_);
             passe(P_SECOND, p_);
             for (int cycle = 0; cycle < CYCLES; ++cycle) {
@@ -201,6 +209,9 @@ public:
             passe(P_TRANSPORT, m_);
             phase_ = (pas_ & 1) ? 3 : 0;
             passe(P_SABLE, m_);
+            if (absorption_ && avecSable_ && avecEau_) {
+                passe(P_ENERGIE_VOL,transport_.totaux); passe(P_VOL,m_);
+            }
         }
         if (gpu_) glFinish();
         imageAJour_ = false;
@@ -262,6 +273,7 @@ public:
     void poser(int i, ivec4 v) { m_.lu[std::size_t(i)] = v; if (!gpu_) m_.ecrit[std::size_t(i)] = v; }
     void deplacer(int de, int vers) {
         const ivec4 arrive = m_.lu[std::size_t(de)];
+        travailExterneEau_ += 256.*(de/w_-vers/w_)*(arrive.z-m_.lu[std::size_t(vers)].z);
         poser(de, m_.lu[std::size_t(vers)]);
         poser(vers, arrive);
         poses_.push_back(vers);
@@ -325,6 +337,15 @@ public:
         return 1;
     }
 
+    SbxEnergieTransport transport() {
+        const auto v = transport_.bilan(gpu_);
+        SbxEnergieTransport b{};
+        const double unite = 256.;
+        b.potential = unite*v.potential + travailExterneEau_;
+        b.kinetic = unite*v.kinetic; b.thermal = unite*v.surface;
+        b.carrier_work = unite*v.thermal; b.external_work = travailExterneEau_;
+        return b;
+    }
     SbxEnergieMouillage energie() { return chaleur_.bilan(gpu_); }
 
     SbxEauSable bilan() {
@@ -363,7 +384,7 @@ private:
     // Textures et uniformes d'une passe : `l` est le niveau lu (textures CX et
     // CS), `g` le niveau plus grossier dont la correction est lue (texture GX).
     void uniformes(int laquelle, int l, int g) {
-        const GLuint textures[NB_TEXTURES] = {m_.texture(), v_.texture(), p_.texture(), nx_[l].texture(), ns_[l].texture(), nx_[g].texture(), chaleur_.totaux.texture()};
+        const GLuint textures[NB_TEXTURES] = {m_.texture(), v_.texture(), p_.texture(), nx_[l].texture(), ns_[l].texture(), nx_[g].texture(), laquelle == P_ENERGIE_VOL ? transport_.totaux.texture() : chaleur_.totaux.texture()};
         for (int k = 0; k < NB_TEXTURES; ++k) {
             glActiveTexture(GLenum(GL_TEXTURE0 + k));
             glBindTexture(GL_TEXTURE_2D, textures[k]);
@@ -548,18 +569,25 @@ private:
         }
         sortie.echanger(false);
     }
+    bool creerMatiereGpu() {
+        // La hauteur de chute et le tassement tiennent en 16 bits jusqu'à
+        // 4096 lignes. Les mondes plus hauts gardent la réserve entière.
+        if (!absorption_ || h_<=4096) return m_.creerGpu();
+        return sbx::gpu::creerCible(m_.cibles[0],w_,h_,sbx::gpu::ENTIERS4) &&
+               sbx::gpu::creerCible(m_.cibles[1],w_,h_,sbx::gpu::ENTIERS4);
+    }
     void activerGpu() {
         if (gpu_ || !sbx::gpu::disponible()) return;
         sbx::gpu::Session session;
         if (!preparerProgrammes()) return;
-        bool cree = (!absorption_ || chaleur_.totaux.creerGpu()) && m_.creerGpu() && v_.creerGpu() && p_.creerGpu() && sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4);
+        bool cree = (!absorption_ || (chaleur_.totaux.creerGpu() && transport_.totaux.creerGpu())) && creerMatiereGpu() && v_.creerGpu() && p_.creerGpu() && sbx::gpu::creerCible(image8_, w_, h_, sbx::gpu::OCTETS4);
         for (int l = 0; l < NIVEAUX; ++l) cree = cree && nx_[l].creerGpu() && ns_[l].creerGpu();
         if (!cree) {
-            chaleur_.totaux.detruireGpu(); m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+            chaleur_.totaux.detruireGpu(); transport_.totaux.detruireGpu(); m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
             for (int l = 0; l < NIVEAUX; ++l) { nx_[l].detruireGpu(); ns_[l].detruireGpu(); }
             return;
         }
-        m_.versGpu(); v_.versGpu(); p_.versGpu(); if (absorption_) chaleur_.totaux.versGpu();
+        m_.versGpu(); v_.versGpu(); p_.versGpu(); if (absorption_) { chaleur_.totaux.versGpu(); transport_.totaux.versGpu(); }
         gpu_ = true;
         cpuAJour_ = true;
         imageAJour_ = false;
@@ -567,9 +595,9 @@ private:
     void couperGpu(bool garder) {
         if (!gpu_) return;
         sbx::gpu::Session session;
-        if (garder) { m_.versCpu(); v_.versCpu(); p_.versCpu(); if (absorption_) chaleur_.totaux.versCpu(); }
+        if (garder) { m_.versCpu(); v_.versCpu(); p_.versCpu(); if (absorption_) { chaleur_.totaux.versCpu(); transport_.totaux.versCpu(); } }
         precedente_.remplir(true);  // les exemplaires « écrits » du CPU ne sont plus à jour
-        chaleur_.totaux.detruireGpu(); m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
+        chaleur_.totaux.detruireGpu(); transport_.totaux.detruireGpu(); m_.detruireGpu(); v_.detruireGpu(); p_.detruireGpu(); sbx::gpu::detruireCible(image8_);
         for (int l = 0; l < NIVEAUX; ++l) {
             nx_[l].detruireGpu(); ns_[l].detruireGpu();
             std::fill(nx_[l].lu.begin(), nx_[l].lu.end(), ivec4());
@@ -596,7 +624,8 @@ private:
     // relaxation ne change pas (second membre, diagonale, liens).
     ChampCourt nx_[NIVEAUX], ns_[NIVEAUX];
     Tuiles brut_, zone_, calcul_, precedente_;
-    ChaleurPores chaleur_;
+    ChaleurPores chaleur_, transport_;
+    double travailExterneEau_ = 0;
     bool avecSable_ = false, avecEau_ = false;
     bool absorption_ = false;
     bool gpu_ = false, demande_ = false, cpuAJour_ = true, imageAJour_ = false;
@@ -626,6 +655,7 @@ std::int64_t masseEau(void* p) { return monde(p)->eau(); }
 void remuer(void* p, const SbxContactEau* c, int n) { monde(p)->remuer(c, n); }
 int occuper(void* p, const SbxBande* b, int n) { return monde(p)->occuper(b, n); }
 
+int transport(void* p, SbxEnergieTransport* b) { if (!b) return 0; *b=monde(p)->transport(); return 1; }
 int energie(void* p, SbxEnergieMouillage* b) { if (!b) return 0; *b = monde(p)->energie(); return 1; }
 int bilan(void* p, SbxEauSable* b) { if (!b) return 0; *b = monde(p)->bilan(); return 1; }
 void saturations(void* p, std::uint8_t* o) { monde(p)->image(o, true); }
@@ -645,5 +675,5 @@ extern "C" const SbxMoteur sbx_moteur_grille = {
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE), NB_REGLAGES, REGLAGES, 1, PREREGLAGES,
     "grille MAC ; 1024 unites d eau par maille ; gravite 24/1024 ; vitesse max 960/1024 ; pression : multigrille, 2 cycles de 4 niveaux grossiers et 2 iterations fines par pas ; amorti 1/64",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr,
-    remuer, occuper, nullptr, nullptr, bilan, saturations, energie
+    remuer, occuper, nullptr, nullptr, bilan, saturations, energie, transport
 };

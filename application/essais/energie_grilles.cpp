@@ -63,12 +63,13 @@ void comparer(const Stock& a, const Stock& b, ivec4 e) {
     verifier(b.surface-a.surface==e.z,"variation de l'énergie des sites libres");
     verifier(e.w>=0 && e.w+e.x+e.y+e.z==0,"chaleur libérée");
 }
-template<class Kernel> ivec4 effectuer(Kernel& k, Image& dest) {
+template<class Kernel> ivec4 effectuer(Kernel& k, Image& dest, ivec4* transport=nullptr) {
     ivec4 energie(0);
     for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
         const auto r=k.effetPores(ivec2(x,y));
         dest[y*w+x]=r.matiere;
         energie=energie+r.energie;
+        if (transport) *transport=*transport+r.transport;
     }
     return energie;
 }
@@ -189,7 +190,7 @@ void transportHumide() {
         for (int tour=0;tour<24;++tour) {
             k.phasePores=tour%4;
             const auto avant=stock(mat);
-            Entier travail=0;
+            Entier travail=0, variationEau=0;
             for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
                 const ivec2 p(x,y), q=k.voisinePores(p,k.phasePores);
                 const ivec4 a=k.terrain(p), b=k.terrain(q);
@@ -201,14 +202,17 @@ void transportHumide() {
                                     double(g.source.x)*g.source.x-double(g.cible.x)*g.cible.x);
                 verifier(g.variationEau==delta && g.travailSolide==std::max<Entier>(0,delta) &&
                          g.travailSolide<=disponible,"travail du squelette sec");
-                travail+=g.travailSolide;
+                travail+=g.travailSolide; variationEau+=delta;
                 transporte|=g.source.w!=a.w;
             }
-            const auto e=effectuer(k,nouveau);
+            ivec4 natif(0);
+            const auto e=effectuer(k,nouveau,&natif);
+            verifier(natif.x==variationEau && natif.y==0 && natif.w==travail &&
+                     natif.z>=0 && natif.x+natif.z==natif.w,"bilan isolé de l’avalanche humide");
             mat=nouveau;
             auto apres=stock(mat);
             apres.potentiel-=travail;
-            comparer(avant,apres,e);
+            comparer(avant,apres,e+ivec4(natif.x-natif.w,natif.y,0,natif.z));
             for (auto c:mat) verifier(c.y==0,"désorption par arrondissement pendant le transport");
         }
         verifier(transporte,"aucun transport testé");
@@ -230,7 +234,7 @@ void hydrostatique(bool gpu) {
         "ivec4 couple(ivec2 p) { GlissementPore r=glissementPore(texelFetch(T,ivec2(0,0),0),texelFetch(T,ivec2(1,0),0));"
         "MouillagePore m=effetPores(ivec2(0,0));"
         "return p.x==0 ? r.source : (p.x==1 ? r.cible : (p.x==2 ? ivec4(r.variationEau,r.travailSolide,0,0)"
-        " : (p.x==3 ? m.matiere : m.energie))); }";
+        " : (p.x==3 ? m.matiere : (p.x==4 ? m.energie : m.transport)))); }";
     constexpr const char* declarations = "uniform isampler2D T,F,N; uniform ivec2 taille,centre;"
         "uniform int phasePores,absorption,frottement,talus,seuil,rayon,mince; uniform ivec4 quantite;";
     sbx::gpu::Session session;
@@ -238,7 +242,7 @@ void hydrostatique(bool gpu) {
     GLuint shader=0;
     if (gpu) {
         shader=compilerPasse(declarations,texte,"couple");
-        entree.creer(2,1); sortie.creer(5,1);
+        entree.creer(2,1); sortie.creer(6,1);
         verifier(shader && entree.creerGpu() && sortie.creerGpu(),"compilation de la passe hydrostatique");
         glUseProgram(shader); glUniform1i(glGetUniformLocation(shader,"talus"),160);
         glUniform2i(glGetUniformLocation(shader,"taille"),2,1);
@@ -253,6 +257,10 @@ void hydrostatique(bool gpu) {
             sbx::gpu::dessiner(sortie.cibles[0]); sortie.versCpu();
             verifier(sortie.lu[0]==r.source && sortie.lu[1]==r.cible &&
                      sortie.lu[2]==ivec4(r.variationEau,r.travailSolide,0,0),"colonnes divergentes sur GPU");
+            std::swap(entree.lu[0],entree.lu[1]); entree.versGpu();
+            sbx::gpu::lier(shader,"T",0,entree.texture()); sbx::gpu::dessiner(sortie.cibles[0]); sortie.versCpu();
+            verifier(sortie.lu[5]==ivec4(r.variationEau,0,r.travailSolide-r.variationEau,r.travailSolide),
+                     "portage hydraulique issu de la passe réelle GPU");
         }
         const Entier delta=gravite(r.source)+gravite(r.cible)-gravite(a)-gravite(b);
         const double sec=2.5*(double(a.x)*a.x+double(b.x)*b.x-
@@ -280,6 +288,50 @@ void hydrostatique(bool gpu) {
     if (gpu) { entree.detruireGpu(); sortie.detruireGpu(); glDeleteProgram(shader); }
 }
 
+// Une seule goutte charge le grain au premier pas. Sa cavité le sépare ensuite
+// du donneur pendant toute sa trajectoire. Les matériaux visibles et la masse
+// retenue mesurée déterminent indépendamment m·g·Δy et le contact avec la roche.
+void chuteIsolee(const sbx_engine& moteur, bool pbf, bool gpu) {
+    using Monde=std::unique_ptr<sbx_world,decltype(moteur.world_destroy)>;
+    for (bool humide : {false,true}) {
+        std::array<uint8_t,w*h> initial{}, carte{};
+        for (int y=0;y<h;++y) for (int x=0;x<w;++x)
+            if (x==0 || y==0 || x==w-1 || y==h-1 || (!pbf && ((x==3 && y==3)||(x==4 && y==2))))
+                initial[y*w+x]=SBX_ROCK;
+        initial[2*w+2]=SBX_SAND;
+        if (humide) initial[pbf ? w+2 : 2*w+3]=SBX_WATER;
+        std::vector<int> cfg(moteur.presets[0].values,moteur.presets[0].values+moteur.setting_count);
+        int gi=-1;
+        for (int i=0;i<moteur.setting_count;++i) if(std::string(moteur.settings[i].id)=="gpu") gi=i;
+        verifier(gi>=0,"réglage GPU absent pour la chute"); cfg[gi]=gpu;
+        sbx_scene sc{w,h,initial.data(),nullptr,nullptr,1,SBX_SAND_ABSORPTION};
+        Monde monde(moteur.world_create(&sc,cfg.data()),moteur.world_destroy);
+        verifier(monde && moteur.setting(monde.get(),gi,-1)==int(gpu),"exécution de la chute sur le backend demandé");
+        Entier masse=0; sbx_wetting_energy premiere{};
+        bool enVol=false, impact=false;
+        for (int t=1;t<=9;++t) {
+            moteur.step(monde.get(),1); moteur.read_materials(monde.get(),carte.data());
+            auto grain=std::find(carte.begin(),carte.end(),SBX_SAND);
+            verifier(grain!=carte.end() && std::count(carte.begin(),carte.end(),SBX_SAND)==1,"grain isolé perdu");
+            const int i=int(grain-carte.begin());
+            sbx_retained_transport_energy natif{}; sbx_water_storage eau{}; sbx_wetting_energy echange{};
+            verifier(moteur.water_storage(monde.get(),&eau) && moteur.wetting_energy(monde.get(),&echange) &&
+                     moteur.retained_transport_energy(monde.get(),&natif),"lecture des stocks pendant la chute");
+            if (t==1) {
+                masse=eau.retained_water; premiere=echange;
+                verifier((masse>0)==humide,"premier chargement du grain");
+            }
+            verifier(masse==eau.retained_water && premiere.surface==echange.surface && premiere.thermal==echange.thermal &&
+                     premiere.potential==echange.potential && premiere.kinetic==echange.kinetic,"nouvel échange pendant la chute isolée");
+            const bool pose=carte[i+w]==SBX_ROCK;
+            const auto perte=256LL*masse*(i/w-2);
+            verifier(natif.potential==-perte && natif.carrier_work==0 && natif.external_work==0,"altitude de la masse retenue");
+            verifier(natif.kinetic==(pose ? 0 : perte) && natif.thermal==(pose ? perte : 0),"chute libre et chaleur au contact");
+            enVol|=!pose && i/w>2; impact|=pose && i/w==h-2;
+        }
+        verifier(enVol && impact,"trajectoire et contact du grain");
+    }
+}
 // Comparaison des passes effectivement exécutées par OpenGL ES, avec
 // relecture des quatre compteurs et bascule entre les deux implémentations.
 void verifierGpu(const sbx_engine& moteur) {
@@ -308,6 +360,12 @@ void verifierGpu(const sbx_engine& moteur) {
             verifier(ec.potential+ec.kinetic+ec.surface+ec.thermal==0 && ec.thermal>=derniere,"conservation CPU/GPU");
             moteur.read_sand_saturation(cpu.get(),a.data()); moteur.read_sand_saturation(gpu.get(),b.data());
             verifier(a==b,"saturation CPU/GPU");
+            sbx_retained_transport_energy tc{},tg{};
+            verifier(moteur.retained_transport_energy(cpu.get(),&tc) && moteur.retained_transport_energy(gpu.get(),&tg),
+                     "lecture énergie du transport");
+            verifier(tc.potential==tg.potential && tc.kinetic==tg.kinetic && tc.thermal==tg.thermal &&
+                     tc.carrier_work==tg.carrier_work && tc.external_work==tg.external_work &&
+                     tc.potential+tc.kinetic+tc.thermal==tc.carrier_work+tc.external_work,"transport CPU/GPU");
             derniere=ec.thermal;
         }
         verifier((derniere>0)==(mode!=0),"témoin ou chaleur absente");
@@ -318,6 +376,10 @@ int main(int argc, char** argv) {
     try {
         const bool gpu=argc==2 && std::string(argv[1])=="--exiger-gpu";
         hydrostatique(gpu);
+        for (int backend=0;backend<=int(gpu);++backend) {
+            chuteIsolee(*sbx_grid_engine(),false,backend!=0);
+            chuteIsolee(*sbx_pbf_engine(),true,backend!=0);
+        }
         if (gpu) {
             sbx_set_thread_count(1);
             for (const auto* e : {sbx_grid_engine(),sbx_pbf_engine(),sbx_pipes_engine()}) verifierGpu(*e);

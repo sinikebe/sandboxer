@@ -39,6 +39,8 @@ struct ResultatBanc {
     bool bilanEau = false;
     SbxEnergieMouillage energie{};
     bool bilanMouillage = false;
+    SbxEnergieTransport transport{};
+    bool bilanTransport = false;
 };
 
 struct InfoVersion {
@@ -81,6 +83,8 @@ private:
     bool bilanInitial_ = false, bilanEchauffe_ = false;
     SbxEnergieMouillage energieApresEchauffement_{};
     bool energieEchauffee_ = false;
+    SbxEnergieTransport transportApresEchauffement_{};
+    bool transportEchauffe_ = false;
 };
 
 } // namespace sbx

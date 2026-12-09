@@ -39,7 +39,7 @@ public:
         const auto air = state(nx, ny);
         set(nx, ny, at(x, y), state(x, y));
         set(x, y, Material::Air, air);
-        gravity_.arrival(src, dst);
+        gravity_.arrival(src, dst, true);
     }
     const std::vector<Material>& cells() const { return gravity_.cells(); }
     void step();

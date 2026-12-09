@@ -176,8 +176,10 @@ MouillagePore effetPores(ivec2 p) {
     v = recoitSable ? glisse.source : glisse.cible;
     MouillagePore r = echangePores(reserveColonne(m), reserveColonne(v),32);
     if (recoitSable) {
-        int dp = glisse.variationEau - glisse.travailSolide;
-        r.energie = r.energie + ivec4(dp,0,0,-dp);
+        // Les deux couches d'eau (liée et surnageante) sont entraînées par
+        // le lit. Le travail de portage du sable est compté explicitement.
+        int dp = glisse.variationEau;
+        r.transport = ivec4(dp,0,glisse.travailSolide-dp,glisse.travailSolide);
     }
     // Avant l'échange, un site faible peut céder son eau à un site fort
     // laissé vacant par le mélange des sables. La relaxation libère de la
@@ -190,6 +192,7 @@ MouillagePore effetPores(ivec2 p) {
     return r;
 }
 ivec4 passePores(ivec2 p) { return effetPores(p).matiere; }
+ivec4 energieVol(ivec2 p) { return effetPores(p).transport; }
 
 // Après l'absorption, le liquide à l'entrée de chaque tuyau a perdu une
 // fraction de sa masse. Cette fraction de son débit est immobilisée dans

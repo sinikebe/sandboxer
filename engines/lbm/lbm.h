@@ -34,7 +34,7 @@
  * deux options, le noyau de calcul n'est pas vectorisé (la racine carrée peut
  * toucher errno, les comparaisons lever une exception flottante) et coûte
  * 2,4 fois plus cher. Les résultats ne changent pas. */
-#include "../common/mouillage_cellule.h"
+#include "../common/transport_pore.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -56,7 +56,7 @@ static const float W9[9] = {4.f / 9, 1.f / 9, 1.f / 9, 1.f / 9, 1.f / 9,
 
 /* Chaleur du choc et du mouillage sur la matrice solide. Elle se déplace avec
  * le grain, indépendamment du bilan cumulatif des transferts. */
-typedef struct { double chaleur; SbxVitessePore vitesse; } ThermiqueGrain;
+typedef struct { double chaleur; SbxVitessePore vitesse; uint8_t en_vol; } ThermiqueGrain;
 
 typedef struct {
     int w, h, L, hp, n;  /* monde w × h, bord d'une cellule de roche, ligne L = w + 2 */
@@ -70,6 +70,8 @@ typedef struct {
     int32_t *pores;      /* eau capillaire attachée au grain, distincte de l'eau déplacée en transit dans m */
     ThermiqueGrain *thermique;
     sbx_wetting_energy energie_mouillage;
+    /* Disjoint rows in both parallel CA passes, summed in index order when read. */
+    sbx_retained_transport_energy *transport_lignes;
     uint8_t *nrec;
     float *rho, *eps, *epsn, *f[2];
     int cur;
@@ -116,12 +118,13 @@ static void lbm_init(lbm *s, int w, int h, float g, float tau) {
 static int lbm_active_pores(lbm *s) {
     s->pores = (int32_t*)calloc((size_t)s->n, sizeof *s->pores);
     s->thermique = (ThermiqueGrain*)calloc((size_t)s->n, sizeof *s->thermique);
-    return s->pores && s->thermique;
+    s->transport_lignes = (sbx_retained_transport_energy*)calloc((size_t)s->hp, sizeof *s->transport_lignes);
+    return s->pores && s->thermique && s->transport_lignes;
 }
 static void lbm_libere(lbm *s) {
     free(s->t); free(s->nt); free(s->drap); free(s->pres); free(s->mob); free(s->ligne_conv); free(s->ligne_ca); free(s->ligne_eau); free(s->act);
     free(s->leve); free(s->relie); free(s->ligne_leve); free(s->garde); free(s->col3); free(s->noy); free(s->ligne_don);
-    free(s->m); free(s->exc); free(s->pores); free(s->thermique); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
+    free(s->m); free(s->exc); free(s->pores); free(s->thermique); free(s->transport_lignes); free(s->nrec); free(s->rho); free(s->eps); free(s->epsn); free(s->f[0]); free(s->f[1]);
 }
 static inline int idx(const lbm *s, int x, int y) { return (y + 1) * s->L + (x + 1); }
 /* Distributions rangées par ligne : pour chaque ligne y, les 9 directions
@@ -465,6 +468,29 @@ static void phase_conversion(lbm *s) {
 /* ---- phase D : sable et gouttes isolées, blocs de Margolus ---- */
 static const uint8_t POIDS[5] = {0, 1, 1, 2, 255};
 
+static inline void lbm_arrivee_grain(lbm *s, int i, int dx, int dy, int pilote) {
+    ThermiqueGrain *grain = &s->thermique[i];
+    if (s->pores && s->pores[i]) {
+        sbx_deplacer_eau_portee(s->pores[i],dx,dy,s->g,s->pas_ca,pilote,&grain->vitesse,&grain->en_vol,
+                                &grain->chaleur,&s->transport_lignes[i/s->L]);
+    } else {
+        grain->en_vol = 0;
+        grain->vitesse.x = ((dx > 0) - (dx < 0)) / (double)s->ca_chaque;
+        grain->vitesse.y = ((dy > 0) - (dy < 0)) / (double)s->ca_chaque;
+        grain->vitesse.pas = s->pas_ca; grain->vitesse.capture = 0;
+    }
+}
+static inline sbx_retained_transport_energy lbm_energie_transport(const lbm *s) {
+    sbx_retained_transport_energy total = {0};
+    if (!s->transport_lignes) return total;
+    for (int y=0;y<s->hp;++y) {
+        const sbx_retained_transport_energy e = s->transport_lignes[y];
+        total.potential += e.potential; total.kinetic += e.kinetic; total.thermal += e.thermal;
+        total.carrier_work += e.carrier_work; total.external_work += e.external_work;
+    }
+    return total;
+}
+
 static inline void deplace_etat(lbm *s, const int ci[4], const int p[4]) {
     float *F = s->f[s->cur];
     uint8_t t[4]; int32_t m[4]; float r[4], e[4], f[4][9];
@@ -477,12 +503,8 @@ static inline void deplace_etat(lbm *s, const int ci[4], const int p[4]) {
             if (j == k) continue;
             s->pores[ci[k]] = avant[j];
             s->thermique[ci[k]] = grains[j];
-            if (s->t[ci[j]] == SABLE_L) {
-                SbxVitessePore *v = &s->thermique[ci[k]].vitesse;
-                v->x = ((k & 1) - (j & 1)) / (double)s->ca_chaque;
-                v->y = ((k >> 1) - (j >> 1)) / (double)s->ca_chaque;
-                v->pas = s->pas_ca; v->capture = 0;
-            }
+            if (s->t[ci[j]] == SABLE_L)
+                lbm_arrivee_grain(s,ci[k],(k & 1) - (j & 1),(k >> 1) - (j >> 1),0);
         }
     }
     for (int k = 0; k < 4; k++) {
@@ -884,6 +906,14 @@ static int phase_ca(lbm *s) {
                 if (y + 2 >= s->hp - 1 || s->t[x + 2 * L - 1] >= SABLE_L) cohesion |= 16;
                 if (y + 2 >= s->hp - 1 || s->t[x + 2 * L + 1] >= SABLE_L) cohesion |= 32;
             }
+            // Checkerboard parity alone may leave a falling grain in midair.
+            // Brake only if the material really supports all admissible paths.
+            if (s->pores && t == SABLE_L && s->thermique[x].en_vol && s->t[x+L] >= SABLE_L &&
+                ((cohesion & 16) || s->t[x-1] >= SABLE_L || s->t[x+L-1] >= SABLE_L) &&
+                ((cohesion & 32) || s->t[x+1] >= SABLE_L || s->t[x+L+1] >= SABLE_L)) {
+                ThermiqueGrain *grain = &s->thermique[x];
+                sbx_arreter_eau_portee(s->pores[x],&grain->vitesse,&grain->en_vol,&grain->chaleur,&s->transport_lignes[y]);
+            }
             s->mob[x] = (uint8_t)(mb | (t == FLUIDE && s->rho[x] < 1.08f) << 1 | bord << 2 | bulle << 3 | cohesion);
         }
     }
@@ -991,6 +1021,14 @@ static int phase_ca(lbm *s) {
 #undef NAPPE
 #undef DONNE
             if (p[0] != 0 || p[1] != 1 || p[2] != 2) { deplace_etat(s, ci, p); bouge = 1; ech++; }
+            // On its active top-row turn the grain can be held by the liquid
+            // interface. This is a material contact, unlike waiting in air.
+            if (s->pores) for (int k=0; k<2; ++k) {
+                int i = ci[k];
+                if (p[k] != k || s->t[i] != SABLE_L || !est_eau(s->t[i+L]) || !s->thermique[i].en_vol) continue;
+                ThermiqueGrain *grain = &s->thermique[i];
+                sbx_arreter_eau_portee(s->pores[i],&grain->vitesse,&grain->en_vol,&grain->chaleur,&s->transport_lignes[y]);
+            }
             egoutte(s, ci, y, 0);
         }
         if (leve) { s->ligne_leve[y] = 1; leves += leve; }

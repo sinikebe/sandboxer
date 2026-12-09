@@ -82,6 +82,10 @@ template <const SbxMoteur& M> struct Export {
         return w && out && M.energie_mouillage(w, out);
     }
 
+    static int retainedTransportEnergy(sbx_world* w, sbx_retained_transport_energy* out) {
+        return w && out && M.energie_transport(w, out);
+    }
+
     struct Tables {
         std::vector<sbx_setting> settings;
         std::vector<sbx_preset> presets;
@@ -124,6 +128,7 @@ template <const SbxMoteur& M> struct Export {
             e.water_storage = M.bilan_eau_sable ? waterStorage : nullptr;
             e.read_sand_saturation = M.saturations_sable ? readSandSaturation : nullptr;
             e.wetting_energy = M.energie_mouillage ? wettingEnergy : nullptr;
+            e.retained_transport_energy = M.energie_transport ? retainedTransportEnergy : nullptr;
         }
     };
     static const sbx_engine* get(std::uint32_t rules) {

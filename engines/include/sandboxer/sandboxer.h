@@ -31,7 +31,7 @@ extern "C" {
 
 /* Version of this contract. An engine built against another version must not
  * be used: check sbx_engine.abi_version before anything else. */
-#define SBX_ABI_VERSION 2
+#define SBX_ABI_VERSION 3
 
 /* Materials shared by all engines. */
 enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUNT = 4 };
@@ -77,6 +77,17 @@ typedef struct sbx_water_storage {
 typedef struct sbx_wetting_energy {
     double potential, kinetic, surface, thermal;
 } sbx_wetting_energy;
+
+/* Mechanical transport of water already retained in sand, in native energy
+ * units. Changes since world creation exclude sorption. carrier_work is work
+ * received from the grain skeleton, external_work from prescribed motion.
+ * During isolated free fall the rise in kinetic energy offsets the loss in
+ * potential energy. Irreversible contact can turn it into heat. In the
+ * Pipes column model the moving bed also carries the free water above it,
+ * so this ledger includes the change in height of that water. */
+typedef struct sbx_retained_transport_energy {
+    double potential, kinetic, thermal, carrier_work, external_work;
+} sbx_retained_transport_energy;
 
 /* One row of the footprint of the host's bodies: x0 included, x1 excluded.
  * Only the union of the spans takes up room. */
@@ -177,6 +188,9 @@ typedef struct sbx_engine {
     /* One saturation byte per visible pixel, zero outside sand. */
     void (*read_sand_saturation)(sbx_world *world, uint8_t *out);
     int (*wetting_energy)(sbx_world *world, sbx_wetting_energy *out);
+    /* Optional ledger for models that transport bound water separately from
+     * the dry grains. Other models include its mass in their native dynamics. */
+    int (*retained_transport_energy)(sbx_world *world, sbx_retained_transport_energy *out);
 } sbx_engine;
 
 /* Worker threads used by the engines of this process (OpenMP when available,

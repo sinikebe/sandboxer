@@ -45,6 +45,10 @@ bool verifier(const sbx::Configuration& c, bool contact, unsigned mode, bool gpu
         for (int i = 0; i < m.nb_reglages; ++i)
             if (std::string(m.reglages[i].id) == "gpu" && m.reglage(monde.get(), i, -1) != 1)
                 return echec("GPU demande mais indisponible", 0);
+    const std::string famille = m.id;
+    const bool transportSepare = famille == "principal" || famille == "margolus" || famille == "pixels" ||
+                                 famille == "lbm" || famille == "grille" || famille == "pbf" || famille == "tuyaux";
+    if (transportSepare && !m.energie_transport) return echec("bilan du transport de l'eau liee absent", 0);
     SbxEauSable initial{};
     if (!m.bilan_eau_sable(monde.get(), &initial) || initial.libre <= 0 || initial.retenue != 0)
         return echec("stock initial incorrect", 0);
@@ -73,6 +77,19 @@ bool verifier(const sbx::Configuration& c, bool contact, unsigned mode, bool gpu
             return echec("la nouvelle regle ne conserve pas l'energie", pas);
         if ((!b.retenue && ampleur != 0) || (b.retenue > 0 && !(energie.surface < 0)))
             return echec("l'energie de surface ne correspond pas au mouillage constate", pas);
+        if (m.energie_transport) {
+            SbxEnergieTransport transport{};
+            if (!m.energie_transport(monde.get(), &transport))
+                return echec("lecture du transport de l'eau liee impossible", pas);
+            const double etat = transport.potential + transport.kinetic + transport.thermal;
+            const double travail = transport.carrier_work + transport.external_work;
+            const double norme = std::abs(transport.potential) + std::abs(transport.kinetic) +
+                                 std::abs(transport.thermal) + std::abs(transport.carrier_work) +
+                                 std::abs(transport.external_work);
+            if (!std::isfinite(norme) || !(std::abs(etat - travail) <= 1e-6 * std::max(norme, 1e-20)) ||
+                (!b.retenue && norme != 0))
+                return echec("le transport d'eau liee ne rend pas compte du travail recu", pas);
+        }
         vuStock |= b.retenue > 0;
         m.materiaux(monde.get(), image.data());
         std::fill(saturation.begin(), saturation.end(), 255);
