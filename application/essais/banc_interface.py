@@ -27,7 +27,9 @@ def couples_attendus(banc):
         (" ".join((moteur, *valeurs)), "confluence", mode)
         for moteur, axes in dimensions.items()
         for valeurs in itertools.product(*axes)
-        for mode in ("temoin", "absorption", "empreintes", "absorption+empreintes")
+        for taille in range(4)
+        for choix in itertools.combinations(("absorption", "empreintes", "cycle-eau"), taille)
+        for mode in ["+".join(choix) or "temoin"]
     }
 
 
@@ -43,9 +45,22 @@ def empreintes(rapport, attendus):
         assert couple not in resultat, f"Ligne en double {couple}"
         assert re.fullmatch(r"[0-9a-f]{8}", ligne["empreinte"]), ligne
         debut, fin = (int(ligne[f"eau retenue {moment}"]) for moment in ("début", "fin"))
-        assert int(ligne["eau libre début"]) + debut == int(ligne["eau libre fin"]) + fin, ligne
         actives = ligne["interactions"].split("+")
-        assert (fin > debut) == ("absorption" in actives), ligne
+        cycle = "cycle-eau" in actives
+        def total(moment):
+            stocks = ["eau libre", "eau retenue"] + (["vapeur", "condensat"] if cycle else [])
+            return sum(int(ligne[f"{stock} {moment}"]) for stock in stocks)
+        assert total("début") == total("fin"), ligne
+        if cycle:
+            assert ligne["air sec début"] == ligne["air sec fin"], ligne
+            for flux in ("évaporation eau libre", "évaporation pores", "condensation", "pluie déposée"):
+                assert int(ligne[flux]) > 0, (flux, ligne)
+            interne = sum(int(ligne["Δ cycle " + forme]) for forme in ("pesanteur", "cinétique", "surface", "thermique", "latent"))
+            fourni = sum(int(ligne[flux]) for flux in ("chaleur imposée", "travail extérieur cycle", "énergie entrante"))
+            assert interne == fourni - int(ligne["énergie sortante"]), ligne
+        else:
+            assert ligne["vapeur fin"] == ligne["pluie déposée"] == "-", ligne
+            assert (fin > debut) == ("absorption" in actives), ligne
         assert (int(ligne["segments d’appui"]) > 0) == ("empreintes" in actives), ligne
         travail = float(ligne["travail des appuis"])
         assert math.isfinite(travail) and ("empreintes" in actives or travail == 0), ligne
@@ -53,8 +68,9 @@ def empreintes(rapport, attendus):
             assert "travail net nul" in ligne["remarque"], ligne
         energies = [float(ligne[f"Δ {forme}"]) for forme in ("pesanteur", "cinétique", "surface", "thermique")]
         assert all(math.isfinite(e) for e in energies), ligne
-        assert (energies[2] < 0) == ("absorption" in ligne["interactions"]), ligne
-        resultat[couple] = (ligne["moteur"], ligne["empreinte"], ligne["eau retenue fin"], ligne["segments d’appui"])
+        if not cycle:
+            assert (energies[2] < 0) == ("absorption" in actives), ligne
+        resultat[couple] = {k: v for k, v in ligne.items() if not k.endswith(" ms")}
     assert resultat.keys() == attendus, f"Couples manquants ou inattendus {resultat.keys() ^ attendus}"
     return resultat
 
@@ -139,6 +155,17 @@ def verifier(build):
         copie = rapport_bouton(executable, Path(dossier))
     assert reference == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
     print(f"{len(attendus)} couples distincts et les mêmes empreintes dans le presse-papiers et la CLI")
+
+    # Au format du relevé Android, la pluie et les pieds doivent agir pendant
+    # la même fenêtre. Des contacts pendant l'échauffement ne suffisent pas.
+    modes = ("empreintes+cycle-eau", "absorption+empreintes+cycle-eau")
+    standard = subprocess.check_output(
+        [banc, *protocole, "--largeur", "960", "--hauteur", "540", "--interactions", ",".join(modes)],
+        text=True,
+    )
+    paires = empreintes(standard, {couple for couple in attendus if couple[2] in modes})
+    for ligne in paires.values():
+        assert float(ligne["travail des appuis"]) != 0, ligne
 
     # Le tube en roche, sans sable, permet de distinguer un flux nul d’un bilan absent.
     repos = subprocess.check_output(

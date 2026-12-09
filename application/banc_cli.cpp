@@ -1,7 +1,7 @@
 // Banc de mesure en ligne de commande, sans fenêtre (utilisable en CI).
 //   sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000]
 //                  [--scenes confluence] [--moteurs config,config | --matrice]
-//                  [--interactions temoin,absorption,empreintes,absorption+empreintes]
+//                  [--interactions temoin,cycle-eau,absorption+cycle-eau,...]
 //                  [--fils N] [--graine 1] [--liste]
 // Par défaut, le moteur principal est mesuré sans interaction puis avec chaque
 // combinaison. --matrice conserve cette sélection et --interactions la filtre.

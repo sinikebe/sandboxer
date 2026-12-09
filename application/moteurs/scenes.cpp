@@ -164,6 +164,37 @@ void etatInitial(Scene& s) {
         }
 }
 
+// Réserves au chargement uniquement. Le front humide en altitude ne contient
+// aucune goutte. La vapeur provient d'air plus chaud arrivé dans le paysage.
+void climatConfluence(Scene& s) {
+    auto climat = std::make_shared<ClimatInitial>();
+    const int w = s.largeur, h = hauteurPaysage(s);
+    climat->retenue.resize(s.materiaux.size());
+    climat->vapeur.resize(s.materiaux.size());
+    for (int x = 0; x < w; ++x) {
+        int profondeur = 0;
+        for (int y = 0; y < s.hauteur; ++y) {
+            const auto i = std::size_t(y) * w + x;
+            if (s.materiaux[i] == SBX_AIR) {
+                profondeur = 0;
+                // Air ambiant à 18–22 °C. Le front est plus humide au centre.
+                const int dx = std::abs(100 * x / w - 68), dy = std::abs(100 * y / h - 25);
+                const int front = std::max(0, 40 - 2 * dx - dy);
+                climat->vapeur[i] = static_cast<std::uint16_t>(2 + 3 * y / s.hauteur + front);
+            } else if (s.materiaux[i] == SBX_SABLE) {
+                if (y < h && x < 74 * w / 100 && profondeur < std::max(4, h / 10))
+                    climat->retenue[i] = 16;
+                ++profondeur;
+            } else {
+                profondeur = 0;
+            }
+        }
+    }
+    climat->conditions.retained = climat->retenue.data();
+    climat->conditions.vapor = climat->vapeur.data();
+    s.climat = std::move(climat);
+}
+
 } // namespace
 
 unsigned Scene::materiauxPresents() const {
@@ -208,6 +239,7 @@ Scene construireScene(const DefinitionScene& def, int largeur, int hauteur, std:
     s.humidite.assign(n, 0);
     def.remplir(s);
     etatInitial(s);
+    if (def.remplir == confluence || def.remplir == decorConfluence) climatConfluence(s);
     return s;
 }
 

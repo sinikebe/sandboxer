@@ -41,6 +41,8 @@ struct ResultatBanc {
     unsigned interactions = 0;
     SbxEauSable debut{}, fin{};
     bool bilanEau = false;
+    bool bilanCycle = false;
+    sbx_cycle_budget cycleDebut{}, cycleFin{};
     SbxEnergieMouillage energie{};
     bool bilanMouillage = false;
     SbxEnergieTransport transport{};
@@ -87,6 +89,8 @@ private:
     int pas_ = 0;
     std::vector<double> temps_;
     SbxEauSable eauInitiale_{}, eauApresEchauffement_{};
+    sbx_cycle_budget cycleInitial_{}, cycleApresEchauffement_{};
+    bool cycleInitialValide_ = false, cycleEchauffeValide_ = false;
     std::uint64_t appuisApresEchauffement_ = 0;
     SbxEnergieAppui energieAppuisInitiale_{};
     bool bilanAppuisInitial_ = false;

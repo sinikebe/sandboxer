@@ -25,14 +25,16 @@ Activer **Absorption** dans Confluence, observer le bord du gué ou déposer de 
 
 Activer **Empreintes** et suivre les pieds de l’humain sur la berge et la réception de la grenouille après un bond. La charge déplace ou tasse le sable sous leurs appuis. Mettre la simulation en pause et avancer d’un pas permet de comparer le relief avant et après le contact. La libellule survole le terrain.
 
+Activer **Cycle eau (C)** sur Confluence. Zoomer sur la rive gauche pour suivre le séchage du sable préhumide, puis au-dessus du gué à droite pour voir la vapeur du front humide se condenser. La brume claire et les gouttes bleues représentent la quantité de liquide présente dans l’air. Le liseré turquoise signale un film liquide déposé. Survoler un pixel affiche sa température en °C, son humidité relative (HR) et son condensat en fractions de pixel d’eau, ou la saturation de ses pores pour le sable. La pause et le pas unique permettent de suivre une goutte. La pluie utilise les réserves de la scène. Les bords de Confluence sont fermés.
+
 ## Utilisation
 
 - Boutons du haut : pause, un pas, vitesse, matériau du pinceau, taille de la grille, mesure.
-- Les boutons **Absorption (A)** et **Empreintes (E)** sont indépendants. L’application démarre avec les deux coupés. Chaque bascule relance la scène avec la même graine, ce qui permet de rejouer le témoin. Le choix reste actif quand on change de scène.
+- Les trois boutons **Absorption (A)**, **Empreintes (E)** et **Cycle eau (C)** sont indépendants. L’application démarre en mode témoin, avec les trois réglages coupés. Chaque bascule relance la scène avec la même graine, ce qui permet de rejouer le témoin. Le choix reste actif quand on change de scène.
 - Cliquer ou glisser dans la vue dépose le matériau choisi. La molette règle le zoom. Espace met en pause et N avance d’un pas.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- **Mesurer** rejoue Confluence avec le témoin, l’absorption seule, les empreintes seules, puis les deux ensemble, quelle que soit la scène ou la sélection affichée. Le rapport est copié dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. En cas d’échec, le rapport indique les lignes concernées.
+- **Mesurer** rejoue Confluence avec les huit combinaisons des trois réglages, témoin compris, quelle que soit la scène ou la sélection affichée. Le rapport est copié dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. En cas d’échec, le rapport indique les lignes concernées.
 
 Ligne de commande : `sandboxer [--moteur principal] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
@@ -60,19 +62,21 @@ Les APK sont signés par une clé privée gardée dans les secrets de l’intég
 
 ## Banc de mesure
 
-`sandboxer-banc` mesure par défaut les quatre combinaisons du moteur principal sur Confluence en 960 × 540, avec la graine 1, 200 pas d’échauffement et 1 000 pas mesurés hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas ainsi que l’empreinte finale de la grille.
+`sandboxer-banc` mesure par défaut les huit combinaisons du moteur principal sur Confluence en 960 × 540, avec la graine 1, 200 pas d’échauffement et 1 000 pas mesurés hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas ainsi que l’empreinte finale de la grille.
 
 ```sh
 sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000] \
                [--scenes confluence] [--matrice | --moteurs principal] \
-               [--interactions temoin,absorption,empreintes,absorption+empreintes] [--fils N] [--graine 1] [--liste]
+               [--interactions temoin,cycle-eau,absorption+empreintes+cycle-eau] [--fils N] [--graine 1] [--liste]
 ```
 
-`--liste` affiche le moteur, ses réglages disponibles, les scènes et les noms acceptés par `--interactions`. Sans filtre, la CLI et le bouton produisent les mêmes quatre lignes à protocole identique. `--matrice` reste disponible pour les scripts. Le rapport donne l’empreinte, les temps par pas et le nombre de lignes attendues ou manquantes. La CLI renvoie un code d’échec pour une mesure manquante ou en erreur.
+`--liste` affiche le moteur, ses réglages disponibles, les scènes et les noms acceptés par `--interactions`. Sans filtre, la CLI et le bouton produisent les mêmes huit lignes à protocole identique. `--matrice` reste disponible pour les scripts. Le rapport donne l’empreinte, les temps par pas et le nombre de lignes attendues ou manquantes. La CLI renvoie un code d’échec pour une mesure manquante ou en erreur.
 
 L’option `--scenes` remplace la sélection par défaut. Utiliser `--scenes chute,nuage` pour comparer un ancien relevé, `--scenes confluence-temoin,confluence` pour mesurer le coût des trois personnages dans le même décor, ou `--scenes personnages-temoin,personnages` pour le mesurer sur la berge. Pour comparer les anciens relevés, sélectionner aussi `--interactions temoin`.
 
-Les colonnes d’eau libre et d’eau retenue sont relevées avant et après la période chronométrée. Leur somme doit rester constante. Une cellule pleine contient 64 unités d’eau. La colonne « segments d’appui » compte les contacts acceptés sur le sable pendant les pas mesurés. Un sol déjà tassé peut soutenir un pied sans se déformer davantage. Le travail reçu par le terrain et les quatre variations d’énergie du mouillage sont relevés hors chronométrage.
+Pour comparer le coût du cycle sur appareil, activer C et observer Confluence, puis utiliser **Mesurer**. Apparier chaque ligne à celle qui a les mêmes réglages d’absorption et d’empreintes. Les colonnes d’évaporation depuis l’eau libre, les pores et les gouttes, de condensation, de rosée et de pluie déposée mesurent les transferts bruts pendant la fenêtre chronométrée. La rosée fait partie de la condensation. Les colonnes de vapeur, de condensat et d’air sec donnent les stocks au début et à la fin de cette fenêtre. Le bilan du cycle suit la chaleur des matériaux, le changement de phase, le mouillage des pores et l’énergie mécanique de l’eau. Le travail total du pied sur le terrain se lit dans « travail des appuis ». Lorsqu’un pied soulève du sable sec, la pesanteur du grain relève des appuis et la chaleur transmise figure aussi dans le bilan du cycle. Additionner les deux bilans compterait cette chaleur deux fois. [Mesures sur appareil](https://github.com/sinikebe/sandboxer/issues/42)
+
+Les colonnes d’eau libre et d’eau retenue sont relevées avant et après la période chronométrée. Avec le cycle actif, la somme inclut la vapeur et le condensat en suspension. Une enceinte fermée conserve exactement cette quantité et sa masse d’air sec. Une cellule pleine contient 64 unités d’eau. La colonne « segments d’appui » compte les contacts acceptés sur le sable pendant les pas mesurés. Un sol déjà tassé peut soutenir un pied sans se déformer davantage. Le travail reçu par le terrain et les quatre variations d’énergie du mouillage sont relevés hors chronométrage.
 
 ## Outils de non-régression du SDK
 

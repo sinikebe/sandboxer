@@ -64,6 +64,12 @@ def verifier_interactions(fenetre):
     attendre_boutons(interactions, False, False)
     assert simuler() == temoin, "Le retour au témoin doit reproduire la même scène à 180 pas"
 
+    # Le bouton du cycle et son raccourci changent aussi le monde qui est rendu.
+    cliquer(515, 56)
+    cycle = simuler()
+    assert cycle != temoin, "Le cycle doit modifier la scène"
+    commande("key", "c")
+    assert simuler() == temoin, "Couper le cycle doit rétablir le témoin"
     commande("key", "a")
     cliquer(960, 92)  # retour à l'affichage Personnages pour l'essai du bouton Mesurer
     attendre_boutons(interactions, True, False)
@@ -77,5 +83,11 @@ def verifier_interactions(fenetre):
     attendre_boutons(compacts, True, True)
     cliquer(30, 73)
     attendre_boutons(compacts, False, True)
+    cycle_compact = (14, 283, 65)
+    attendre_boutons(cycle_compact, False, False)
+    cliquer(298, 73)
+    attendre_boutons(cycle_compact, False, True)
+    commande("key", "c")
+    attendre_boutons(cycle_compact, False, False)
     commande("windowsize", "--sync", fenetre, 1280, 760)
     attendre_boutons(interactions, False, True)

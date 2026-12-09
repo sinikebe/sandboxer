@@ -11,7 +11,8 @@
 namespace sbx {
 const std::vector<ModeInteraction>& modesBanc() {
     static const std::vector<ModeInteraction> modes = [] {
-        const ModeInteraction fonctionnalites[] = {{SBX_ABSORPTION, "absorption"}, {SBX_EMPREINTES, "empreintes"}};
+        const ModeInteraction fonctionnalites[] = {{SBX_ABSORPTION, "absorption"}, {SBX_EMPREINTES, "empreintes"},
+                                                 {SBX_CYCLE_EAU, "cycle-eau"}};
         std::vector<ModeInteraction> combinaisons{{0, "temoin"}};
         for (const auto& ajout : fonctionnalites) {
             const auto nombre = combinaisons.size();
@@ -35,6 +36,55 @@ const char* nomInteractions(unsigned interactions) {
     for (const auto& mode : modesBanc())
         if (mode.masque == interactions) return mode.nom.c_str();
     return "inconnu";
+}
+
+// Les stocks sont lus hors chronométrage. Les flux du pas et les apports du
+// monde extérieur se comparent par différence entre deux relevés cumulatifs.
+enum class LectureCycle { debut, fin, variation };
+struct ColonneCycle {
+    const char* nom;
+    std::int64_t sbx_cycle_budget::*champ;
+    LectureCycle lecture = LectureCycle::variation;
+};
+constexpr ColonneCycle colonnesCycle[] = {
+    {"vapeur début", &sbx_cycle_budget::vapor, LectureCycle::debut},
+    {"vapeur fin", &sbx_cycle_budget::vapor, LectureCycle::fin},
+    {"condensat début", &sbx_cycle_budget::condensate, LectureCycle::debut},
+    {"condensat fin", &sbx_cycle_budget::condensate, LectureCycle::fin},
+    {"air sec début", &sbx_cycle_budget::dry_air, LectureCycle::debut},
+    {"air sec fin", &sbx_cycle_budget::dry_air, LectureCycle::fin},
+    {"évaporation eau libre", &sbx_cycle_budget::evaporated_free},
+    {"évaporation pores", &sbx_cycle_budget::evaporated_retained},
+    {"réévaporation gouttes", &sbx_cycle_budget::evaporated_drops},
+    {"condensation", &sbx_cycle_budget::condensed},
+    {"rosée", &sbx_cycle_budget::dew},
+    {"pluie déposée", &sbx_cycle_budget::rain_deposited},
+    {"Δ cycle thermique", &sbx_cycle_budget::thermal},
+    {"Δ cycle latent", &sbx_cycle_budget::latent},
+    {"Δ cycle surface", &sbx_cycle_budget::surface},
+    {"Δ cycle pesanteur", &sbx_cycle_budget::potential},
+    {"Δ cycle cinétique", &sbx_cycle_budget::kinetic},
+    {"chaleur imposée", &sbx_cycle_budget::heat_input},
+    {"travail extérieur cycle", &sbx_cycle_budget::external_work},
+    {"eau entrante", &sbx_cycle_budget::boundary_water_in},
+    {"eau sortante", &sbx_cycle_budget::boundary_water_out},
+    {"air sec entrant", &sbx_cycle_budget::boundary_air_in},
+    {"air sec sortant", &sbx_cycle_budget::boundary_air_out},
+    {"énergie entrante", &sbx_cycle_budget::boundary_energy_in},
+    {"énergie sortante", &sbx_cycle_budget::boundary_energy_out},
+    {"eau du pinceau", &sbx_cycle_budget::added_water},
+};
+
+std::int64_t eauInterieure(const sbx_cycle_budget& b) {
+    return b.free_water + b.retained_water + b.vapor + b.condensate
+           - b.boundary_water_in + b.boundary_water_out - b.added_water;
+}
+std::int64_t airInterieur(const sbx_cycle_budget& b) {
+    return b.dry_air - b.boundary_air_in + b.boundary_air_out;
+}
+std::int64_t energieInterieure(const sbx_cycle_budget& b) {
+    return b.thermal + b.latent + b.surface + b.potential + b.kinetic - b.heat_input
+           - b.external_work - b.boundary_energy_in + b.boundary_energy_out;
 }
 
 std::string cle(const std::string& moteur, const std::string& scene, unsigned interactions) {
@@ -154,6 +204,8 @@ void Banc::demarrer() {
         return;
     }
     bilanInitial_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauInitiale_);
+    cycleInitialValide_ = (t.interactions & SBX_CYCLE_EAU) && m.cycle_eau && m.cycle_eau(monde_, &cycleInitial_);
+    cycleEchauffeValide_ = false;
     bilanEchauffe_ = false;
     energieEchauffee_ = false;
     transportEchauffe_ = false;
@@ -172,6 +224,10 @@ void Banc::terminer() {
     r.bilanAppuis = bilanAppuisInitial_ && moteur.energie_appuis(monde_, &energieAppuis);
     if (r.bilanAppuis) r.travailAppuis = energieAppuis.external_work - energieAppuisInitiale_.external_work;
     r.bilanEau = bilanInitial_ && bilanEchauffe_ && moteur.bilan_eau_sable(monde_, &r.fin);
+    if (t.interactions & SBX_CYCLE_EAU) {
+        r.cycleDebut = cycleApresEchauffement_;
+        r.bilanCycle = cycleInitialValide_ && cycleEchauffeValide_ && moteur.cycle_eau(monde_, &r.cycleFin);
+    }
     SbxEnergieMouillage finale{};
     r.bilanMouillage = energieEchauffee_ && moteur.energie_mouillage(monde_, &finale);
     if (r.bilanMouillage) {
@@ -237,9 +293,43 @@ void Banc::terminer() {
         return e.libre >= 0 && e.retenue >= 0 &&
                eauInitiale_.libre - e.libre == e.retenue - eauInitiale_.retenue;
     };
-    if (!r.bilanEau || !conserve(r.debut) || !conserve(r.fin)) {
-        if (!r.remarque.empty()) r.remarque += " / ";
-        r.remarque += r.bilanEau ? "BILAN EAU NON CONSERVE" : "BILAN EAU INDISPONIBLE";
+    if (!r.bilanEau) {
+        noter("BILAN EAU INDISPONIBLE");
+        r.ok = false;
+    } else if (t.interactions & SBX_CYCLE_EAU) {
+        if (!r.bilanCycle) {
+            noter("BILAN CYCLE INDISPONIBLE");
+            r.ok = false;
+        } else {
+            auto verifier = [&](const sbx_cycle_budget& b, const SbxEauSable& liquide) {
+                if (b.free_water != liquide.libre || b.retained_water != liquide.retenue ||
+                    b.free_water < 0 || b.retained_water < 0 || b.vapor < 0 || b.condensate < 0 ||
+                    eauInterieure(b) != eauInterieure(cycleInitial_)) {
+                    noter("BILAN EAU NON CONSERVE");
+                    r.ok = false;
+                }
+                if (b.dry_air < 0 || airInterieur(b) != airInterieur(cycleInitial_)) {
+                    noter("BILAN AIR SEC NON CONSERVE");
+                    r.ok = false;
+                }
+                if (energieInterieure(b) != energieInterieure(cycleInitial_)) {
+                    noter("BILAN ENERGIE DU CYCLE NON CONSERVE");
+                    r.ok = false;
+                }
+            };
+            verifier(r.cycleDebut, r.debut);
+            verifier(r.cycleFin, r.fin);
+            if (r.cycleFin.evaporated_retained == r.cycleDebut.evaporated_retained)
+                noter("Aucun séchage des pores pendant les pas chronométrés");
+            if (r.cycleFin.evaporated_free == r.cycleDebut.evaporated_free)
+                noter("Aucune évaporation d'eau libre pendant les pas chronométrés");
+            if (r.cycleFin.condensed == r.cycleDebut.condensed)
+                noter("Aucune condensation pendant les pas chronométrés");
+            if (r.cycleFin.rain_deposited == r.cycleDebut.rain_deposited)
+                noter("Aucune pluie déposée pendant les pas chronométrés");
+        }
+    } else if (!conserve(r.debut) || !conserve(r.fin)) {
+        noter("BILAN EAU NON CONSERVE");
         r.ok = false;
     }
     if ((r.interactions & SBX_ABSORPTION) && r.bilanEau && r.bilanMouillage &&
@@ -264,6 +354,8 @@ bool Banc::travailler(double budget) {
         while (pas_ < p_.echauffement + p_.mesures) {
             if (pas_ == p_.echauffement) {
                 const SbxMoteur& m = *t.config.moteur;
+                if (t.interactions & SBX_CYCLE_EAU)
+                    cycleEchauffeValide_ = m.cycle_eau && m.cycle_eau(monde_, &cycleApresEchauffement_);
                 transportEchauffe_ = m.energie_transport && m.energie_transport(monde_, &transportApresEchauffement_);
                 energieEchauffee_ = m.energie_mouillage && m.energie_mouillage(monde_, &energieApresEchauffement_);
                 bilanEchauffe_ = m.bilan_eau_sable && m.bilan_eau_sable(monde_, &eauApresEchauffement_);
@@ -302,8 +394,11 @@ std::string Banc::rapport() const {
     t += "\nEau libre et retenue hors chronométrage (64 unités par pixel plein pour principal).\n";
     t += "Les segments d’appui comptent les contacts acceptés pendant la mesure. Le travail reçu par le terrain est en unités natives.\n";
     t += "Variations d’énergie dues au mouillage pendant la mesure, en unités propres au moteur.\n";
+    t += "Cycle de l’eau : stocks en quanta, flux et variations d’énergie pendant les seuls pas mesurés. La rosée fait partie de la condensation.\n";
     t += "Les colonnes de transport décrivent l’énergie emportée par l’eau retenue.\n";
-    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\tsegments d’appui\ttravail des appuis\tΔ pesanteur\tΔ cinétique\tΔ surface\tΔ thermique\ttransport pesanteur\ttransport cinétique\ttransport thermique\ttravail du squelette\ttravail extérieur transport\n";
+    t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\tsegments d’appui\ttravail des appuis\tΔ pesanteur\tΔ cinétique\tΔ surface\tΔ thermique\ttransport pesanteur\ttransport cinétique\ttransport thermique\ttravail du squelette\ttravail extérieur transport";
+    for (const auto& colonne : colonnesCycle) { t += '\t'; t += colonne.nom; }
+    t += '\n';
     for (const auto& r : resultats_) {
         if (r.ok)
             std::snprintf(ligne, sizeof ligne, "%s\t%s\t%s\t%.3f\t%.3f\t%.3f\t%08x\t%s", r.moteur.c_str(), r.reglages.c_str(),
@@ -329,11 +424,22 @@ std::string Banc::rapport() const {
             t += ligne;
         } else t += "\t-\t-\t-\t-";
         if (r.bilanTransport) {
-            std::snprintf(ligne, sizeof ligne, "\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g\n",
+            std::snprintf(ligne, sizeof ligne, "\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g",
                           r.transport.potential, r.transport.kinetic, r.transport.thermal,
                           r.transport.carrier_work, r.transport.external_work);
             t += ligne;
-        } else t += "\t-\t-\t-\t-\t-\n";
+        } else t += "\t-\t-\t-\t-\t-";
+        for (const auto& colonne : colonnesCycle) {
+            t += '\t';
+            if (!r.bilanCycle) { t += '-'; continue; }
+            const auto debut = r.cycleDebut.*colonne.champ, fin = r.cycleFin.*colonne.champ;
+            switch (colonne.lecture) {
+            case LectureCycle::debut: t += std::to_string(debut); break;
+            case LectureCycle::fin: t += std::to_string(fin); break;
+            case LectureCycle::variation: t += std::to_string(fin - debut); break;
+            }
+        }
+        t += '\n';
     }
     const auto absents = manquants();
     if (const auto n = echecs()) t += "\nMesures en échec : " + std::to_string(n) + "\n";

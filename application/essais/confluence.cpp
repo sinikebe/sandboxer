@@ -118,12 +118,45 @@ bool verifierEnMouvement(const sbx::Configuration& config, int w, int h, std::ui
     }
     return true;
 }
+// Une petite bulle sous un pied ou une aile n'immobilise pas les autres
+// personnages dans la partie chronométrée du banc.
+bool verifierParcoursSousLaPluie(const sbx::Configuration& config, unsigned masque) {
+    constexpr int w = 320, h = 180;
+    const auto scene = sbx::construireScene(*sbx::trouverScene("confluence"), w, h);
+    const auto contrat = scene.contrat(masque);
+    const auto& moteur = *config.moteur;
+    std::unique_ptr<void, decltype(moteur.detruire)> monde(config.creer(contrat), moteur.detruire);
+    sbx::Personnages acteurs;
+    acteurs.charger(contrat, &moteur);
+    if (!monde || !acteurs.placer(moteur, monde.get()) || acteurs.liste().size() != 3) return false;
+    acteurs.avancer(moteur, monde.get(), 100);
+    const auto debutAppuis = acteurs.appuisSable();
+    std::array<double, 3> xmin{w, w, w}, xmax{};
+    for (int i = 0; i < 300; ++i) {
+        acteurs.avancer(moteur, monde.get());
+        if (i < 100) continue;
+        for (std::size_t j = 0; j < xmin.size(); ++j) {
+            xmin[j] = std::min(xmin[j], acteurs.liste()[j].x);
+            xmax[j] = std::max(xmax[j], acteurs.liste()[j].x);
+        }
+    }
+    for (std::size_t j = 0; j < xmin.size(); ++j) {
+        if (xmax[j] - xmin[j] >= 4) continue;
+        std::fprintf(stderr, "Confluence, masque %u : personnage %zu immobilisé en présence de pluie\n", masque, j);
+        return false;
+    }
+    return acteurs.appuisSable() > debutAppuis;
+}
 } // namespace
 
 int main() {
     for (const auto taille : {std::array<int, 2>{201, 113}, {320, 180}, {960, 540}, {1920, 1080}})
         if (!verifier(taille[0], taille[1])) return 1;
     sbx_fixer_fils(1);
+    sbx::Configuration principal;
+    if (!sbx::lireConfiguration("principal", principal) ||
+        !verifierParcoursSousLaPluie(principal, SBX_CYCLE_EAU | SBX_EMPREINTES) ||
+        !verifierParcoursSousLaPluie(principal, SBX_CYCLE_EAU | SBX_ABSORPTION | SBX_EMPREINTES)) return 1;
     sbx::Configuration margolus;
     if (!sbx::lireConfiguration("claude-margolus", margolus)) return 1;
     for (const auto taille : {std::array<int, 2>{320, 180}, {960, 540}})
