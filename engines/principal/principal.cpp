@@ -260,14 +260,22 @@ public:
         const auto valider = [&](bool possible) {
             return possible && cycle_.prepareBody(corps_, [&](int p) { return caseMonde(p); });
         };
+        std::vector<int> destinationsSable;
+        auto* sable = cycle_.active() ? &destinationsSable : nullptr;
         if (cycle_.active()) cycle_.beginPlacement();
-        bool accepte = corps_.preparer(g_.w, g_.h, b, n, lire, roche, valider);
+        bool accepte = corps_.preparer(g_.w, g_.h, b, n, lire, roche, valider, sable);
         while (!accepte && cycle_.retryPlacement()) {
+            // Une bulle vient d'interdire une ancienne case d'air hors du
+            // corps. Le sable aurait choisi cette case dès sa rencontre.
+            // Seuls ce grain et les suivants doivent rechercher leur place.
+            const auto premiereInterdite = std::find_if(destinationsSable.begin(), destinationsSable.end(),
+                [&](int p) { return cycle_.savedOutlet(caseMonde(p)); });
+            destinationsSable.erase(premiereInterdite, destinationsSable.end());
             const auto liquide = [&](int p) {
                 const int k = caseMonde(p);
                 return cycle_.savedOutlet(k) ? int(ROCHE) : int(c[k]);
             };
-            accepte = corps_.preparer(g_.w, g_.h, b, n, liquide, roche, valider);
+            accepte = corps_.preparer(g_.w, g_.h, b, n, liquide, roche, valider, sable);
         }
         if (!accepte) return 0;
         if (!corps_.change) return 1;
@@ -886,7 +894,7 @@ extern "C" const SbxMoteur sbx_moteur_principal = {
     "principal", "PRINCIPAL", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
     0, nullptr, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
-    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, tuiles climatiques de 32, visite des lignes actives tous les 4 pas, lignes independantes en parallele sur les grandes grilles entierement actives si plusieurs fils sont disponibles",
+    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, tuiles climatiques de 32, visite des lignes actives tous les 4 pas, lignes independantes en parallele si plusieurs fils sont disponibles et la grille entierement active (ou active a 95 % a partir de 256 tuiles)",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, nullptr, masseEau, nullptr, nullptr, remuer, occuper,
     nullptr, nullptr, bilan, saturations, energie, appuyer, energieAppuis, energieTransport,
     bilanCycle, celluleCycle, chaleurCycle, imageCycle

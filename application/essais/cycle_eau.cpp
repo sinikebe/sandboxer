@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -655,6 +656,58 @@ void lignesClimatiquesActives(bool ouverte, int fils) {
     }
 }
 
+void poseSurPlusieursBulles() {
+    Enceinte e(16, 11);
+    e.rectangle(0, 0, e.w, e.h, SBX_ROCK);
+    for (auto [x, y] : {std::pair{3,4}, {3,3}, {8,4}, {7,5}, {9,5}, {10,5}, {10,6}, {11,6}})
+        e.mat[e.i(x,y)] = SBX_AIR;
+    for (auto [x, y] : {std::pair{3,5}, {8,5}, {9,6}}) e.mat[e.i(x,y)] = SBX_SAND;
+    e.pores[e.i(3,5)] = 3; e.pores[e.i(8,5)] = 9; e.pores[e.i(9,6)] = 15;
+    Monde m(e, SBX_WATER_CYCLE | SBX_SAND_ABSORPTION);
+    const sbx_span corps[] = {{5,3,4,SBX_SPAN_MOVING}, {5,8,9,SBX_SPAN_MOVING}, {6,9,10,SBX_SPAN_MOVING}};
+    verifier(moteur.occupy(m.monde.get(), corps, 3), "pose devant deux poches de gaz isolées");
+    // Les deux premières sorties du grain du milieu sont des bulles fermées.
+    // Sa troisième sortie était celle du dernier grain, qui doit en changer.
+    verifier(signatureClimat(m) == 0x64223315b2d2760bull, "sorties du sable différentes du build 157");
+    m.bilan();
+}
+
+void climatPresquePartout(int fils) {
+    sbx_set_thread_count(fils);
+    Enceinte e(515, 509);
+    for (int y = 0; y < e.h; ++y) for (int x = 0; x < e.w; ++x) {
+        if (x < 100 && y < 100) continue;
+        e.vapeur[e.i(x,y)] = uint16_t((3*x + y) % 39);
+        e.gouttes[e.i(x,y)] = uint16_t((x + 5*y) % 7);
+    }
+    e.rectangle(95, 98, 141, 106, SBX_WATER);
+    e.rectangle(120, 89, 134, 97, SBX_SAND);
+    Monde m(e, SBX_WATER_CYCLE | SBX_SAND_ABSORPTION);
+    // Le build 157 visite 268 des 272 tuiles au quatrième pas. Le chauffage
+    // réveille ensuite l'intérieur du coin initialement au repos.
+    m.pas(4);
+    verifier(signatureClimat(m) == 0x71f3529b2ab5912cull, "climat du coin sec différent du build 157");
+    m.chaleur(31, 31, 12500);
+    m.pas(33);
+    verifier(signatureClimat(m) == 0x257d144ceb855688ull, "climat après chauffage différent du build 157");
+    m.bilan();
+}
+
+void visitesDerniereBande() {
+    Enceinte e(512, 513);
+    Monde m(e);
+    m.pas(32);  // l'air uniforme est au repos
+    for (int y = 0; y < e.h; y += 32) for (int x = 0; x < e.w; x += 32) {
+        if (x || y) m.chaleur(x + 16, std::min(y + 16, e.h - 1), 24000);
+    }
+    m.pas(1);
+    // La preuve visite 271 tuiles, dernière bande comprise. Le calcul visite
+    // les 256 tuiles du haut, dont celle du coin qui manquait à la preuve.
+    char stats[160]{};
+    moteur.statistics(m.monde.get(), stats, sizeof(stats));
+    verifier(std::strstr(stats, "CLIMAT 272/272") != nullptr, "union des tuiles contrôlées et parcourues");
+}
+
 }
 
 int main() {
@@ -669,7 +722,10 @@ int main() {
         for (bool ouverte : {false, true}) for (bool pinceau : {false, true}) evacuationParLeHaut(ouverte, pinceau);
         reveilDesTuiles(false); reveilDesTuiles(true);
         continuiteDuGaz(); chuteDansUnTube(); deuxBacs(false); deuxBacs(true);
+        poseSurPlusieursBulles();
         for (bool ouverte : {false, true}) for (int fils : {1, 4}) lignesClimatiquesActives(ouverte, fils);
+        for (int fils : {1, 4}) climatPresquePartout(fils);
+        visitesDerniereBande();
         std::puts("Cycle de l'eau : séchage, rosée, pluie, bacs, frontière et bilans vérifiés.");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Cycle de l'eau : %s\n", e.what());

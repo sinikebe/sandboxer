@@ -49,13 +49,29 @@ public:
                 } else ++it;
             }
         }
+        // A handful of quiet tiles would send the whole storm through the
+        // serial sparse traversal. Visit those equilibrium cells too. The next
+        // sleep check still examines every tile and can switch back to sparse.
+        const int asleep = total() - int(active_.size());
+        if (total() >= 256 && asleep > 0 && asleep <= total() / 20) {
+            for (int id = 0; id < total(); ++id) {
+                if (!awake_[id]) {
+                    awake_[id] = true;
+                    active_.insert(id);
+                }
+            }
+        }
         const int first = period - 1 - int(step % period);
         if (allAwake()) {
             // A storm visits whole rows without consulting an index per tile.
             const int updated = first < height_ ? ((height_ - 1 - first) / Side + 1) * columns_ : 0;
-            // A proof on this dense pass has already visited every tile,
-            // including partial bottom tiles without a scheduled row.
-            visited_ = std::max(visited_, updated);
+            visited_ = updated;
+            // The physical pass covers this prefix. A sleep check may also
+            // have visited tiles in a short last band with no scheduled row.
+            if (step % 32 == 0) {
+                for (int id = updated; id < total(); ++id)
+                    if (lastVisit_[id] == pass_) ++visited_;
+            }
             if (first < height_) dense(first);
             return;
         }
