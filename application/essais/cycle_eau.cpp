@@ -569,6 +569,56 @@ void deuxBacs(bool passage) {
     if (passage) verifier(m.budget().evaporated_retained && m.budget().rain_deposited && !m.budget().dew,
                           "passage par la vapeur et la pluie avant toute formation de rosée");
 }
+// Références du parcours dense du build 155. Le hash encode les valeurs
+// entières champ par champ pour être identique sur Android, Windows et Linux.
+std::uint64_t signatureClimat(const Monde& m) {
+    std::uint64_t h = 14695981039346656037ull;
+    const auto ajouter = [&](std::uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    for (int y = 0; y < m.h; ++y) for (int x = 0; x < m.w; ++x) {
+        const auto c = m.local(x,y);
+        sbx_pixel p{};
+        verifier(moteur.inspect(m.monde.get(), x, y, &p), "inspection de la tuile");
+        ajouter(p.material); ajouter(p.sand_saturation); ajouter(c.temperature); ajouter(c.relative_humidity);
+        ajouter(c.vapor); ajouter(c.condensate); ajouter(c.dry_air); ajouter(c.deposited_water);
+    }
+    const auto b = m.budget();
+    for (auto v : {b.free_water, b.retained_water, b.vapor, b.condensate, b.dry_air,
+                   b.evaporated_free, b.evaporated_retained, b.evaporated_drops, b.condensed, b.dew,
+                   b.rain_deposited, b.thermal, b.latent, b.surface, b.potential, b.kinetic, b.heat_input,
+                   b.boundary_water_in, b.boundary_water_out, b.boundary_air_in, b.boundary_air_out,
+                   b.boundary_energy_in, b.boundary_energy_out, b.added_water, b.external_work}) ajouter(v);
+    return h;
+}
+
+void reveilDesTuiles(bool ouverte) {
+    Enceinte e(131,99,-30);
+    e.ouverte = ouverte;
+    e.temperatureDehors = -30;
+    e.rectangle(88,65,112,68,SBX_ROCK);
+    e.mat[e.i(95,64)] = SBX_SAND; e.pores[e.i(95,64)] = 1;
+    e.vapeur[e.i(33,32)] = 1;
+    e.gouttes[e.i(97,4)] = 7;
+    Monde m(e, SBX_WATER_CYCLE | SBX_SAND_ABSORPTION | SBX_SAND_FOOTPRINTS);
+    m.pas(97);
+    // Le chauffage, le pinceau et le corps touchent plusieurs tuiles
+    // précédemment au repos. Les dimensions laissent des tuiles partielles.
+    m.chaleur(63,31,24000);
+    moteur.deposit(m.monde.get(), 32, 63, 2, SBX_WATER);
+    const sbx_span corps{32,62,69,SBX_SPAN_MOVING};
+    verifier(moteur.occupy(m.monde.get(), &corps, 1), "pose du corps au coin des tuiles");
+    constexpr std::uint64_t attendu[2][4] = {
+        {0x8eb3bcda0d76fbfdull, 0x5468d523b0a29424ull, 0xf481812cf10f0857ull, 0x6041f08fd503d5b0ull},
+        {0x8b7352bb217bb8b1ull, 0x289a75af8d5e25ccull, 0xee19bf73f130b493ull, 0x7318f0913c399f08ull},
+    };
+    int i = 0;
+    for (int pas : {1, 3, 32, 128}) {
+        m.pas(pas);
+        if (i == 1) verifier(moteur.occupy(m.monde.get(), nullptr, 0), "retrait du corps au coin des tuiles");
+        verifier(signatureClimat(m) == attendu[ouverte][i++], "réveil différent du parcours dense du build 155");
+    }
+    m.bilan();
+}
+
 }
 
 int main() {
@@ -581,6 +631,7 @@ int main() {
         piston(false); piston(true); bulleDansUnBassin(false); bulleDansUnBassin(true); pistonDevantUneBulle();
         remonteeDuneBulle(); grainAuDessusDuGaz(false); grainAuDessusDuGaz(true);
         for (bool ouverte : {false, true}) for (bool pinceau : {false, true}) evacuationParLeHaut(ouverte, pinceau);
+        reveilDesTuiles(false); reveilDesTuiles(true);
         continuiteDuGaz(); chuteDansUnTube(); deuxBacs(false); deuxBacs(true);
         std::puts("Cycle de l'eau : séchage, rosée, pluie, bacs, frontière et bilans vérifiés.");
     } catch (const std::exception& e) {

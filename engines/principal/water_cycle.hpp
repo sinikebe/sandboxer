@@ -1,6 +1,7 @@
 #pragma once
 
 #include "blocks/wet_sand.hpp"
+#include "climate_tiles.hpp"
 #include "volumes.hpp"
 
 #include <algorithm>
@@ -37,6 +38,7 @@ class WaterCycle {
     grille& g_;
     WetSand& liquid_;
     std::vector<Cell> cells_;
+    ClimateTiles tiles_;
     sbx_cycle_budget events_{};
     bool open_ = false;
     int outsideT_ = 0, outsideVapor_ = 0;
@@ -76,6 +78,12 @@ class WaterCycle {
     int temperature(int k) const {
         const I cap = capacity(k);
         return cap ? temperatureWord(heat(k) / cap) : 0;
+    }
+    static I conductionTemperature(I sensible, I cap) {
+        return (sensible - AbsoluteZero * cap) / cap;
+    }
+    static int liquidEquilibrium(int material, int amount, int equilibrium) {
+        return material == SABLE ? equilibrium * (Pores + amount) / (2 * Pores) : equilibrium;
     }
     static I share(I total, I amount, I all) {
         if (!amount) return 0;
@@ -315,7 +323,9 @@ class WaterCycle {
         // Divide on an absolute scale. Truncating a negative Celsius value
         // would round a donor only one energy unit above the floor UP by a
         // whole temperature tick and could withdraw more heat than it has.
-        const I ta = (heat(a) - AbsoluteZero * ca) / ca, tb = (heat(b) - AbsoluteZero * cb) / cb;
+        const I ha = heat(a), hb = heat(b);
+        if (ca == cb && ha == hb) return;
+        const I ta = conductionTemperature(ha, ca), tb = conductionTemperature(hb, cb);
         // Exchange below the equalization limit. A fractional remainder of
         // at most one displayed temperature unit is the conduction deadband.
         const I q = (ta - tb) * std::min(ca, cb) / 16;
@@ -455,7 +465,7 @@ class WaterCycle {
                 const unsigned offset = hash32(unsigned(neighbor) ^ (unsigned(air) * 2654435761u));
                 if ((visit + offset) & (period - 1)) return;
             }
-            const int eqLiquid = mat == SABLE ? eq * (Pores + before) / (2 * Pores) : eq;
+            const int eqLiquid = liquidEquilibrium(mat, before, eq);
             evaporateSurface(air, neighbor, eqLiquid);
             if (before != liquid_.amount(neighbor)) {
                 if (mat == EAU && !liquid_.amount(neighbor)) g_.c[neighbor] = AIR;
@@ -521,6 +531,8 @@ class WaterCycle {
         const I toGas = std::max<I>(0, -gasRest) - std::max<I>(0, -liquidRest);
         cells_[gas].heat += toGas - duGas;
         liquid_.addHeat(water, -toGas - duLiquid);
+        // A pressed bubble can select an outlet on a distant free surface.
+        wake(gas); wake(water); wake(outlet);
         cells_[water] = cells_[gas];
         cells_[gas] = {};
         swapWater(water, outlet);
@@ -532,9 +544,65 @@ class WaterCycle {
                g_.c[k-1] != AIR && g_.c[k+1] != AIR && g_.c[k-g_.ligne] != AIR && g_.c[k+g_.ligne] != AIR;
     }
 
+    bool pressedBySand(int k) const {
+        return g_.c[k-g_.ligne] == SABLE && (g_.c[k-1] == EAU || g_.c[k+1] == EAU || g_.c[k+g_.ligne] == EAU);
+    }
+
+    // Sufficient conditions for this visit to be a no-op for *every* draw,
+    // in either row direction. Anything uncertain stays awake. Physical
+    // transfers are always done by the original face/interface routines.
+    bool mayChange(int k, bool openBoundary) const {
+        const auto& a = cells_[k];
+        const bool gas = g_.c[k] == AIR;
+        if (gas && (openBoundary || a.drops || a.film || a.kinetic ||
+                    (a.vapor && a.vapor > saturation(temperature(k))))) return true;
+        const I cap = capacity(k), t = cap ? conductionTemperature(heat(k), cap) : 0;
+        for (const int d : {1, -1, g_.ligne, -g_.ligne}) {
+            const int j = k + d, mat = g_.c[j];
+            if (gas && mat == AIR && (a.dry != cells_[j].dry || a.vapor != cells_[j].vapor)) return true;
+            const I other = capacity(j);
+            if (!other) continue;
+            if (cap && t != conductionTemperature(heat(j), other)) return true;
+            if (!gas || mat == AIR) continue;
+            const int amount = liquid_.amount(j);
+            if (a.vapor || amount) {
+                const int eq = saturation(temperature(j));
+                if (a.vapor > eq) return true;
+                const int liquidEq = liquidEquilibrium(mat, amount, eq);
+                if (amount && a.vapor < liquidEq) return true;
+            }
+        }
+        // A trapped gas pocket can move even at thermal and vapor equilibrium.
+        return gas && isolatedGas(k) && (g_.c[k-g_.ligne] == EAU || pressedBySand(k));
+    }
+
+    bool quietTile(int x0, int y0, int x1, int y1) const {
+        for (int y = y0; y < y1; ++y) {
+            int k = index(x0, y);
+            for (int x = x0; x < x1; ++x, ++k) if (mayChange(k, open_ && !y)) return false;
+        }
+        return true;
+    }
+
 public:
     WaterCycle(grille& g, WetSand& water) : g_(g), liquid_(water) {}
     bool active() const { return !cells_.empty(); }
+
+    int visitedTiles() const { return tiles_.visited(); }
+    int totalTiles() const { return tiles_.total(); }
+
+    // One visit writes at most one face away, and another visit can read the
+    // changed face from one pixel further. Nonlocal liquid outlets wake both ends.
+    void wake(int k) {
+        if (tiles_.allAwake()) return;
+        const int x = k % g_.ligne - 1, y = k / g_.ligne - 1;
+        tiles_.wake(x-2, y-2, x+2, y+2);
+    }
+    void wakeBlock(int k) {
+        if (tiles_.allAwake()) return;
+        const int x = k % g_.ligne - 1, y = k / g_.ligne - 1;
+        tiles_.wake(x-2, y-2, x+3, y+3);
+    }
 
     static bool validSetup(const SbxScene& s) {
         if (!(s.interactions & SBX_CYCLE_EAU)) return true;
@@ -547,6 +615,7 @@ public:
     void initialize(const SbxScene& s) {
         if (!(s.interactions & SBX_CYCLE_EAU)) return;
         cells_.resize(std::size_t(g_.ligne) * g_.hp);
+        tiles_.initialize(g_.w, g_.h);
         const auto* setup = s.cycle;
         open_ = setup && setup->open_top;
         if (open_) {
@@ -572,31 +641,44 @@ public:
     void step(unsigned step, unsigned salt, const Changed& changed, const Swap& swapWater) {
         // A row's four faces, gravity and phase exchanges are visited every
         // four steps. Stagger the rows to bound the work of one native step.
-        const int first = Period - 1 - int(step % Period);
         pressedBubbles_.clear();
-        for (int y = first; y < g_.h; y += Period) {
-            const bool backwards = ((step / Period) + y) & 1;
+        tiles_.visit(step, Period, [&](int x0, int y0, int x1, int y1) {
+            return quietTile(x0, y0, x1, y1);
+        }, [&](int x0, int x1, int y, bool backwards, bool frontier) {
             const int dx = backwards ? -1 : 1;
-            int k = index(backwards ? g_.w - 1 : 0, y);
-            for (int n = 0; n < g_.w; ++n, k += dx) {
+            const int side = ClimateTiles::Side;
+            const bool edgeRow = y % side < 2 || y % side >= side - 2;
+            int x = backwards ? x1 - 1 : x0;
+            int k = index(x, y);
+            for (int n = x1 - x0; n > 0; --n, k += dx, x += dx) {
+                if (frontier && (edgeRow || x % side < 2 || x % side >= side - 2) &&
+                    mayChange(k, open_ && !y)) {
+                    tiles_.wake(x-2, y-2, x+2, y+2);
+                }
                 const unsigned draw = hash32(salt ^ unsigned(k));
-                if (n + 1 < g_.w) face(k, k + dx, draw);
+                if (backwards ? x > 0 : x + 1 < g_.w) face(k, k + dx, draw);
                 if (y + 1 < g_.h) face(k, k + g_.ligne, draw >> 8);
                 if (g_.c[k] != AIR) continue;
                 if (open_ && !y) boundary(k, draw);
-                const int support = filmSurface(k);
-                for (const int d : {g_.ligne, dx, -dx, -g_.ligne})
-                    interfaces(k, k + d, support, step / Period, changed);
-                if (support == k) evaporateFilm(k, k, saturation(temperature(k)));
+                const bool openAir = g_.c[k-1] == AIR && g_.c[k+1] == AIR &&
+                                     g_.c[k-g_.ligne] == AIR && g_.c[k+g_.ligne] == AIR;
+                if (!openAir) {
+                    const int support = filmSurface(k);
+                    for (const int d : {g_.ligne, dx, -dx, -g_.ligne})
+                        interfaces(k, k + d, support, step / Period, changed);
+                    if (support == k) evaporateFilm(k, k, saturation(temperature(k)));
+                } else if (cells_[k].film) {
+                    evaporateFilm(k, k, saturation(temperature(k)));
+                }
                 cloud(k);
-                runoff(k, changed);
-                if (!isolatedGas(k)) continue;
+                if (cells_[k].drops >= RainSize || cells_[k].film) runoff(k, changed);
+                if (openAir || !isolatedGas(k)) continue;
                 const int above = k - g_.ligne;
                 if (g_.c[above] == EAU) shiftBubble(k, above, k, swapWater, changed);
-                else if (g_.c[above] == SABLE && (g_.c[k-1] == EAU || g_.c[k+1] == EAU || g_.c[k+g_.ligne] == EAU))
+                else if (pressedBySand(k))
                     pressedBubbles_.push_back(k);
             }
-        }
+        });
         // Finish each search that starts, then rotate priority if a large
         // basin used the pass's exploration budget. Ordinary block
         // permutations never search a basin.
@@ -621,6 +703,7 @@ public:
             if (after[dst] != AIR && !canRise(indices[src], dst / 2 - src / 2)) return false;
         }
         if (!ventBlock(indices, after, stride)) return false;
+        wakeBlock(k);
         for (int dst = 0; dst < 4; ++dst) {
             const int src = int((p >> (2 * dst)) & 3u);
             if (after[dst] != AIR) nativeMove(indices[src], dst / 2 - src / 2, false);
@@ -633,6 +716,7 @@ public:
         return true;
     }
     void swap(int a, int b, bool imposed) {
+        wake(a); wake(b);
         const int dy = b / g_.ligne - a / g_.ligne;
         nativeMove(a, dy, imposed); nativeMove(b, -dy, imposed);
         std::swap(cells_[a], cells_[b]);
@@ -651,6 +735,9 @@ public:
         if (!canRise(water, destination / L - water / L) || !ventSpace(destination, Motion::Passive)) return false;
         nativeMove(water, destination / L - water / L, false);
         for (int k = water - L; k >= top; k -= L) nativeMove(k, 1, false);
+        const int x = water % L - 1;
+        tiles_.wake(x-2, top / L - 3, x+2, water / L + 1);
+        wake(destination);
         blocks::lowerJetParcels(cells_, water, destination, top, L);
         return true;
     }
@@ -749,6 +836,8 @@ public:
         bodyGas_.clear();
         for (const auto& [from, dest] : ventRoutes_) {
             bodyGas_.push_back(cells_[from]);
+            wake(from);
+            if (dest != Outside) wake(dest);
             if (dest == Outside) {
                 const auto& a = cells_[from];
                 exhaust(from, {a.dry, a.vapor, a.drops, a.film}, Motion::Imposed);
@@ -770,6 +859,7 @@ public:
     }
     bool brush(int k, int material, int t) {
         if (!ventSpace(k, Motion::Imposed)) return false;
+        wake(k);
         if (material == EAU) {
             events_.added_water += Full;
             events_.external_work += Full * (t - AbsoluteZero + height(k));
@@ -783,6 +873,7 @@ public:
     }
     void loadHeat(int k, double before, double after) {
         const I received = std::llround(after) - std::llround(before);
+        if (received) wake(k);
         addHeat(k, received);
         events_.external_work += received;
     }
@@ -790,6 +881,7 @@ public:
         if (!active()) return false;
         const I cap = capacity(k), after = heat(k) + q;
         if (!cap || after < cap * AbsoluteZero || after > cap * INT16_MAX) return false;
+        if (q) wake(k);
         addHeat(k, q); events_.heat_input += q;
         return true;
     }

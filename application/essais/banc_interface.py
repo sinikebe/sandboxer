@@ -127,10 +127,40 @@ def rapport_bouton(executable, dossier):
         # La mesure porte sur Confluence, même quand la scène Personnages est affichée.
         attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=1800)
         fichier, = (dossier / "rapports").glob("banc-*.txt")
-        return lire_presse_papiers(application, fichier)
+        confluence = lire_presse_papiers(application, fichier)
+        fichier.unlink()
+        # Bouton Banc climat sur la deuxième rangée. Son essai est indépendant
+        # de la taille et des interactions de la scène affichée.
+        subprocess.run(["xdotool", "mousemove", "--window", fenetre, "780", "58", "click", "1"], check=True)
+        attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=1800)
+        fichier, = (dossier / "rapports").glob("banc-*.txt")
+        return confluence, lire_presse_papiers(application, fichier)
     finally:
         application.terminate()
         application.wait(timeout=10)
+
+
+def echelle_cycle(rapport):
+    resultats = {r["scène"]: r for r in lignes(rapport)}
+    assert len(resultats) == 9 and "9 lignes attendues, 0 manquantes" in rapport
+    empreintes = []
+    for h in (192, 768, 3072):
+        def ligne(nom):
+            r = resultats[f"{nom} (192x{h})"]
+            assert r["interactions"] == "cycle-eau" and float(r["p95 ms"]) >= 0
+            assert int(r["tuiles totales"]) == 6 * (h // 32)
+            assert int(r["mémoire résidente Kio"]) > 0  # cet essai graphique tourne sous Linux
+            return r
+        assert float(ligne("air-sec")["tuiles visitées/pas"]) == 0
+        bassin = ligne("bassin-local")
+        assert int(bassin["évaporation eau libre"]) > 0
+        empreintes.append(bassin["empreinte climat du bassin 128x128"])
+        pluie = ligne("pluie-etendue")
+        assert int(pluie["pluie déposée"]) > 0
+        assert float(pluie["tuiles visitées/pas"]) > 0.8 * int(pluie["tuiles totales"])
+    assert len(set(empreintes)) == 1 and re.fullmatch(r"[a-f0-9]{8}", empreintes[0])
+    assert float(bassin["tuiles visitées/pas"]) < int(bassin["tuiles totales"]) / 4
+    return {scene: (r["empreinte"], r["tuiles visitées/pas"]) for scene, r in resultats.items()}
 
 
 def verifier(build):
@@ -152,8 +182,11 @@ def verifier(build):
         rapport = subprocess.check_output([banc, *options, *protocole], text=True)
         assert empreintes(rapport, attendus) == reference
     with tempfile.TemporaryDirectory() as dossier:
-        copie = rapport_bouton(executable, Path(dossier))
+        copie, climat = rapport_bouton(executable, Path(dossier))
     assert reference == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
+    cli_climat = subprocess.check_output([banc, "--echelle-cycle", "--fils", "1", "--echauffement", "100",
+                                         "--mesures", "300"], text=True)
+    assert echelle_cycle(climat) == echelle_cycle(cli_climat)
     print(f"{len(attendus)} couples distincts et les mêmes empreintes dans le presse-papiers et la CLI")
 
     # Au format du relevé Android, la pluie et les pieds doivent agir pendant

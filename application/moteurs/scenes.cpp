@@ -167,6 +167,7 @@ void etatInitial(Scene& s) {
 // Réserves au chargement uniquement. Le front humide en altitude ne contient
 // aucune goutte. La vapeur provient d'air plus chaud arrivé dans le paysage.
 void climatConfluence(Scene& s) {
+    etatInitial(s);
     auto climat = std::make_shared<ClimatInitial>();
     const int w = s.largeur, h = hauteurPaysage(s);
     climat->retenue.resize(s.materiaux.size());
@@ -195,6 +196,31 @@ void climatConfluence(Scene& s) {
     s.climat = std::move(climat);
 }
 
+// Le bassin a une taille et une position fixes. Agrandir la chambre ajoute de
+// l'air sec sous le fond. À largeur égale, les indices et les tirages restent
+// identiques autour du bassin, y compris au-delà d'une frontière de tuile.
+void bassinLocal(Scene& s) {
+    // La chambre arrête aussi les gouttes qui débordent de la coupelle.
+    // Son sol se trouve à la même altitude locale pour toutes les cartes.
+    for (int y = 12; y < std::min(96, s.hauteur); ++y)
+        for (int x = 20; x < std::min(112, s.largeur); ++x)
+            if (x < 22 || x >= 110 || y < 14 || y >= 94) s.materiaux[y*s.largeur+x] = SBX_ROCHE;
+    for (int y = 44; y < std::min(69, s.hauteur); ++y)
+        for (int x = 50; x < std::min(82, s.largeur); ++x) {
+            if (y == 68 || x == 50 || x == 81) s.materiaux[y*s.largeur+x] = SBX_ROCHE;
+            else if (y >= 60) s.materiaux[y*s.largeur+x] = SBX_EAU;
+        }
+}
+void sansTerrain(Scene&) {}
+void airSec(Scene& s) { std::fill(s.temperature.begin(), s.temperature.end(), 200); }
+void pluieEtendue(Scene& s) {
+    airSec(s);
+    auto climat = std::make_shared<ClimatInitial>();
+    climat->vapeur.assign(s.materiaux.size(), 96); // air sursaturé partout à 20 °C
+    climat->conditions.vapor = climat->vapeur.data();
+    s.climat = std::move(climat);
+}
+
 } // namespace
 
 unsigned Scene::materiauxPresents() const {
@@ -205,9 +231,9 @@ unsigned Scene::materiauxPresents() const {
 
 const std::vector<DefinitionScene>& scenes() {
     static const DefinitionScene temoinPersonnages{"personnages-temoin", "BERGE TEMOIN", berge};
-    static const DefinitionScene temoinConfluence{"confluence-temoin", "CONFLUENCE TEMOIN", decorConfluence};
+    static const DefinitionScene temoinConfluence{"confluence-temoin", "CONFLUENCE TEMOIN", decorConfluence, nullptr, climatConfluence};
     static const std::vector<DefinitionScene> liste = {
-        {"confluence", "CONFLUENCE", confluence, &temoinConfluence},
+        {"confluence", "CONFLUENCE", confluence, &temoinConfluence, climatConfluence},
         {"besoin", "BESOIN", besoin},
         {"chute", "CHUTE DE SABLE", chute},
         {"nuage", "NUAGE DENSE", nuage},
@@ -215,6 +241,15 @@ const std::vector<DefinitionScene>& scenes() {
         {"u-ouvert", "U OUVERT", uOuvert},
         {"u-ferme", "U FERME", uFerme},
         {"personnages", "PERSONNAGES", personnages, &temoinPersonnages},
+    };
+    return liste;
+}
+
+const std::vector<DefinitionScene>& scenesClimat() {
+    static const std::vector<DefinitionScene> liste = {
+        {"air-sec", "AIR SEC", sansTerrain, nullptr, airSec},
+        {"bassin-local", "BASSIN LOCAL", bassinLocal, nullptr, airSec},
+        {"pluie-etendue", "PLUIE ETENDUE", sansTerrain, nullptr, pluieEtendue},
     };
     return liste;
 }
@@ -227,6 +262,7 @@ const DefinitionScene* trouverScene(const std::string& id) {
 const DefinitionScene* trouverSceneBanc(const std::string& id) {
     for (const auto& d : scenes())
         if (d.temoin && id == d.temoin->id) return d.temoin;
+    for (const auto& d : scenesClimat()) if (id == d.id) return &d;
     return trouverScene(id);
 }
 
@@ -238,8 +274,8 @@ Scene construireScene(const DefinitionScene& def, int largeur, int hauteur, std:
     s.temperature.assign(n, 0);
     s.humidite.assign(n, 0);
     def.remplir(s);
-    etatInitial(s);
-    if (def.remplir == confluence || def.remplir == decorConfluence) climatConfluence(s);
+    if (def.initialiserEtat) def.initialiserEtat(s);
+    else etatInitial(s);
     return s;
 }
 

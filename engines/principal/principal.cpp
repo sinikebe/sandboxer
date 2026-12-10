@@ -207,7 +207,9 @@ public:
             const long cas = cycle_.active() ? blocs<true, true>(sel, phase)
                              : (eauPoreuse_.active() || appuis_.active()) ? blocs<true>(sel, phase) : blocs<false>(sel, phase);
             if (cas) placerEauSoulevee(pas);
-            if (eauPoreuse_.active()) eauPoreuse_.resolveImpacts(g_);
+            if (eauPoreuse_.active()) eauPoreuse_.resolveImpacts(g_, [&](int c) {
+                if (cycle_.active()) cycle_.wake(c);
+            });
             // Au repos, la passe est suspendue : une passe qui n'a rien déplacé
             // ne déplacera rien non plus tant qu'aucun pixel n'a changé de ligne.
             // Une passe de sûreté reste faite tous les NIVEAU_PERIODE_CALME pas.
@@ -358,6 +360,10 @@ public:
                           100.0 * visitees_ / double(colonnes_ * rangees_));
             t += morceau;
         }
+        if (cycle_.active()) {
+            std::snprintf(morceau, sizeof morceau, "  CLIMAT %d/%d", cycle_.visitedTiles(), cycle_.totalTiles());
+            t += morceau;
+        }
         std::snprintf(texte, std::size_t(taille), "%s", t.c_str());
     }
 
@@ -371,6 +377,7 @@ private:
     }
     void edition(int p) {
         const int c = caseMonde(p);
+        if (cycle_.active()) cycle_.wake(c);
         reveiller(c % g_.ligne, c / g_.ligne);
         calme_ = false;
         compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE);
@@ -418,6 +425,7 @@ private:
             unsigned echange = 0;
             if constexpr (Interactions) {
                 if (eauPoreuse_.active()) echange = eauPoreuse_.exchange(c, Etat ? e : nullptr, k, L, zone);
+                if constexpr (Cycle) if (echange) cycle_.wakeBlock(k);
                 if (echange & sbx::blocks::WetSand::Vacated) vert |= M_VERTICAL;
             }
             const std::uint32_t s = l0[x] | l0[x + 1] << 2 | l1[x] << 4 | l1[x + 1] << 6;
@@ -877,7 +885,7 @@ extern "C" const SbxMoteur sbx_moteur_principal = {
     "principal", "PRINCIPAL", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
     0, nullptr, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
-    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, visite de chaque ligne tous les 4 pas",
+    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, tuiles climatiques de 32, visite des lignes actives tous les 4 pas",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, nullptr, masseEau, nullptr, nullptr, remuer, occuper,
     nullptr, nullptr, bilan, saturations, energie, appuyer, energieAppuis, energieTransport,
     bilanCycle, celluleCycle, chaleurCycle, imageCycle

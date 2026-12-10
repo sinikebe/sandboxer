@@ -210,7 +210,10 @@ public:
         return changed;
     }
 
-    void resolveImpacts(const grille& g) {
+    void resolveImpacts(const grille& g) { resolveImpacts(g, [](int) {}); }
+
+    template<class Changed>
+    void resolveImpacts(const grille& g, const Changed& changed) {
         // Resolve after the parallel permutations and the surface pass. A
         // free-falling stack is not a stationary support. The rock border is
         // part of the native lattice, so the bottom row also lands correctly.
@@ -226,6 +229,7 @@ public:
                 t.kinetic -= p.kinetic;
                 t.thermal += p.sensible - before;
                 p.kinetic = 0;
+                changed(i);
             }
             t.arrivals.clear();
         }

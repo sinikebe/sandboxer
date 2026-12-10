@@ -347,9 +347,10 @@ private:
     void disposer(int w, int h);
     void dessiner(int sx, int sy);
     void cliquer(int x, int y);
-    void lancerBanc() {
+    void lancerBanc(bool echelleCycle = false) {
         sbx::ProtocoleBanc p;
         p.largeur = largeur(); p.hauteur = hauteur(); p.graine = graine_;
+        p.echelleCycle = echelleCycle;
         p.echauffement = 100; p.mesures = 300;
         banc_ = std::make_unique<sbx::Banc>(p);
         message_ = "MESURE EN COURS";
@@ -420,7 +421,7 @@ private:
     // Disposition courante
     int echelle_ = 1, largeurFenetre_ = 0, hauteurFenetre_ = 0;
     SDL_Rect vue_{};
-    Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, taille_b_, versions_, replier_;
+    Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, echelleCycle_, taille_b_, versions_, replier_;
     Bouton absorption_, empreintes_, cycle_;
     // Rangées des préréglages et des réglages : -1 selon la place (repliées dans
     // une petite fenêtre, issue #36), 0 repliées, 1 dépliées par l'utilisateur.
@@ -493,6 +494,7 @@ void Coquille::disposer(int w, int h) {
         replier_.choisi = deplie;
         placer(replier_);
     }
+    bouton(echelleCycle_, "BANC CLIMAT"); placer(echelleCycle_);
     aLaLigne();
     prereglages_.resize(deplie && m.nb_prereglages > 1 ? std::size_t(m.nb_prereglages) : 0);
     const int prereglage = config_.prereglage();
@@ -573,6 +575,7 @@ void Coquille::cliquer(int x, int y) {
     else if (touche(eau_) && eau_.actif) pinceau_ = SBX_EAU;
     else if (touche(taille_b_)) { taille_ = (taille_ + 1) % int(std::size(tailles)); chargerScene(); }
     else if (touche(mesurer_)) lancerBanc();
+    else if (touche(echelleCycle_)) lancerBanc(true);
     else if (touche(absorption_)) basculerInteraction(SBX_ABSORPTION);
     else if (touche(empreintes_)) basculerInteraction(SBX_EMPREINTES);
     else if (touche(cycle_)) basculerInteraction(SBX_CYCLE_EAU);
@@ -608,7 +611,7 @@ void Coquille::dessiner(int sx, int sy) {
     if (aPropos_) dessinerAPropos();
     else if (SDL_RenderCopy(r, texture_.get(), &camera_.zone, &vue_) < 0) throw erreurSdl("Affichage");
 
-    for (auto* b : {&pause_, &pasAPas_, &ralentir_, &accelerer_, &sable_, &eau_, &taille_b_, &mesurer_, &aProposB_})
+    for (auto* b : {&pause_, &pasAPas_, &ralentir_, &accelerer_, &sable_, &eau_, &taille_b_, &mesurer_, &echelleCycle_, &aProposB_})
         dessinerBouton(r, *b, e, b == &sable_ ? 0xe3b77a : b == &eau_ ? 0x71c6cc : 0x8ea89d);
     dessinerBouton(r, absorption_, e, 0x71c6cc);
     dessinerBouton(r, empreintes_, e, 0xe3b77a);

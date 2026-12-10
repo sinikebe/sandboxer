@@ -28,6 +28,7 @@ struct ProtocoleBanc {
     std::vector<std::string> moteurs;
     // Sans filtre, mesurer le témoin et toutes les combinaisons de fonctionnalités.
     std::vector<unsigned> interactions;
+    bool echelleCycle = false;
 };
 
 struct ResultatBanc {
@@ -39,6 +40,10 @@ struct ResultatBanc {
     double mediane = 0, p95 = 0, moyenne = 0;  // ms par pas
     std::uint32_t empreinte = 0;
     unsigned interactions = 0;
+    double tuilesParPas = 0;
+    int tuilesTotales = 0;
+    std::uint32_t empreinteBassin = 0;
+    std::int64_t memoireKio = -1;
     SbxEauSable debut{}, fin{};
     bool bilanEau = false;
     bool bilanCycle = false;
@@ -75,7 +80,13 @@ public:
     std::vector<std::string> manquants() const;
 
 private:
-    struct Tache { Configuration config; const DefinitionScene* scene; unsigned interactions; };
+    struct Tache {
+        Configuration config;
+        const DefinitionScene* scene;
+        unsigned interactions;
+        int largeur, hauteur;
+        std::string nom;
+    };
     void demarrer();
     void terminer();
     std::size_t echecs() const;
@@ -87,6 +98,8 @@ private:
     void* monde_ = nullptr;
     Personnages personnages_;
     int pas_ = 0;
+    std::uint64_t tuilesVisitees_ = 0;
+    int tuilesTotales_ = 0;
     std::vector<double> temps_;
     SbxEauSable eauInitiale_{}, eauApresEchauffement_{};
     sbx_cycle_budget cycleInitial_{}, cycleApresEchauffement_{};
