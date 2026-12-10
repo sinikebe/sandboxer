@@ -42,6 +42,7 @@ public:
         if (step % 32 == 0) {
             for (auto it = active_.begin(); it != active_.end();) {
                 const int id = *it, x = id % columns_ * Side, y = id / columns_ * Side;
+                countVisit(id);
                 if (quiet(x, y, std::min(x + Side, width_), std::min(y + Side, height_))) {
                     awake_[id] = false;
                     it = active_.erase(it);
@@ -51,7 +52,10 @@ public:
         const int first = period - 1 - int(step % period);
         if (allAwake()) {
             // A storm visits whole rows without consulting an index per tile.
-            visited_ = first < height_ ? ((height_ - 1 - first) / Side + 1) * columns_ : 0;
+            const int updated = first < height_ ? ((height_ - 1 - first) / Side + 1) * columns_ : 0;
+            // A proof on this dense pass has already visited every tile,
+            // including partial bottom tiles without a scheduled row.
+            visited_ = std::max(visited_, updated);
             for (int y = first; y < height_; y += period)
                 span(0, width_, y, ((step / period) + y) & 1, false);
             return;
@@ -65,7 +69,7 @@ public:
                     if (backwards) --it;
                     const int id = *it;
                     if (id < start || id >= end) break;
-                    if (lastVisit_[id] != pass_) { lastVisit_[id] = pass_; ++visited_; }
+                    countVisit(id);
                     const int tx = id - start, x = tx * Side;
                     span(x, std::min(x + Side, width_), y, backwards, bordersSleep(tx, ty));
                     if (!backwards) ++it;
@@ -80,6 +84,13 @@ public:
     int total() const { return int(awake_.size()); }
 
 private:
+    void countVisit(int id) {
+        if (lastVisit_[id] != pass_) {
+            lastVisit_[id] = pass_;
+            ++visited_;
+        }
+    }
+
     bool bordersSleep(int tx, int ty) const {
         if (allAwake()) return false;
         for (int y = std::max(0, ty - 1); y <= std::min(rows_ - 1, ty + 1); ++y)

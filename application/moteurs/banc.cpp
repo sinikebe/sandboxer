@@ -484,7 +484,7 @@ std::string Banc::rapport() const {
     if (p_.echelleCycle) {
         std::snprintf(ligne, sizeof ligne, "Banc d’échelle du cycle de l’eau\nVersion : %s · %s (%s)\nPlateforme : %s\nFils : %d\n"
                       "Protocole : 192 pixels de large, 192 / 768 / 3072 lignes, graine %u, %d pas d’échauffement, %d mesurés hors rendu\n"
-                      "Tuiles distinctes visitées par pas en moyenne. Mémoire résidente du processus à la fin de chaque essai.\n",
+                      "Tuiles distinctes vérifiées pour le repos ou parcourues par la physique, comptées une fois par pas et moyennées. Mémoire résidente du processus à la fin de chaque essai.\n",
                       v.branche.c_str(), v.build.c_str(), v.commit.c_str(), v.plateforme.c_str(), sbx_fils(),
                       unsigned(p_.graine), p_.echauffement, p_.mesures);
     }
@@ -502,7 +502,7 @@ std::string Banc::rapport() const {
     t += "Les colonnes de transport décrivent l’énergie emportée par l’eau retenue.\n";
     t += "\nmoteur\tréglages\tscène\tmédiane ms\tp95 ms\tmoyenne ms\tempreinte\tremarque\tinteractions\teau libre début\teau retenue début\teau libre fin\teau retenue fin\tsegments d’appui\ttravail des appuis\tΔ pesanteur\tΔ cinétique\tΔ surface\tΔ thermique\ttransport pesanteur\ttransport cinétique\ttransport thermique\ttravail du squelette\ttravail extérieur transport";
     for (const auto& colonne : colonnesCycle) { t += '\t'; t += colonne.nom; }
-    if (p_.echelleCycle) t += "\ttuiles visitées/pas\ttuiles totales\tmémoire résidente Kio\tembreinte climat du bassin 192x192";
+    if (p_.echelleCycle) t += "\ttuiles visitées/pas\ttuiles totales\tmémoire résidente Kio\tempreinte climat du bassin 128x128";
     t += '\n';
     for (const auto& r : resultats_) {
         if (r.ok)

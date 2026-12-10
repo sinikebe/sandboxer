@@ -187,6 +187,19 @@ def verifier(build):
     cli_climat = subprocess.check_output([banc, "--echelle-cycle", "--fils", "1", "--echauffement", "100",
                                          "--mesures", "300"], text=True)
     assert echelle_cycle(climat) == echelle_cycle(cli_climat)
+    # Au premier pas le contrôle d'équilibre lit toutes les tuiles. Sous la
+    # pluie la passe physique les relit sans les compter deux fois.
+    for chauffe, mesures in ((0, 1), (1, 1), (0, 2)):
+        rapport = subprocess.check_output([banc, "--echelle-cycle", "--fils", "1",
+                                           "--echauffement", str(chauffe), "--mesures", str(mesures)], text=True)
+        for r in lignes(rapport):
+            total = int(r["tuiles totales"])
+            visites = float(r["tuiles visitées/pas"])
+            if chauffe == 0 and mesures == 1:
+                assert visites == total, r
+            if r["scène"].startswith("air-sec "):
+                assert visites == (0 if chauffe else total / mesures), r
+
     print(f"{len(attendus)} couples distincts et les mêmes empreintes dans le presse-papiers et la CLI")
 
     # Au format du relevé Android, la pluie et les pieds doivent agir pendant
