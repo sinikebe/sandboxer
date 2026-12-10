@@ -31,7 +31,7 @@ extern "C" {
 
 /* Version of this contract. An engine built against another version must not
  * be used: check sbx_engine.abi_version before anything else. */
-#define SBX_ABI_VERSION 4
+#define SBX_ABI_VERSION 5
 
 /* Materials shared by all engines. */
 enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUNT = 4 };
@@ -42,7 +42,43 @@ enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUN
 
 /* Bit mask fixed at world creation. Combine known bits with |. Zero selects
  * the control. This ABI ignores unknown bits. Record the mask for replays. */
-enum { SBX_SAND_ABSORPTION = 1u, SBX_SAND_FOOTPRINTS = 2u };
+enum { SBX_SAND_ABSORPTION = 1u, SBX_SAND_FOOTPRINTS = 2u, SBX_WATER_CYCLE = 4u };
+
+/* Optional initial conditions for the principal engine. Arrays use the same
+ * row-major layout as materials and are read only at world creation. Retained
+ * water uses 0..16 quanta per sand pixel. Gas stocks are quanta per air pixel.
+ * NULL vapor derives the initial stock from humidity (0..255 = 0..100% RH)
+ * and temperature (tenths of a degree Celsius). Condensate defaults to zero.
+ * The default boundary is closed. An open top exchanges with the specified
+ * ambient temperature and relative humidity through exposed air pixels. */
+typedef struct sbx_cycle_setup {
+    const uint8_t *retained;
+    const uint16_t *vapor, *condensate;
+    int open_top;
+    int16_t ambient_temperature;
+    uint8_t ambient_humidity;
+} sbx_cycle_setup;
+
+typedef struct sbx_cycle_cell {
+    int16_t temperature;
+    uint16_t relative_humidity; /* percent, may exceed 100 in supersaturated air */
+    uint32_t vapor, condensate, dry_air;
+    uint32_t deposited_water; /* free liquid here, including films and full pixels */
+} sbx_cycle_cell;
+
+/* Instantaneous inventories; one full liquid pixel contains 64 water quanta.
+ * The four water stocks are mutually exclusive. Gross event and boundary
+ * counters are cumulative from creation. Dew is included in
+ * condensed. Rain counts the airborne liquid that has reached a surface.
+ * Energies use one native unit, positive for energy held by the subsystem
+ * or supplied to it. Heat input and work can have either sign. */
+typedef struct sbx_cycle_budget {
+    int64_t free_water, retained_water, vapor, condensate, dry_air;
+    int64_t evaporated_free, evaporated_retained, evaporated_drops, condensed, dew, rain_deposited;
+    int64_t thermal, latent, surface, potential, kinetic;
+    int64_t heat_input, boundary_water_in, boundary_water_out, boundary_air_in, boundary_air_out;
+    int64_t boundary_energy_in, boundary_energy_out, added_water, external_work;
+} sbx_cycle_budget;
 
 /* Initial content of a world. Arrays hold width * height values, row by row,
  * origin at the top left. temperature and humidity may be NULL. */
@@ -53,6 +89,7 @@ typedef struct sbx_scene {
     const uint8_t *humidity;
     uint32_t seed; /* seed of the engine's randomness */
     unsigned interactions;
+    const sbx_cycle_setup *cycle; /* optional; ignored if SBX_WATER_CYCLE is off */
 } sbx_scene;
 
 typedef struct sbx_pixel {
@@ -63,12 +100,10 @@ typedef struct sbx_pixel {
     uint8_t sand_saturation; /* fraction of sand pore capacity filled, 0..255 */
 } sbx_pixel;
 
-/* Quantities share an integer storage unit. Where water_mass is available,
- * free_water + retained_water == units_per_water_mass * water_mass(world).
- * In a closed world the sum is constant. Retained water travels with sand.
- * In the principal and Margolus engines, both water_mass and water_storage
- * use 64 units per full water pixel. Without SBX_SAND_ABSORPTION all water
- * is free, in the same units. */
+/* Liquid stocks in one integer unit. Without the water cycle their sum is
+ * units_per_water_mass * water_mass(world). With the cycle, also add vapor
+ * and condensate from water_cycle_budget. In principal and Margolus the
+ * factor is one, with 64 units per full liquid pixel. */
 typedef struct sbx_water_storage {
     int64_t free_water, retained_water;
     uint32_t units_per_water_mass;
@@ -194,7 +229,8 @@ typedef struct sbx_engine {
      * is hot. Returns the value in force. */
     int (*setting)(sbx_world *world, int index, int value);
     /* Exact amount of water, in the engine's own integer unit, when counting
-     * water pixels does not give it. Never changes without a deposit. */
+     * water pixels does not give it. Includes all four stocks with the cycle;
+     * may also change at an open boundary. */
     int64_t (*water_mass)(sbx_world *world);
     sbx_grid_size (*physical_grid)(sbx_world *world);
     int64_t (*sand_mass)(sbx_world *world);
@@ -217,7 +253,7 @@ typedef struct sbx_engine {
      * each engine. A disabled interaction contributes zero to its ledger. */
     int (*water_storage)(sbx_world *world, sbx_water_storage *out);
     /* One saturation byte per visible pixel, zero outside sand or when
-     * SBX_SAND_ABSORPTION is disabled. A full pore volume reads as 255. */
+     * neither absorption nor the water cycle tracks pore water. A full pore volume reads as 255. */
     void (*read_sand_saturation)(sbx_world *world, uint8_t *out);
     int (*wetting_energy)(sbx_world *world, sbx_wetting_energy *out);
     /* Returns the number of segments supported by sand. An invalid segment
@@ -227,6 +263,16 @@ typedef struct sbx_engine {
     /* Optional ledger for models that transport bound water separately from
      * the dry grains. Other models include its mass in their native dynamics. */
     int (*retained_transport_energy)(sbx_world *world, sbx_retained_transport_energy *out);
+    /* Optional water cycle. Queries and add_heat return 1 on success. A zero
+     * energy or quantity is a valid measurement. Disabled/unsupported cycles,
+     * invalid positions and NULL outputs return 0. Only use output on success.
+     * add_heat applies signed external heat at one pixel. read_cycle_layers
+     * writes width*height bytes to each non-NULL output: airborne condensate
+     * and free liquid (films included), clamped to 255. Disabled layers are zero. */
+    int (*water_cycle_budget)(sbx_world *world, sbx_cycle_budget *out);
+    int (*water_cycle_cell)(sbx_world *world, int x, int y, sbx_cycle_cell *out);
+    int (*water_cycle_add_heat)(sbx_world *world, int x, int y, int heat);
+    void (*read_cycle_layers)(sbx_world *world, uint8_t *airborne, uint8_t *deposited);
 } sbx_engine;
 
 /* Worker threads used by the engines of this process (OpenMP when available,

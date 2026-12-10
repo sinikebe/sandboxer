@@ -2,6 +2,7 @@
 #include "sbx_moteur.h"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace sbx {
@@ -10,6 +11,8 @@ namespace sbx {
 // En plan, x et y désignent la projection au sol et l'altitude porte le saut.
 struct Personnage {
     SbxParcours parcours{};
+    // Une pose refusée par le gaz garde la silhouette qui occupe encore le monde.
+    std::optional<unsigned> pasDePose;
     double x = 0, y = 0, vitesseY = 0;  // milieu de la semelle, en pixels
     int cible = 1, sens = 1, attente = 0, passages = 0, sauts = 0;
     int pasContreSable = 0, attentePlacement = 0;

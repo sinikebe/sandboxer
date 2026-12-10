@@ -35,7 +35,9 @@ inline void lowerJetParcels(std::vector<Parcel>& parcels, int water, int destina
 // its pores. Both wet sand and partially filled free pixels keep their exact
 // parcel when a block, a body, a surface pass or the brush moves matter.
 class WetSand {
+public:
     enum { Full = 64, Capacity = 16, Intake = 2, Gravity = 4 };
+private:
     struct Parcel {
         std::int64_t sensible = 0;  // 1 unit heats 1 quantum by 1 native temperature unit
         std::uint8_t amount = 0;
@@ -45,6 +47,7 @@ class WetSand {
         std::int64_t potential = 0, surface = 0, thermal = 0;
     };
     std::vector<Parcel> parcels_;
+    bool absorption_ = false;
     // Each tile (or row of blocks for the untiled solver) has a single writer
     // within either phase. Integer sums make the reported work thread independent.
     std::vector<Changes> changes_;
@@ -138,28 +141,53 @@ public:
 
     bool active() const { return !parcels_.empty(); }
 
-    void initialize(const grille& g, const SbxScene& s, std::size_t workerRegions) {
-        if (!(s.interactions & SBX_ABSORPTION)) return;
+    void initialize(const grille& g, const SbxScene& s, std::size_t workerRegions, bool cycle = false) {
+        absorption_ = (s.interactions & SBX_ABSORPTION) != 0;
+        if (!absorption_ && !cycle) return;
         parcels_.resize(std::size_t(g.ligne) * g.hp);
         changes_.resize(workerRegions);
         transport_.resize(workerRegions);
         for (int y = 0; y < g.h; ++y) {
             for (int x = 0; x < g.w; ++x) {
                 const int k = (y + 1) * g.ligne + x + 1;
-                if (g.c[k] == EAU) depositWater(k, s.temperature ? s.temperature[y * g.w + x] : 0);
+                const int i = y * g.w + x;
+                const int t = s.temperature ? s.temperature[i] : 0;
+                if (g.c[k] == EAU) depositWater(k, t);
+                else if (cycle && s.cycle && s.cycle->retained && g.c[k] == SABLE) {
+                    const auto q = std::min<std::uint8_t>(Capacity, s.cycle->retained[i]);
+                    parcels_[k] = {q * t, q};
+                }
             }
         }
     }
 
     void depositWater(int k, int temperature) { parcels_[k] = {temperature * Full, Full}; }
 
+    bool absorption() const { return absorption_; }
+    int amount(int k) const { return parcels_[k].amount; }
+    void addHeat(int k, std::int64_t heat) { parcels_[k].sensible += heat; }
+    void receive(int k, int q, std::int64_t heat) {
+        parcels_[k].amount += static_cast<std::uint8_t>(q);
+        addHeat(k, heat);
+    }
+    // The part removed carries both its sensible heat and its share of any
+    // motion. Phase exchange thermalizes the latter at the interface.
+    std::int64_t withdraw(int k, int q) {
+        auto& p = parcels_[k];
+        const auto h = p.sensible * q / p.amount, ke = p.kinetic * q / p.amount;
+        p.sensible -= h;
+        p.kinetic -= ke;
+        p.amount -= static_cast<std::uint8_t>(q);
+        return h + ke;
+    }
+
     unsigned exchange(std::uint8_t* material, std::uint32_t* state, int k, int stride, int region) {
         // Each phase partitions the world into disjoint 2x2 blocks. In the
         // opposite phase we visit the faces on the other side of each site.
         // Without a pore in contact, only free water above a partially filled
         // water cell can move. Free parcels never carry grain kinetic energy.
-        if (material[k] != SABLE && material[k + 1] != SABLE &&
-            material[k + stride] != SABLE && material[k + stride + 1] != SABLE) {
+        if (!absorption_ || (material[k] != SABLE && material[k + 1] != SABLE &&
+            material[k + stride] != SABLE && material[k + stride + 1] != SABLE)) {
             unsigned changed = 0;
             if (material[k] == EAU && material[k + stride] == EAU && parcels_[k + stride].amount < Full)
                 changed = face<true>(material, state, k, k + stride, changes_[region]);
@@ -182,7 +210,10 @@ public:
         return changed;
     }
 
-    void resolveImpacts(const grille& g) {
+    void resolveImpacts(const grille& g) { resolveImpacts(g, [](int) {}); }
+
+    template<class Changed>
+    void resolveImpacts(const grille& g, const Changed& changed) {
         // Resolve after the parallel permutations and the surface pass. A
         // free-falling stack is not a stationary support. The rock border is
         // part of the native lattice, so the bottom row also lands correctly.
@@ -198,12 +229,19 @@ public:
                 t.kinetic -= p.kinetic;
                 t.thermal += p.sensible - before;
                 p.kinetic = 0;
+                changed(i);
             }
             t.arrivals.clear();
         }
     }
 
     std::int64_t kineticEnergy(int i) const { return parcels_[i].kinetic; }
+
+    std::int64_t mechanicalWork() const {
+        std::int64_t work = 0;
+        for (const auto& t : transport_) work += t.carrier + t.external;
+        return work;
+    }
 
     SbxEnergieTransport transportEnergy() const {
         Transport sum;
@@ -216,6 +254,7 @@ public:
     }
 
     SbxEnergieMouillage energy() const {
+        if (!absorption_) return {};
         Changes sum{};
         for (const auto& c : changes_) {
             sum.potential += c.potential;

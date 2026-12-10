@@ -290,6 +290,7 @@ void Personnages::charger(const SbxScene& s, const SbxMoteur* moteur) {
         if (p.largeur <= 0 || p.hauteur <= 0 || p.nb_points < 2 || p.nb_points > SBX_MAX_POINTS) continue;
         Personnage a;
         a.parcours = p;
+        if (s.interactions & SBX_CYCLE_EAU) a.pasDePose = 0;
         const auto profil = silhouette(a, 0);
         const auto remplis = std::count_if(profil.dessin, profil.dessin + profil.w * profil.h,
                                            [](char pixel) { return pixel != '.'; });
@@ -384,6 +385,7 @@ void Personnages::avancer(const SbxMoteur& m, void* monde, int pas) {
         proposes_ = acteurs_;
         for (auto& a : proposes_) {
             const double x = a.x, y = a.y;
+            if (a.pasDePose) a.pasDePose = pas_;
             a.vitesseImpact = 0;
             if (a.attentePlacement > 0) --a.attentePlacement;
             else if (a.parcours.espece == SBX_LIBELLULE) voler(terrain, a);
@@ -403,6 +405,13 @@ void Personnages::avancer(const SbxMoteur& m, void* monde, int pas) {
                 const auto avant = a;
                 a = proposes_[i];
                 if (occuper(m, monde, acteurs_, &a)) continue;
+                // Un battement d'aile ou un changement de foulée peut fermer
+                // une poche à lui seul. Essayer aussi le déplacement avec la
+                // dernière phase acceptée, les autres acteurs gardant la leur.
+                if (a.pasDePose && a.pasDePose != avant.pasDePose) {
+                    a.pasDePose = avant.pasDePose;
+                    if (occuper(m, monde, acteurs_, &a)) continue;
+                }
                 // Une poche réellement pleine peut interdire la pose. Essayer
                 // un dégagement d'un pixel en arrière, sans franchir de paroi.
                 a = avant;

@@ -1,8 +1,8 @@
 // Banc de mesure en ligne de commande, sans fenêtre (utilisable en CI).
 //   sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000]
 //                  [--scenes confluence] [--moteurs config,config | --matrice]
-//                  [--interactions temoin,absorption,empreintes,absorption+empreintes]
-//                  [--fils N] [--graine 1] [--liste]
+//                  [--interactions temoin,cycle-eau,absorption+cycle-eau,...]
+//                  [--echelle-cycle] [--fils N] [--graine 1] [--liste]
 // Par défaut, le moteur principal est mesuré sans interaction puis avec chaque
 // combinaison. --matrice conserve cette sélection et --interactions la filtre.
 // Échec (code 1) si une mesure échoue ou si une ligne attendue manque.
@@ -24,12 +24,16 @@ static std::vector<std::string> decouper(const char* t) {
 
 int main(int argc, char** argv) {
     sbx::ProtocoleBanc p;
-    bool matrice = false;
+    bool matrice = false, dimensionsOuSelection = false;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
         auto entier = [&](int& cible) { if (!v) { std::fprintf(stderr, "%s attend une valeur\n", a); std::exit(2); } cible = std::atoi(v); ++i; };
-        if (!std::strcmp(a, "--liste")) {
+        if (!std::strcmp(a, "--largeur") || !std::strcmp(a, "--hauteur") || !std::strcmp(a, "--scenes") ||
+            !std::strcmp(a, "--moteurs") || !std::strcmp(a, "--interactions") || !std::strcmp(a, "--matrice"))
+            dimensionsOuSelection = true;
+        if (!std::strcmp(a, "--echelle-cycle")) p.echelleCycle = true;
+        else if (!std::strcmp(a, "--liste")) {
             // « moteur » : chaque configuration nommée, acceptée par --moteur et --moteurs.
             for (const auto& c : sbx::prereglages()) std::printf("moteur %s\n", c.id().c_str());
             for (int k = 0; k < sbx_nb_moteurs; ++k) {
@@ -44,6 +48,7 @@ int main(int argc, char** argv) {
             for (const auto& c : sbx::matrice()) std::printf("combinaison %s\n", c.id().c_str());
             for (const auto& mode : sbx::modesBanc()) std::printf("interaction %s\n", mode.nom.c_str());
             for (const auto& s : sbx::scenes()) std::printf("scene %s\n", s.id);
+            for (const auto& s : sbx::scenesClimat()) std::printf("scene %s\n", s.id);
             for (const auto& s : sbx::scenes()) if (s.temoin) std::printf("scene %s\n", s.temoin->id);
             return 0;
         }
@@ -78,6 +83,10 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(a, "--matrice")) matrice = true;
         else { std::fprintf(stderr, "Option inconnue : %s\n", a); return 2; }
+    }
+    if (p.echelleCycle && dimensionsOuSelection) {
+        std::fprintf(stderr, "--echelle-cycle fixe les dimensions, le moteur, les interactions et les scènes.\n");
+        return 2;
     }
     if (matrice && !p.moteurs.empty()) {
         std::fprintf(stderr, "--matrice et --moteurs sont deux sélections exclusives\n");
