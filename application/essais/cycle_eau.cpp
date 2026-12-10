@@ -619,6 +619,42 @@ void reveilDesTuiles(bool ouverte) {
     m.bilan();
 }
 
+void lignesClimatiquesActives(bool ouverte, int fils) {
+    sbx_set_thread_count(fils);
+    Enceinte e(321, 213);
+    e.ouverte = ouverte;
+    e.humiditeDehors = 110;
+    e.rectangle(28, 63, 117, 78, SBX_WATER);
+    e.rectangle(161, 96, 235, 113, SBX_SAND);
+    e.rectangle(0, 204, e.w, e.h, SBX_ROCK);
+    for (int y = 0; y < e.h; ++y) for (int x = 0; x < e.w; ++x) {
+        const int i = e.i(x, y);
+        e.temperature[i] = int16_t((5*x + 13*y) % 1200 - 350);
+        e.vapeur[i] = uint16_t((x + 3*y) % 43);
+        e.gouttes[i] = uint16_t((2*x + y) % 7);
+        if (e.mat[i] == SBX_SAND) e.pores[i] = uint8_t(i % 17);
+    }
+    // Poches de gaz sous l'eau et sous le sable : les bulles pressées
+    // retrouvent la priorité du parcours séquentiel après le travail des fils.
+    for (int x : {43, 74, 106}) {
+        e.mat[e.i(x, 71)] = SBX_AIR;
+        e.mat[e.i(x, 74)] = SBX_AIR;
+        e.mat[e.i(x, 73)] = SBX_SAND;
+    }
+    Monde m(e, SBX_WATER_CYCLE | SBX_SAND_ABSORPTION | SBX_SAND_FOOTPRINTS);
+    // États locaux et 25 champs du bilan calculés avec le moteur du build 156.
+    constexpr std::uint64_t attendu[2][3] = {
+        {0x5feeaa1c37d769b5ull, 0xd40dfc46944c25e1ull, 0x114d9be8b597bfb1ull},
+        {0x041e64337fd992d3ull, 0x1762a03ca6858f2full, 0x67116ee2e4653032ull},
+    };
+    int i = 0;
+    for (int pas : {4, 17, 40}) {
+        m.pas(pas);
+        verifier(signatureClimat(m) == attendu[ouverte][i++], "lignes climatiques différentes du build 156");
+        m.bilan();
+    }
+}
+
 }
 
 int main() {
@@ -633,6 +669,7 @@ int main() {
         for (bool ouverte : {false, true}) for (bool pinceau : {false, true}) evacuationParLeHaut(ouverte, pinceau);
         reveilDesTuiles(false); reveilDesTuiles(true);
         continuiteDuGaz(); chuteDansUnTube(); deuxBacs(false); deuxBacs(true);
+        for (bool ouverte : {false, true}) for (int fils : {1, 4}) lignesClimatiquesActives(ouverte, fils);
         std::puts("Cycle de l'eau : séchage, rosée, pluie, bacs, frontière et bilans vérifiés.");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Cycle de l'eau : %s\n", e.what());

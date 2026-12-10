@@ -610,19 +610,20 @@ private:
             if (!cycle_.waterSwap(eau, air, impose)) return false;
         }
         echangerMatiereEauAir(eau, air);
+        if (Tuiles) {
+            const int L = g_.ligne;
+            reveiller(eau % L, eau / L);
+            reveiller(air % L, air / L);
+        }
         return true;
     }
+    // Le cycle notifie les tuiles après la passe climatique parallèle.
     void echangerMatiereEauAir(int eau, int air) {
         g_.c[eau] = AIR;
         g_.c[air] = EAU;
         if (Etat) std::swap(etat_[eau], etat_[air]);
         eauPoreuse_.swap(eau, air);
         appuis_.swap(eau, air);
-        if (Tuiles) {
-            const int L = g_.ligne;
-            reveiller(eau % L, eau / L);
-            reveiller(air % L, air / L);
-        }
     }
 
     // ---- niveau « flux » : flux par segments avec inertie (reprise de
@@ -885,7 +886,7 @@ extern "C" const SbxMoteur sbx_moteur_principal = {
     "principal", "PRINCIPAL", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
     0, nullptr, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
-    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, tuiles climatiques de 32, visite des lignes actives tous les 4 pas",
+    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, tuiles climatiques de 32, visite des lignes actives tous les 4 pas, lignes independantes en parallele sur les grandes grilles entierement actives si plusieurs fils sont disponibles",
     creer, detruire, avancer, deposer, materiaux, inspecter, statistique, nullptr, masseEau, nullptr, nullptr, remuer, occuper,
     nullptr, nullptr, bilan, saturations, energie, appuyer, energieAppuis, energieTransport,
     bilanCycle, celluleCycle, chaleurCycle, imageCycle

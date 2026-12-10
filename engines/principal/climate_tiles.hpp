@@ -33,8 +33,8 @@ public:
         }
     }
 
-    template<class Quiet, class Span>
-    void visit(unsigned step, int period, const Quiet& quiet, const Span& span) {
+    template<class Quiet, class Span, class Dense>
+    void visit(unsigned step, int period, const Quiet& quiet, const Span& span, const Dense& dense) {
         ++pass_;
         visited_ = 0;
         // A tile sleeps only after a proof of equilibrium for every site. An
@@ -56,8 +56,7 @@ public:
             // A proof on this dense pass has already visited every tile,
             // including partial bottom tiles without a scheduled row.
             visited_ = std::max(visited_, updated);
-            for (int y = first; y < height_; y += period)
-                span(0, width_, y, ((step / period) + y) & 1, false);
+            if (first < height_) dense(first);
             return;
         }
         for (auto band = active_.begin(); band != active_.end();) {

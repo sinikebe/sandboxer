@@ -55,6 +55,23 @@ class WaterCycle {
     int alternativeOutlet_ = -1;
     enum { Bubble = 4, Outside = -2 }; // displaced liquid interface; open top reservoir
     std::vector<int> pressedBubbles_;
+    struct PhaseFlux {
+        I evaporated_free = 0, evaporated_retained = 0, evaporated_drops = 0;
+        I condensed = 0, dew = 0, rain_deposited = 0;
+        void addTo(sbx_cycle_budget& budget) const {
+            budget.evaporated_free += evaporated_free;
+            budget.evaporated_retained += evaporated_retained;
+            budget.evaporated_drops += evaporated_drops;
+            budget.condensed += condensed;
+            budget.dew += dew;
+            budget.rain_deposited += rain_deposited;
+        }
+    };
+    struct RowGroup {
+        PhaseFlux phase;
+        std::vector<int> changed, pressed;
+    };
+    std::vector<RowGroup> rowGroups_;
 
     static int temperatureWord(I value) {
         return int(std::clamp<I>(value, INT16_MIN, INT16_MAX));
@@ -66,21 +83,39 @@ class WaterCycle {
     // how many dry-air quanta compression has put there. Values at 10 °C
     // intervals approximate the increase of saturation with temperature.
     static int saturation(int t) {
-        constexpr int curve[] = {1, 2, 3, 5, 9, 16, 28, 48, 80, 128, 198, 300};
-        if (t <= -300) return curve[0];
+        static constexpr auto table = [] {
+            constexpr int curve[] = {1, 2, 3, 5, 9, 16, 28, 48, 80, 128, 198, 300};
+            std::array<std::uint16_t, 1100> values{};
+            for (int i = 0; i < int(values.size()); ++i) {
+                const int band = i / 100;
+                values[i] = curve[band] + ((curve[band + 1] - curve[band]) * (i % 100) + 50) / 100;
+            }
+            return values;
+        }();
+        if (t <= -300) return 1;
         if (t >= 800) return 300 + (t - 800);
-        const int interval = (t + 300) / 100, f = (t + 300) % 100;
-        return curve[interval] + ((curve[interval + 1] - curve[interval]) * f + 50) / 100;
+        return table[t + 300];
     }
     int index(int x, int y) const { return (y + 1) * g_.ligne + x + 1; }
     I capacity(int k) const { return cells_[k].skeleton + cells_[k].mobile() + liquid_.amount(k); }
     I heat(int k) const { return cells_[k].heat + liquid_.sensibleHeat(k); }
+    // For 0 <= n < 2^24 and 1 <= d <= 256, rounding 2^32/d upward
+    // adds less than 1/d to n/d. Its integer part is therefore exact.
+    static I quotient(I n, I d) {
+        static constexpr auto reciprocal = [] {
+            std::array<I, 257> values{};
+            for (int i = 1; i < int(values.size()); ++i) values[i] = ((I(1) << 32) + i - 1) / i;
+            return values;
+        }();
+        if (std::uint64_t(n) < (1u << 24) && std::uint64_t(d) <= 256) return (n * reciprocal[d]) >> 32;
+        return n / d;
+    }
     int temperature(int k) const {
         const I cap = capacity(k);
-        return cap ? temperatureWord(heat(k) / cap) : 0;
+        return cap ? temperatureWord(quotient(heat(k), cap)) : 0;
     }
     static I conductionTemperature(I sensible, I cap) {
-        return (sensible - AbsoluteZero * cap) / cap;
+        return quotient(sensible - AbsoluteZero * cap, cap);
     }
     static int liquidEquilibrium(int material, int amount, int equilibrium) {
         return material == SABLE ? equilibrium * (Pores + amount) / (2 * Pores) : equilibrium;
@@ -89,16 +124,17 @@ class WaterCycle {
         if (!amount) return 0;
         if (amount == all) return total;
         if (total >= INT32_MIN && total <= INT32_MAX && amount <= INT32_MAX)
-            return total * amount / all;
+            return quotient(total * amount, all);
         // The last quantum takes the residual. Split off the integer part so
         // a large enthalpy times a small transported amount cannot overflow.
         return (total / all) * amount + ((total % all) * amount) / all;
     }
     void addHeat(int k, I q) {
         const int liquid = liquid_.amount(k);
+        if (!liquid) { cells_[k].heat += q; return; }
         const I cap = capacity(k);
-        I inWater = liquid ? share(q, liquid, cap) : 0;
-        if (q < 0 && liquid && cap > liquid) {
+        I inWater = share(q, liquid, cap);
+        if (q < 0 && cap > liquid) {
             // The skeleton and its mobile pore water can have different
             // temperatures. Neither can lend heat below absolute zero.
             const I waterReserve = liquid_.sensibleHeat(k) - I(AbsoluteZero) * liquid;
@@ -119,14 +155,14 @@ class WaterCycle {
     // Passive gas transport pays the water's gain in height from local heat.
     // A falling drop stores up to G per quantum kinetically; drag dissipates
     // the rest locally. A body can instead do prescribed mechanical work.
-    bool move(int from, int to, const Packet& p, Motion mode = Motion::Passive) {
+    bool move(int from, int to, const Packet& p, int rowsUp, Motion mode = Motion::Passive) {
         const I mass = p.mass();
         if (!mass) return true;
         auto& a = cells_[from];
         auto& b = cells_[to];
         const I sensible = share(a.heat, mass, a.mobile());
         const I kin = share(a.kinetic, p.drops, a.drops);
-        const I du = movedPotential(from, to, p.water());
+        const I du = I(G) * rowsUp * p.water();
         I fromHeat = 0;
         if (mode == Motion::Passive && du > 0) {
             // First use the sensible reserve arriving with the packet and
@@ -172,7 +208,7 @@ class WaterCycle {
 
     bool emptyInto(int k, int dest, Motion mode) {
         const auto& a = cells_[k];
-        return move(k, dest, {a.dry, a.vapor, a.drops, a.film}, mode);
+        return move(k, dest, {a.dry, a.vapor, a.drops, a.film}, k / g_.ligne - dest / g_.ligne, mode);
     }
 
     bool exhaust(int k, const Packet& p, Motion mode) {
@@ -194,7 +230,7 @@ class WaterCycle {
         if (!packet.mass()) return true;
         const int L = g_.ligne;
         for (const int d : {1, -1, L, -L})
-            if (g_.c[k + d] == AIR && move(k, k + d, packet, mode)) return true;
+            if (g_.c[k + d] == AIR && move(k, k + d, packet, (d == -L) - (d == L), mode)) return true;
         return open_ && k / L == 1 && exhaust(k, packet, mode);
     }
     bool ventSpace(int k, Motion mode) {
@@ -294,45 +330,57 @@ class WaterCycle {
     static I mixingAmount(I difference, unsigned draw) {
         return difference / 4 + ((draw & 3u) < unsigned(difference % 4));
     }
-    void gasFace(int a, int b, unsigned draw) {
+    void gasFace(int a, int b, unsigned draw, int rowsDown) {
         const I dryDifference = cells_[a].dry - cells_[b].dry;
         if (dryDifference) {
             const int src = dryDifference > 0 ? a : b, dst = src == a ? b : a;
             const auto& gas = cells_[src];
             const I n = mixingAmount(std::abs(dryDifference), draw);
-            if (n) move(src, dst, {n, share(gas.vapor, n, gas.dry), share(gas.drops, n, gas.dry), 0});
+            if (n) move(src, dst, {n, share(gas.vapor, n, gas.dry), share(gas.drops, n, gas.dry), 0},
+                        src == a ? -rowsDown : rowsDown);
         }
         const I difference = cells_[a].vapor - cells_[b].vapor;
         if (difference) {
             const int src = difference > 0 ? a : b, dst = src == a ? b : a;
-            move(src, dst, {0, mixingAmount(std::abs(difference), draw >> 2), 0, 0});
+            const I n = mixingAmount(std::abs(difference), draw >> 2);
+            if (n) move(src, dst, {0, n, 0, 0}, src == a ? -rowsDown : rowsDown);
         }
         // Two fine clouds occupying neighboring gas volumes occasionally
         // coalesce. A lone sub-threshold drop has no settling velocity.
         if (cells_[a].drops && cells_[b].drops && (draw & 15u) == 0) {
             const int src = cells_[a].drops < cells_[b].drops ? a : b, dst = src == a ? b : a;
             if (cells_[src].drops < RainSize)
-                move(src, dst, {0, 0, cells_[src].drops, 0});
+                move(src, dst, {0, 0, cells_[src].drops, 0}, src == a ? -rowsDown : rowsDown);
         }
     }
 
-    void face(int a, int b, unsigned draw) {
-        if (g_.c[a] == AIR && g_.c[b] == AIR) gasFace(a, b, draw);
-        const I ca = capacity(a), cb = capacity(b);
-        if (!ca || !cb) return;
+    static I conductiveHeat(I ha, I ca, I hb, I cb) {
+        if (!ca || !cb || (ca == cb && ha == hb)) return 0;
         // Divide on an absolute scale. Truncating a negative Celsius value
         // would round a donor only one energy unit above the floor UP by a
         // whole temperature tick and could withdraw more heat than it has.
-        const I ha = heat(a), hb = heat(b);
-        if (ca == cb && ha == hb) return;
         const I ta = conductionTemperature(ha, ca), tb = conductionTemperature(hb, cb);
         // Exchange below the equalization limit. A fractional remainder of
         // at most one displayed temperature unit is the conduction deadband.
-        const I q = (ta - tb) * std::min(ca, cb) / 16;
+        return (ta - tb) * std::min(ca, cb) / 16;
+    }
+
+    void face(int a, int b, unsigned draw, int rowsDown) {
+        if (g_.c[a] == AIR && g_.c[b] == AIR) {
+            gasFace(a, b, draw, rowsDown);
+            // Films and drops live in the gas cell. Native liquid parcels
+            // and solid skeletons belong to water, sand or rock pixels.
+            auto& left = cells_[a];
+            auto& right = cells_[b];
+            const I q = conductiveHeat(left.heat, left.mobile(), right.heat, right.mobile());
+            if (q) { left.heat -= q; right.heat += q; }
+            return;
+        }
+        const I q = conductiveHeat(heat(a), capacity(a), heat(b), capacity(b));
         if (q) { addHeat(a, -q); addHeat(b, q); }
     }
 
-    void evaporateSurface(int air, int src, int equilibrium) {
+    void evaporateSurface(int air, int src, int equilibrium, PhaseFlux& phase) {
         const I deficit = equilibrium - cells_[air].vapor;
         if (deficit <= 0) return;
         const bool pore = g_.c[src] == SABLE;
@@ -356,13 +404,13 @@ class WaterCycle {
         const I fromSource = std::min(cost, available(src));
         addHeat(src, -fromSource);
         addHeat(air, fromSource - cost);
-        if (pore) events_.evaporated_retained += q;
-        else events_.evaporated_free += q;
+        if (pore) phase.evaporated_retained += q;
+        else phase.evaporated_free += q;
     }
 
     // Film occupies the gas side of the contacted face. Pore uptake and
     // filling a native partial water pixel transfer a share to its center.
-    void deposit(int air, int target, I q, Source source) {
+    void deposit(int air, int target, I q, Source source, PhaseFlux& phase) {
         if (!q) return;
         auto& a = cells_[air];
         const I sensible = share(a.heat, q, a.mobile());
@@ -370,14 +418,14 @@ class WaterCycle {
         I released = 0;
         if (source == Source::Vapor) {
             a.vapor -= q;
-            events_.condensed += q;
-            events_.dew += q;
+            phase.condensed += q;
+            phase.dew += q;
             released = q * Latent;
         } else if (source == Source::Drops) {
             released = share(a.kinetic, q, a.drops);
             a.kinetic -= released;
             a.drops -= q;
-            events_.rain_deposited += q;
+            phase.rain_deposited += q;
         } else {
             a.film -= q;
         }
@@ -397,22 +445,24 @@ class WaterCycle {
         if (released) addHeat(capacity(target) ? target : air, released);
     }
 
-    void cloud(int k) {
+    void cloud(int k, PhaseFlux& phase) {
         auto& a = cells_[k];
         if (!(a.vapor || a.drops)) return;
-        const int eq = saturation(temperature(k));
+        const I mass = a.mobile();
+        const int eq = saturation(temperatureWord(quotient(a.heat, mass)));
         if (a.vapor > eq) {
             const I q = std::min<I>(8, (a.vapor - eq + 1) / 2);
             a.vapor -= q; a.drops += q; a.heat += q * Latent;
-            events_.condensed += q;
+            phase.condensed += q;
         } else if (a.vapor < eq && a.drops) {
-            const I limit = std::min<I>({eq - a.vapor, 1 + (eq - a.vapor) / 16, available(k) / Latent});
+            const I reserve = std::max<I>(0, a.heat - AbsoluteZero * mass);
+            const I limit = std::min<I>({eq - a.vapor, 1 + (eq - a.vapor) / 16, reserve / Latent});
             const I fromDrops = std::min(limit, a.drops);
             const I ke = share(a.kinetic, fromDrops, a.drops);
             a.kinetic -= ke; a.drops -= fromDrops;
             a.vapor += fromDrops;
             a.heat += ke - Latent * fromDrops;
-            events_.evaporated_drops += fromDrops;
+            phase.evaporated_drops += fromDrops;
         }
         if (a.drops < RainSize && a.kinetic) {
             a.heat += a.kinetic;
@@ -430,7 +480,7 @@ class WaterCycle {
         return k; // unsupported runoff travels at its local liquid/gas temperature
     }
 
-    void evaporateFilm(int air, int support, int eq) {
+    void evaporateFilm(int air, int support, int eq, PhaseFlux& phase) {
         auto& a = cells_[air];
         if (a.vapor >= eq) return;
         const I supply = available(air) + (support == air ? 0 : available(support));
@@ -440,20 +490,20 @@ class WaterCycle {
         const I wallHeat = support == air ? 0 : std::min<I>(q * Latent, available(support));
         if (wallHeat) addHeat(support, -wallHeat);
         a.heat -= q * Latent - wallHeat;
-        events_.evaporated_free += q;
+        phase.evaporated_free += q;
     }
 
     template<class Changed>
-    void interfaces(int air, int neighbor, int support, unsigned visit, const Changed& changed) {
+    void interfaces(int air, int neighbor, int support, unsigned visit, PhaseFlux& phase, const Changed& changed) {
         const int mat = g_.c[neighbor];
         if (mat == AIR || !capacity(neighbor)) return;
         const int eq = saturation(temperature(neighbor));
         if (cells_[air].vapor > eq) {
             const I q = std::min<I>(4, (cells_[air].vapor - eq + 2) / 3);
-            deposit(air, neighbor, q, Source::Vapor);
+            deposit(air, neighbor, q, Source::Vapor, phase);
             if (mat == SABLE || mat == EAU) changed(neighbor);
         } else if (neighbor == support && cells_[air].film) {
-            evaporateFilm(air, neighbor, eq);
+            evaporateFilm(air, neighbor, eq, phase);
         } else if (mat == EAU || (mat == SABLE && liquid_.amount(neighbor))) {
             const int before = liquid_.amount(neighbor);
             // Bound water has a lower equilibrium vapor pressure as the
@@ -466,7 +516,7 @@ class WaterCycle {
                 if ((visit + offset) & (period - 1)) return;
             }
             const int eqLiquid = liquidEquilibrium(mat, before, eq);
-            evaporateSurface(air, neighbor, eqLiquid);
+            evaporateSurface(air, neighbor, eqLiquid, phase);
             if (before != liquid_.amount(neighbor)) {
                 if (mat == EAU && !liquid_.amount(neighbor)) g_.c[neighbor] = AIR;
                 changed(neighbor);
@@ -475,19 +525,19 @@ class WaterCycle {
     }
 
     template<class Changed>
-    void runoff(int k, const Changed& changed) {
+    void runoff(int k, PhaseFlux& phase, const Changed& changed) {
         auto& a = cells_[k];
         const int below = k + g_.ligne;
         if (a.drops >= RainSize) {
-            if (g_.c[below] == AIR) move(k, below, {0, 0, a.drops, 0}, Motion::Falling);
-            else { deposit(k, below, a.drops, Source::Drops); changed(k); }
+            if (g_.c[below] == AIR) move(k, below, {0, 0, a.drops, 0}, -1, Motion::Falling);
+            else { deposit(k, below, a.drops, Source::Drops, phase); changed(k); }
         }
         if (!a.film) return;
         if (g_.c[below] == AIR) {
-            move(k, below, {0, 0, 0, a.film});
+            move(k, below, {0, 0, 0, a.film}, -1);
             return;
         }
-        deposit(k, below, a.film, Source::Film);
+        deposit(k, below, a.film, Source::Film, phase);
         if (!a.film) { changed(below); return; }
         // A coating below one full liquid pixel leaves the entire gas face
         // accessible. Only a full parcel may displace the gas of this site.
@@ -536,6 +586,8 @@ class WaterCycle {
         cells_[water] = cells_[gas];
         cells_[gas] = {};
         swapWater(water, outlet);
+        changed(water);
+        if (outlet != gas) changed(outlet);
         changed(gas);
     }
 
@@ -582,6 +634,48 @@ class WaterCycle {
             for (int x = x0; x < x1; ++x, ++k) if (mayChange(k, open_ && !y)) return false;
         }
         return true;
+    }
+
+    template<class Row, class Changed>
+    void denseRows(int first, unsigned step, const Row& row, PhaseFlux& phase, const Changed& changed) {
+        const auto serial = [&](int y) {
+            row(0, g_.w, y, ((step / Period) + y) & 1, false, phase, pressedBubbles_, changed);
+        };
+#ifdef _OPENMP
+        // The reservoir and its gross boundary ledger belong to the top row.
+        if (open_ && first == 0) { serial(0); first += Period; }
+        if (first >= g_.h) return;
+        const int rows = 1 + (g_.h - 1 - first) / Period;
+        constexpr int RowsPerGroup = 4;
+        const int groups = (rows + RowsPerGroup - 1) / RowsPerGroup;
+        const int workers = int(std::min<I>({sbx_fils(), groups, I(rows) * g_.w / 4096}));
+        if (workers > 1) {
+            // These rows read and write only y-1..y+1. Local bubble swaps stay
+            // in that strip. Distant outlets are searched after all rows finish.
+            static_assert(Period >= 3, "concurrent climate strips must be disjoint");
+            rowGroups_.resize(groups);
+            #pragma omp parallel for schedule(dynamic, 1) num_threads(workers)
+            for (int group = 0; group < groups; ++group) {
+                auto& result = rowGroups_[group];
+                result.phase = {};
+                result.changed.clear();
+                result.pressed.clear();
+                const int end = std::min(rows, (group + 1) * RowsPerGroup);
+                for (int i = group * RowsPerGroup; i < end; ++i) {
+                    const int y = first + i * Period;
+                    row(0, g_.w, y, ((step / Period) + y) & 1, false, result.phase, result.pressed,
+                        [&](int k) { result.changed.push_back(k); });
+                }
+            }
+            for (const auto& result : rowGroups_) {
+                result.phase.addTo(events_);
+                for (int k : result.changed) changed(k);
+                pressedBubbles_.insert(pressedBubbles_.end(), result.pressed.begin(), result.pressed.end());
+            }
+            return;
+        }
+#endif
+        for (int y = first; y < g_.h; y += Period) serial(y);
     }
 
 public:
@@ -642,9 +736,8 @@ public:
         // A row's four faces, gravity and phase exchanges are visited every
         // four steps. Stagger the rows to bound the work of one native step.
         pressedBubbles_.clear();
-        tiles_.visit(step, Period, [&](int x0, int y0, int x1, int y1) {
-            return quietTile(x0, y0, x1, y1);
-        }, [&](int x0, int x1, int y, bool backwards, bool frontier) {
+        const auto row = [&](int x0, int x1, int y, bool backwards, bool frontier, PhaseFlux& phase,
+                             std::vector<int>& pressed, const auto& notify) {
             const int dx = backwards ? -1 : 1;
             const int side = ClimateTiles::Side;
             const bool edgeRow = y % side < 2 || y % side >= side - 2;
@@ -656,8 +749,8 @@ public:
                     tiles_.wake(x-2, y-2, x+2, y+2);
                 }
                 const unsigned draw = hash32(salt ^ unsigned(k));
-                if (backwards ? x > 0 : x + 1 < g_.w) face(k, k + dx, draw);
-                if (y + 1 < g_.h) face(k, k + g_.ligne, draw >> 8);
+                if (backwards ? x > 0 : x + 1 < g_.w) face(k, k + dx, draw, 0);
+                if (y + 1 < g_.h) face(k, k + g_.ligne, draw >> 8, 1);
                 if (g_.c[k] != AIR) continue;
                 if (open_ && !y) boundary(k, draw);
                 const bool openAir = g_.c[k-1] == AIR && g_.c[k+1] == AIR &&
@@ -665,20 +758,29 @@ public:
                 if (!openAir) {
                     const int support = filmSurface(k);
                     for (const int d : {g_.ligne, dx, -dx, -g_.ligne})
-                        interfaces(k, k + d, support, step / Period, changed);
-                    if (support == k) evaporateFilm(k, k, saturation(temperature(k)));
+                        interfaces(k, k + d, support, step / Period, phase, notify);
+                    if (support == k) evaporateFilm(k, k, saturation(temperature(k)), phase);
                 } else if (cells_[k].film) {
-                    evaporateFilm(k, k, saturation(temperature(k)));
+                    evaporateFilm(k, k, saturation(temperature(k)), phase);
                 }
-                cloud(k);
-                if (cells_[k].drops >= RainSize || cells_[k].film) runoff(k, changed);
+                cloud(k, phase);
+                if (cells_[k].drops >= RainSize || cells_[k].film) runoff(k, phase, notify);
                 if (openAir || !isolatedGas(k)) continue;
                 const int above = k - g_.ligne;
-                if (g_.c[above] == EAU) shiftBubble(k, above, k, swapWater, changed);
+                if (g_.c[above] == EAU) shiftBubble(k, above, k, swapWater, notify);
                 else if (pressedBySand(k))
-                    pressedBubbles_.push_back(k);
+                    pressed.push_back(k);
             }
+        };
+        PhaseFlux phase;
+        tiles_.visit(step, Period, [&](int x0, int y0, int x1, int y1) {
+            return quietTile(x0, y0, x1, y1);
+        }, [&](int x0, int x1, int y, bool backwards, bool frontier) {
+            row(x0, x1, y, backwards, frontier, phase, pressedBubbles_, changed);
+        }, [&](int first) {
+            denseRows(first, step, row, phase, changed);
         });
+        phase.addTo(events_);
         // Finish each search that starts, then rotate priority if a large
         // basin used the pass's exploration budget. Ordinary block
         // permutations never search a basin.
