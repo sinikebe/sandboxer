@@ -1148,39 +1148,99 @@ public:
             cells_[from] = {};
         }
     }
-    // A moving body can initially vent many gas parcels into one pixel.
-    // Distribute the resulting overpressure within the *final* air pocket.
-    // A closed piston still compresses its own chamber. There is no prescribed
-    // change of humidity, and a sealed wall never conducts this flux.
-    void spreadBodyGas(int source) {
-        auto& gas = cells_[source];
-        constexpr int Trigger = 2 * DryAir, Target = DryAir + DryAir / 2;
-        if (gas.dry <= Trigger || g_.c[source] != AIR) return;
-        const I dry = gas.dry, vapor = gas.vapor, mist = gas.kinetic ? 0 : gas.drops;
-        I used = 0, movedVapor = 0, movedMist = 0;
-        if (++visit_ == 0) { std::fill(seen_.begin(), seen_.end(), 0); ++visit_; }
-        queue_.assign(1, source);
-        seen_[source] = visit_;
-        constexpr std::size_t SearchLimit = 16384;
-        for (std::size_t i = 0; i < queue_.size() && i < SearchLimit && gas.dry > Target; ++i) {
-            for (int d : {1, -1, g_.ligne, -g_.ligne}) {
-                const int dest = queue_[i] + d;
-                if (g_.c[dest] != AIR || seen_[dest] == visit_) continue;
-                seen_[dest] = visit_;
-                queue_.push_back(dest);
-                const I n = std::min<I>(gas.dry - Target, Target - cells_[dest].dry);
-                if (n <= 0) continue;
-                const I shareVapor = zoneShare(vapor, used + n, dry);
-                const I shareMist = zoneShare(mist, used + n, dry);
-                if (!move(source, dest, {n, shareVapor - movedVapor, shareMist - movedMist, 0},
-                          source / g_.ligne - dest / g_.ligne, Motion::Passive)) continue;
-                used += n; movedVapor = shareVapor; movedMist = shareMist;
+private:
+    std::vector<int> pressureRoots_, pressureDonors_, pressureSpace_, pressureTileIds_;
+    std::vector<std::uint8_t> pressureTiles_;
+    int pressureVisits_ = 0;
+    enum { GasTarget = DryAir + DryAir / 2, GasTrigger = 2 * DryAir };
+
+    void markPressureArea(int source, int columns, int rows) {
+        const int tx = (source % g_.ligne - 1) / ClimateTiles::Side;
+        const int ty = (source / g_.ligne - 1) / ClimateTiles::Side;
+        // A three-tile margin bounds the cost around a moving silhouette.
+        constexpr int Margin = 3;
+        for (int y = std::max(0, ty - Margin); y <= std::min(rows - 1, ty + Margin); ++y)
+            for (int x = std::max(0, tx - Margin); x <= std::min(columns - 1, tx + Margin); ++x) {
+                const int id = y * columns + x;
+                if (!pressureTiles_[id]) { pressureTiles_[id] = 1; pressureTileIds_.push_back(id); }
+            }
+    }
+
+    void distributePressure() {
+        std::size_t next = 0;
+        for (const int source : pressureDonors_) {
+            auto& gas = cells_[source];
+            const I dry = gas.dry, vapor = gas.vapor, mist = gas.kinetic ? 0 : gas.drops;
+            I sent = 0, sentVapor = 0, sentMist = 0;
+            while (next < pressureSpace_.size() && gas.dry > GasTarget) {
+                const int dest = pressureSpace_[next];
+                const I n = std::min<I>(gas.dry - GasTarget, GasTarget - cells_[dest].dry);
+                const I v = zoneShare(vapor, sent + n, dry), m = zoneShare(mist, sent + n, dry);
+                // The body's pressure supplies the vertical transport work.
+                // A sealed piston cannot use the receivers on its far side.
+                move(source, dest, {n, v - sentVapor, m - sentMist, 0},
+                     source / g_.ligne - dest / g_.ligne, Motion::Imposed);
+                sent += n; sentVapor = v; sentMist = m;
                 wake(dest);
-                if (gas.dry <= Target) break;
+                if (cells_[dest].dry == GasTarget) ++next;
             }
         }
     }
 
+    void spreadBodyGas() {
+        // Share the search across all outlets of the accepted pose. Gas can
+        // spread only through face-connected final AIR. Every such pixel in
+        // the search area enters the queue at most once for this placement.
+        pressureVisits_ = 0;
+        pressureRoots_.clear();
+        if (visit_ >= UINT32_MAX - 2) { std::fill(seen_.begin(), seen_.end(), 0); visit_ = 0; }
+        const unsigned sourceMark = ++visit_, visited = ++visit_;
+        for (const auto& [from, dest] : ventRoutes_) {
+            if (from == dest || dest == Outside || g_.c[dest] != AIR || cells_[dest].dry <= GasTrigger ||
+                seen_[dest] == sourceMark) continue;
+            pressureRoots_.push_back(dest);
+            seen_[dest] = sourceMark;
+        }
+        if (pressureRoots_.empty()) return;
+        const int columns = (g_.w + ClimateTiles::Side - 1) / ClimateTiles::Side;
+        const int rows = (g_.h + ClimateTiles::Side - 1) / ClimateTiles::Side;
+        pressureTiles_.resize(columns * rows);
+        for (int source : pressureRoots_) markPressureArea(source, columns, rows);
+        std::size_t remaining = pressureRoots_.size();
+        for (int source : pressureRoots_) {
+            if (seen_[source] == visited) continue;
+            queue_.clear(); pressureSpace_.clear(); pressureDonors_.clear();
+            I demand = 0, space = 0;
+            auto add = [&](int k) {
+                if (seen_[k] == sourceMark) {
+                    pressureDonors_.push_back(k); demand += cells_[k].dry - GasTarget;
+                } else if (cells_[k].dry < GasTarget) {
+                    pressureSpace_.push_back(k); space += GasTarget - cells_[k].dry;
+                }
+                seen_[k] = visited;
+                queue_.push_back(k);
+            };
+            add(source);
+            for (std::size_t i = 0; i < queue_.size(); ++i) {
+                if (pressureDonors_.size() == remaining && space >= demand) break;
+                for (int d : {1, -1, g_.ligne, -g_.ligne}) {
+                    const int j = queue_[i] + d;
+                    if (g_.c[j] != AIR || seen_[j] == visited) continue;
+                    const int tx = (j % g_.ligne - 1) / ClimateTiles::Side;
+                    const int ty = (j / g_.ligne - 1) / ClimateTiles::Side;
+                    if (pressureTiles_[ty * columns + tx]) add(j);
+                }
+            }
+            pressureVisits_ += int(queue_.size());
+            distributePressure();
+            remaining -= pressureDonors_.size();
+        }
+        for (int id : pressureTileIds_) pressureTiles_[id] = 0;
+        pressureTileIds_.clear();
+    }
+
+public:
+    int pressureVisits() const { return pressureVisits_; }
     void finishBodyGas() {
         for (std::size_t i = 0; i < ventRoutes_.size(); ++i) {
             if (ventRoutes_[i].second == Outside) continue;
@@ -1190,10 +1250,7 @@ public:
             b.dry += a.dry; b.vapor += a.vapor; b.drops += a.drops; b.film += a.film;
             b.heat += a.heat; b.kinetic += a.kinetic;
         }
-        if (zoneSide_) {
-            for (const auto& route : ventRoutes_)
-                if (route.second != Outside && route.first != route.second) spreadBodyGas(route.second);
-        }
+        if (zoneSide_) spreadBodyGas();
     }
     bool brush(int k, int material, int t) {
         if (!ventSpace(k, Motion::Imposed)) return false;

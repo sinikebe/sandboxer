@@ -714,6 +714,31 @@ void visitesDerniereBande() {
     verifier(std::strstr(stats, "CLIMAT 272/272") != nullptr, "union des tuiles contrôlées et parcourues");
 }
 
+void pistonLarge(int mode) {
+    for (int w : {64, 128, 256, 512}) {
+        Enceinte caisse(w,32);
+        std::fill(caisse.vapeur.begin(), caisse.vapeur.end(), 4);
+        Monde monde(caisse, SBX_WATER_CYCLE, mode);
+        std::vector<sbx_span> plaque;
+        for (int y = 0; y < 21; ++y) plaque.push_back({y,0,w,SBX_SPAN_MOVING});
+        verifier(moteur.occupy(monde.monde.get(), plaque.data(), int(plaque.size())),
+                 "première pose du piston large refusée");
+        auto visites = [&] {
+            char texte[160]{};
+            moteur.statistics(monde.monde.get(), texte, sizeof texte);
+            const auto* detente = std::strstr(texte, "DETENTE ");
+            int n = -1;
+            verifier(detente && std::sscanf(detente, "DETENTE %d", &n) == 1, "compteur de détente absent");
+            return n;
+        };
+        verifier(visites() > 0 && visites() <= 11 * w, "détente répétée dans une même poche comprimée");
+        for (auto& ligne : plaque) ++ligne.y;
+        verifier(moteur.occupy(monde.monde.get(), plaque.data(), int(plaque.size())), "translation du piston large refusée");
+        verifier(visites() <= 10 * w, "le piston a exploré sa face arrière ou revisité une case");
+        monde.bilan();
+    }
+}
+
 void melangeZonal(int mode) {
     // Une paroi d'un pixel se trouve à l'intérieur des deux partitions.
     // Deux cases en contact diagonal restent dans deux poches distinctes.
@@ -756,7 +781,7 @@ void melangeZonal(int mode) {
     for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x)
         verifier(tiede.local(x,y).temperature == 200, "un mélange homogène a créé un gradient thermique");
 
-    piston(false, mode); piston(true, mode);
+    piston(false, mode); piston(true, mode); pistonLarge(mode);
     Enceinte brouillard(27, 21);
     std::fill(brouillard.vapeur.begin(), brouillard.vapeur.end(), 96);
     Monde ciel(brouillard, SBX_WATER_CYCLE, mode);

@@ -375,6 +375,10 @@ public:
         if (cycle_.active()) {
             std::snprintf(morceau, sizeof morceau, "  CLIMAT %d/%d", cycle_.visitedTiles(), cycle_.totalTiles());
             t += morceau;
+            if (climat_) {
+                std::snprintf(morceau, sizeof morceau, "  DETENTE %d", cycle_.pressureVisits());
+                t += morceau;
+            }
         }
         std::snprintf(texte, std::size_t(taille), "%s", t.c_str());
     }
