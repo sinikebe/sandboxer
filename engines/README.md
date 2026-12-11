@@ -84,7 +84,7 @@ sbx_multiscale_read_region(world, camera.x, camera.y, 1920, 1080, pixels);
 - Même résultat quel que soit le nombre de fils.
 - Aucune fonction ne lève d’exception. Si la mémoire manque pendant un pas, le monde peut avoir perdu de la matière : le détruire.
 
-Première tranche : la zone fine n’a ni les passes de surface et de flux du principal, ni état local, ni cycle de l’eau, ni corps. Loin de la zone, l’eau ne remonte pas dans un siphon. Ce moteur n’est pas encore proposé dans l’application de test ; ses essais sont dans `application/essais/multi_echelle.cpp` (`essai-multi-echelle --banc` pour les mesures).
+Première tranche : la zone fine n’a ni les passes de surface et de flux du principal, ni état local, ni cycle de l’eau, ni corps. Loin de la zone, l’eau ne remonte pas dans un siphon. Une région hors zone qui se vide dans la zone fine par une ouverture étroite le fait lentement en fin de vidange, de l’ordre d’un pixel par pas. Ce moteur n’est pas encore proposé dans l’application de test ; ses essais sont dans `application/essais/multi_echelle.cpp` (`essai-multi-echelle --banc` pour les mesures).
 
 ## Construire
 

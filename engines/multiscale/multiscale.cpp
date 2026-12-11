@@ -427,6 +427,7 @@ private:
     void makeCoarse(int i) {
         Region& r = regions_[i];
         if (r.kind == K_COARSE || r.kind == K_FINE) return;
+        if (decoded_ == i) decoded_ = -1;
         std::uint8_t px[PIXELS];
         materialize(r, px);
         coarsen(i, px);
@@ -744,9 +745,60 @@ private:
         const Region& r = regions_[regionOfCell(gx, gy)];
         return r.kind == K_FINE ? r.calm >= CALM_LIMIT : r.kind != K_COARSE;
     }
-    // Is the pair left to another level? Two fine cells follow the pixel rule.
+    // Exact pixels kept outside the fine zone (frozen or uniform).
+    bool storedCell(int gx, int gy) const {
+        if (!validCell(gx, gy)) return false;
+        const std::uint8_t kind = regions_[regionOfCell(gx, gy)].kind;
+        return kind == K_FROZEN || kind == K_UNIFORM;
+    }
+
+    // Pixel at storage coordinates, for regions that hold exact pixels. The
+    // last frozen region read stays decoded.
+    std::uint8_t pixelAt(int sx, int sy) const {
+        if (sx < 0 || sy < 0 || sx >= nx_ * REGION || sy >= ny_ * REGION) return ROCK;
+        const int i = (sy / REGION) * nx_ + sx / REGION;
+        const Region& r = regions_[i];
+        if (r.kind == K_UNIFORM) return r.uniform;
+        if (r.kind == K_FINE) return r.pixels[(sy % REGION) * REGION + sx % REGION];
+        if (r.kind != K_FROZEN) return ROCK;
+        if (decoded_ != i) {
+            if (!decodedPixels_) decodedPixels_.reset(new std::uint8_t[PIXELS]);
+            decodeRuns(r.runs, decodedPixels_.get());
+            decoded_ = i;
+        }
+        return decodedPixels_[(sy % REGION) * REGION + sx % REGION];
+    }
+
+    // Can a pixel move vertically in a block shared by two cells that both
+    // hold exact pixels?
+    bool unsettledBetween(int ax, int ay, int bx, int by) const {
+        const int x0 = std::min(ax, bx) * CELL - 1, x1 = std::max(ax, bx) * CELL + CELL - 1;
+        const int y0 = std::min(ay, by) * CELL - 1, y1 = std::max(ay, by) * CELL + CELL - 1;
+        const auto touches = [](int block, int cell) { return block + 1 >= cell * CELL && block < cell * CELL + CELL; };
+        for (int y = y0; y <= y1; ++y) {
+            if (!((touches(y, ay) && touches(y, by)))) continue;
+            for (int x = x0; x <= x1; ++x) {
+                if (!(touches(x, ax) && touches(x, bx))) continue;
+                // A block that lies inside one cell is not shared.
+                const bool inA = x >= ax * CELL && x + 1 < ax * CELL + CELL && y >= ay * CELL && y + 1 < ay * CELL + CELL;
+                const bool inB = x >= bx * CELL && x + 1 < bx * CELL + CELL && y >= by * CELL && y + 1 < by * CELL + CELL;
+                if (inA || inB) continue;
+                if (UNSETTLED[pixelAt(x, y) | pixelAt(x + 1, y) << 2 | pixelAt(x, y + 1) << 4 | pixelAt(x + 1, y + 1) << 6]) return true;
+            }
+        }
+        return false;
+    }
+
+    // Is the pair left alone? Two fine cells follow the pixel rule. Two cells
+    // at rest exchange nothing. Between stored pixels and a fine cell, where
+    // both sides are exact, amounts only move if the pixels at their common
+    // border can: sand at rest on a ledge must not leave it because the cell
+    // under it has room.
     bool skipPair(int ax, int ay, int bx, int by) const {
-        return (fineCell(ax, ay) && fineCell(bx, by)) || (restingCell(ax, ay) && restingCell(bx, by));
+        const bool aFine = fineCell(ax, ay), bFine = fineCell(bx, by);
+        if ((aFine && bFine) || (restingCell(ax, ay) && restingCell(bx, by))) return true;
+        if ((aFine && storedCell(bx, by)) || (bFine && storedCell(ax, ay))) return !unsettledBetween(ax, ay, bx, by);
+        return false;
     }
 
     Info info(int gx, int gy) const {
@@ -942,6 +994,7 @@ private:
     }
 
     void coarseUpdate() {
+        decoded_ = -1; // levels may have changed since the last update
         std::vector<int> list;
         list.swap(coarseList_);
         // Bottom rows first, so that a column falls together; the order is
@@ -1000,6 +1053,8 @@ private:
     int focusMode_ = FOCUS_ALL;
     bool sleep_ = true, focusDirty_ = true;
     int lastFine_ = 0, lastCoarse_ = 0;
+    mutable int decoded_ = -1; // frozen region held in decodedPixels_
+    mutable std::unique_ptr<std::uint8_t[]> decodedPixels_;
 };
 
 // ---- settings ----

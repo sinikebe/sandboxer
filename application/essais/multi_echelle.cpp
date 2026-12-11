@@ -396,6 +396,30 @@ void essaiBords() {
         VERIFIER(compter(g, WATER) == compter(t.m, WATER), "conservation");
         E->world_destroy(monde);
     }
+    { // sable au repos sur une corniche gelée, au-dessus d'une zone fine active (revue du commit ce201a2)
+        const int w = 190, h = 318;
+        Tableau t{w, std::vector<std::uint8_t>(std::size_t(w) * h, AIR)};
+        for (int x = 0; x < w; ++x) {
+            t.m[std::size_t(h - 1) * w + x] = ROCK;
+            if (x < 19 || x > 22) t.m[std::size_t(190) * w + x] = ROCK; // plancher percé
+        }
+        for (int x = 15; x < 18; ++x) t.m[std::size_t(189) * w + x] = SAND; // trois grains posés près du trou
+        for (int y = 200; y < 210; ++y)
+            for (int x = 60; x < 70; ++x) t.m[std::size_t(y) * w + x] = SAND; // bloc qui tombe dans la zone fine
+        const sbx_focus f{0, 255, w, h - 255};
+        sbx_world* monde = sbx_multiscale_world_create(w, h, 1, Tableau::source, &t, &f, 1, nullptr);
+        repos(monde, 20000);
+        std::vector<std::uint8_t> g(t.m.size());
+        E->read_materials(monde, g.data());
+        int poses = 0;
+        for (int x = 15; x < 18; ++x) poses += g[std::size_t(189) * w + x] == SAND;
+        sbx_multiscale_stats s{};
+        sbx_multiscale_statistics(monde, &s);
+        VERIFIER(poses == 3, "%d grains sur 3 sont restes sur la corniche", poses);
+        VERIFIER(s.coarse == 0, "%lld regions passees en mailles", (long long)s.coarse);
+        VERIFIER(suspendus(g, w, h) == 0, "%d pixels suspendus", suspendus(g, w, h));
+        E->world_destroy(monde);
+    }
     // Arguments hors limites : un refus, pas un arrêt du programme.
     Tableau vide{1, {AIR}};
     VERIFIER(!sbx_multiscale_world_create(2147483647, 1, 1, Tableau::source, &vide, nullptr, 0, nullptr), "largeur hors limite acceptee");
