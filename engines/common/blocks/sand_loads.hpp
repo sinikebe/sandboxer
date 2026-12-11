@@ -22,6 +22,8 @@ class SandLoads {
     enum { Reach = 8, MaxPacking = 4, DryMass = 128, Gravity = 4, DryWeight = Gravity * DryMass };
     std::vector<Grain> grains_;
     SbxEnergieAppui energy_{};
+    using Work = StateVector<SbxEnergieAppui, &SbxEnergieAppui::external_work,
+                             &SbxEnergieAppui::potential, &SbxEnergieAppui::thermal>;
 
     static bool fluid(int material) { return material == AIR || material == EAU; }
 
@@ -52,8 +54,8 @@ class SandLoads {
         return best;
     }
 
-    template<class Changed, class Swap, class Heat, class MakeRoom>
-    void indent(grille& g, std::uint32_t* state, WetSand& water, int x, const SbxAppuiSable& foot,
+    template<bool VectorTransfers, class Changed, class Swap, class Heat, class MakeRoom>
+    void indent(grille& g, std::uint32_t* state, WetSandModel<VectorTransfers>& water, int x, const SbxAppuiSable& foot,
                 const Changed& changed, const Swap& move, const Heat& heat, const MakeRoom& makeRoom) {
         const int k = (foot.y + 1) * g.ligne + x + 1;
         const int bearing = g.c[k + g.ligne] == SABLE ? k + g.ligne : k;
@@ -92,9 +94,13 @@ class SandLoads {
             support.packing = static_cast<unsigned char>(packing + 1);
             support.heat += work - potential;
             heat(bearing, before, support.heat);
-            energy_.thermal += support.heat - before;
-            energy_.external_work += work;
-            energy_.potential += potential;
+            if constexpr (VectorTransfers) {
+                Work{{work, double(potential), support.heat - before}}.addTo(energy_);
+            } else {
+                energy_.thermal += support.heat - before;
+                energy_.external_work += work;
+                energy_.potential += potential;
+            }
 
             // Pull the vacancy back towards the foot, swapping neighbours at
             // each face. Water in the receiving cell follows the reverse path.
@@ -124,8 +130,8 @@ public:
     const SbxEnergieAppui& energy() const { return energy_; }
     double grainHeat(int k) const { return active() ? grains_[k].heat : 0.; }
 
-    template<class Body, class Changed, class Swap, class Heat, class MakeRoom>
-    int apply(grille& g, std::uint32_t* state, WetSand& water, const SbxAppuiSable* feet, int count,
+    template<bool VectorTransfers, class Body, class Changed, class Swap, class Heat, class MakeRoom>
+    int apply(grille& g, std::uint32_t* state, WetSandModel<VectorTransfers>& water, const SbxAppuiSable* feet, int count,
               const Body& occupied, const Changed& changed, const Swap& move, const Heat& heat, const MakeRoom& makeRoom) {
         if (!active() || !feet) return 0;
         int accepted = 0;
@@ -151,8 +157,8 @@ public:
         return accepted;
     }
 
-    template<class Body, class Changed>
-    int apply(grille& g, std::uint32_t* state, WetSand& water, const SbxAppuiSable* feet, int count,
+    template<bool VectorTransfers, class Body, class Changed>
+    int apply(grille& g, std::uint32_t* state, WetSandModel<VectorTransfers>& water, const SbxAppuiSable* feet, int count,
               const Body& occupied, const Changed& changed) {
         return apply(g, state, water, feet, count, occupied, changed,
                      [](int, int) {}, [](int, double, double) {}, [](int) { return true; });

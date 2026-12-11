@@ -159,13 +159,17 @@ InfoVersion infoVersion() { return {SBX_BUILD, SBX_BRANCHE, SBX_COMMIT, SBX_PLAT
 
 Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
     if (p_.echelleCycle) {
-        Configuration principal;
-        if (!lireConfiguration("principal", principal)) return;
+        std::vector<Configuration> configs;
+        for (const auto& c : matrice())
+            if (!std::strcmp(c.moteur->id, "principal")) configs.push_back(c);
         for (int hauteur : {192, 768, 3072}) {
             for (const auto& scene : scenesClimat()) {
                 const auto nom = std::string(scene.id) + " (192x" + std::to_string(hauteur) + ")";
-                attendus_.push_back(cle(principal.id(), nom, SBX_CYCLE_EAU));
-                taches_.push_back({principal, &scene, SBX_CYCLE_EAU, 192, hauteur, nom});
+                for (const auto& c : configs) {
+                    attendus_.push_back(cle(c.id(), nom, SBX_CYCLE_EAU));
+                    taches_.push_back({c, &scene, SBX_CYCLE_EAU, 192, hauteur, nom});
+                }
+                std::reverse(configs.begin(), configs.end());
             }
         }
         return;
@@ -187,13 +191,17 @@ Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
                 }
         }
     }
-    for (const auto& c : configs)
-        for (const auto& id : p_.scenes)
-            for (unsigned interaction : p_.interactions) {
+    for (const auto& id : p_.scenes)
+        for (unsigned interaction : p_.interactions) {
+            for (const auto& c : configs) {
                 attendus_.push_back(cle(c.id(), id, interaction));
                 if (auto* s = trouverSceneBanc(id)) taches_.push_back({c, s, interaction, p_.largeur, p_.hauteur, id});
                 else resultats_.push_back(ligne(c.id(), c.reglages(), id, interaction, "SCENE INCONNUE"));
             }
+            // In a default A/B run each pair sees the same workload; alternate
+            // which path runs first to distribute warm-up and thermal drift.
+            if (p_.moteurs.empty()) std::reverse(configs.begin(), configs.end());
+        }
 }
 
 std::vector<std::string> Banc::manquants() const {
@@ -351,7 +359,7 @@ void Banc::terminer() {
     if (p_.echelleCycle && r.tuilesTotales <= 0) { r.ok = false; noter("COMPTE DES TUILES INDISPONIBLE"); }
     if (p_.echelleCycle && std::string(t.scene->id) == "bassin-local") {
         const auto temoin = std::find_if(resultats_.begin(), resultats_.end(), [&](const ResultatBanc& autre) {
-            return autre.scene == "bassin-local (192x192)";
+            return autre.moteur == r.moteur && autre.scene == "bassin-local (192x192)";
         });
         if (temoin != resultats_.end() && (!temoin->ok || !memeEvolution(r, *temoin))) {
             r.ok = false;

@@ -16,9 +16,10 @@ namespace sbx::principal {
 
 // One resolved gas volume is one AIR pixel. Liquid in contact with a wall
 // sits on the air side of the face, so films on opposite sides never meet.
+template<bool VectorTransfers>
 class WaterCycle {
     using I = std::int64_t;
-    using WetSand = blocks::WetSand;
+    using WetSand = blocks::WetSandModel<VectorTransfers>;
     enum { Full = WetSand::Full, Pores = WetSand::Capacity, G = WetSand::Gravity,
            Latent = 480, DryAir = 64, RainSize = 4, Period = 4, AbsoluteZero = -2732 };
     struct Cell {
@@ -28,6 +29,8 @@ class WaterCycle {
         I mobile() const { return dry + vapor + drops + film; }
         I water() const { return vapor + drops + film; }
     };
+    using Mobile = StateVector<Cell, &Cell::heat, &Cell::kinetic, &Cell::dry, &Cell::vapor, &Cell::drops, &Cell::film>;
+    using Phase = StateVector<Cell, &Cell::heat, &Cell::kinetic, &Cell::vapor, &Cell::drops>;
     struct Packet {
         I dry = 0, vapor = 0, drops = 0, film = 0;
         I water() const { return vapor + drops + film; }
@@ -172,10 +175,14 @@ class WaterCycle {
             if (fromHeat > available(from) - carried) return false;
         }
         if (p.film && !b.film) b.filmFace = a.filmFace;
-        a.heat -= sensible; a.kinetic -= kin;
-        a.dry -= p.dry; a.vapor -= p.vapor; a.drops -= p.drops; a.film -= p.film;
-        b.heat += sensible; b.kinetic += kin;
-        b.dry += p.dry; b.vapor += p.vapor; b.drops += p.drops; b.film += p.film;
+        if constexpr (VectorTransfers) {
+            Mobile{{sensible, kin, p.dry, p.vapor, p.drops, p.film}}.transfer(a, b);
+        } else {
+            a.heat -= sensible; a.kinetic -= kin;
+            a.dry -= p.dry; a.vapor -= p.vapor; a.drops -= p.drops; a.film -= p.film;
+            b.heat += sensible; b.kinetic += kin;
+            b.dry += p.dry; b.vapor += p.vapor; b.drops += p.drops; b.film += p.film;
+        }
         if (mode == Motion::Imposed) {
             events_.external_work += du;
         } else if (mode == Motion::Falling) {
@@ -221,8 +228,12 @@ class WaterCycle {
         events_.external_work += work;
         events_.boundary_air_out += p.dry; events_.boundary_water_out += p.water();
         events_.boundary_energy_out += h - AbsoluteZero * mass + ke + Latent * p.vapor + height(k) * p.water() + work;
-        a.dry -= p.dry; a.vapor -= p.vapor; a.drops -= p.drops; a.film -= p.film;
-        a.heat -= h; a.kinetic -= ke;
+        if constexpr (VectorTransfers) {
+            Mobile{{h, ke, p.dry, p.vapor, p.drops, p.film}}.takeFrom(a);
+        } else {
+            a.dry -= p.dry; a.vapor -= p.vapor; a.drops -= p.drops; a.film -= p.film;
+            a.heat -= h; a.kinetic -= ke;
+        }
         return true;
     }
 
@@ -452,16 +463,24 @@ class WaterCycle {
         const int eq = saturation(temperatureWord(quotient(a.heat, mass)));
         if (a.vapor > eq) {
             const I q = std::min<I>(8, (a.vapor - eq + 1) / 2);
-            a.vapor -= q; a.drops += q; a.heat += q * Latent;
+            if constexpr (VectorTransfers) {
+                Phase{{q * Latent, 0, -q, q}}.addTo(a);
+            } else {
+                a.vapor -= q; a.drops += q; a.heat += q * Latent;
+            }
             phase.condensed += q;
         } else if (a.vapor < eq && a.drops) {
             const I reserve = std::max<I>(0, a.heat - AbsoluteZero * mass);
             const I limit = std::min<I>({eq - a.vapor, 1 + (eq - a.vapor) / 16, reserve / Latent});
             const I fromDrops = std::min(limit, a.drops);
             const I ke = share(a.kinetic, fromDrops, a.drops);
-            a.kinetic -= ke; a.drops -= fromDrops;
-            a.vapor += fromDrops;
-            a.heat += ke - Latent * fromDrops;
+            if constexpr (VectorTransfers) {
+                Phase{{ke - Latent * fromDrops, -ke, fromDrops, -fromDrops}}.addTo(a);
+            } else {
+                a.kinetic -= ke; a.drops -= fromDrops;
+                a.vapor += fromDrops;
+                a.heat += ke - Latent * fromDrops;
+            }
             phase.evaporated_drops += fromDrops;
         }
         if (a.drops < RainSize && a.kinetic) {
@@ -955,8 +974,12 @@ public:
             const auto& a = bodyGas_[i];
             auto& b = cells_[ventRoutes_[i].second];
             if (a.film && !b.film) b.filmFace = a.filmFace;
-            b.dry += a.dry; b.vapor += a.vapor; b.drops += a.drops; b.film += a.film;
-            b.heat += a.heat; b.kinetic += a.kinetic;
+            if constexpr (VectorTransfers) {
+                Mobile::read(a).addTo(b);
+            } else {
+                b.dry += a.dry; b.vapor += a.vapor; b.drops += a.drops; b.film += a.film;
+                b.heat += a.heat; b.kinetic += a.kinetic;
+            }
         }
     }
     bool brush(int k, int material, int t) {

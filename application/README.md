@@ -34,9 +34,10 @@ Activer **Cycle eau (C)** sur Confluence. Zoomer sur la rive gauche pour suivre 
 - Cliquer ou glisser dans la vue dépose le matériau choisi. La molette règle le zoom. Espace met en pause et N avance d’un pas.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- **Mesurer** rejoue Confluence avec les huit combinaisons des trois réglages, témoin compris, quelle que soit la scène ou la sélection affichée. Le rapport est copié dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. En cas d’échec, le rapport indique les lignes concernées.
+- Le réglage **Transferts** compare les calculs scalaires et les vecteurs de quantités sur le même moteur. Le changer recharge la scène. Les deux modes utilisent les mêmes lois de transport, de mouillage et de changement de phase. Le mode scalaire est sélectionné au démarrage.
+- **Mesurer** rejoue les huit combinaisons d’interactions de Confluence dans les deux modes, soit 16 lignes. Les deux mesures de chaque combinaison se suivent et l’ordre des modes alterne. Le rapport est copié dans le presse-papiers. En ligne de commande, `sandboxer-banc --largeur 960 --hauteur 540 --graine 1 --fils 4 --echauffement 100 --mesures 300` reproduit le banc à quatre fils. Le paramètre `--moteurs principal:transferts=vecteurs` sélectionne seulement les vecteurs. En cas d’échec, le rapport indique les lignes concernées.
 
-Le bouton **Banc climat** mesure le cycle de l’eau seul en air sec, dans un petit bassin qui s’évapore et sous une pluie généralisée. Il conserve la largeur de 192 pixels et porte la hauteur de 192 à 768 puis 3 072 pixels. Le bassin garde ainsi les mêmes voisins et les mêmes tirages. Le rapport donne le p95, la moyenne des tuiles dont le moteur vérifie l’équilibre ou calcule les échanges à chaque pas et la mémoire résidente de tout le processus sur Android, Linux et Windows. Une empreinte du climat dans la fenêtre de 128 × 128 pixels autour du bassin et les bilans vérifient que le bassin évolue de la même façon. La commande `sandboxer-banc --echelle-cycle --fils 1 --echauffement 100 --mesures 300` reproduit le protocole sur un fil.
+Le bouton **Banc climat** mesure le cycle de l’eau seul en air sec, dans un petit bassin qui s’évapore et sous une pluie généralisée. Il exécute les neuf essais avec chacun des deux modes de transfert, soit 18 lignes. Il conserve la largeur de 192 pixels et porte la hauteur de 192 à 768 puis 3 072 pixels. Le bassin garde ainsi les mêmes voisins et les mêmes tirages. Le rapport donne le p95, la moyenne des tuiles dont le moteur vérifie l’équilibre ou calcule les échanges à chaque pas et la mémoire résidente de tout le processus sur Android, Linux et Windows. Une empreinte du climat dans la fenêtre de 128 × 128 pixels autour du bassin et les bilans vérifient que le bassin évolue de la même façon. La commande `sandboxer-banc --echelle-cycle --fils 1 --echauffement 100 --mesures 300` reproduit le protocole sur un fil.
 
 Ligne de commande : `sandboxer [--moteur principal] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
@@ -64,7 +65,7 @@ Les APK sont signés par une clé privée gardée dans les secrets de l’intég
 
 ## Banc de mesure
 
-`sandboxer-banc` mesure par défaut les huit combinaisons du moteur principal sur Confluence en 960 × 540, avec la graine 1, 200 pas d’échauffement et 1 000 pas mesurés hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas ainsi que l’empreinte finale de la grille.
+`sandboxer-banc` mesure par défaut les huit combinaisons d’interactions de chacun des deux modes de transfert sur Confluence en 960 × 540, avec la graine 1, 200 pas d’échauffement et 1 000 pas mesurés hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas ainsi que l’empreinte finale de la grille.
 
 ```sh
 sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000] \
@@ -72,7 +73,7 @@ sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1
                [--interactions temoin,cycle-eau,absorption+empreintes+cycle-eau] [--fils N] [--graine 1] [--liste]
 ```
 
-`--liste` affiche le moteur, ses réglages disponibles, les scènes et les noms acceptés par `--interactions`. Sans filtre, la CLI et le bouton produisent les mêmes huit lignes à protocole identique. `--matrice` reste disponible pour les scripts. Le rapport donne l’empreinte, les temps par pas et le nombre de lignes attendues ou manquantes. La CLI renvoie un code d’échec pour une mesure manquante ou en erreur.
+`--liste` affiche le moteur, ses réglages disponibles, les scènes et les noms acceptés par `--interactions`. Sans filtre, la CLI et le bouton produisent les mêmes seize lignes à protocole identique. `--matrice` reste disponible pour les scripts. Le rapport donne l’empreinte, les temps par pas et le nombre de lignes attendues ou manquantes. La CLI renvoie un code d’échec pour une mesure manquante ou en erreur.
 
 L’option `--scenes` remplace la sélection par défaut. Utiliser `--scenes chute,nuage` pour comparer un ancien relevé, `--scenes confluence-temoin,confluence` pour mesurer le coût des trois personnages dans le même décor, ou `--scenes personnages-temoin,personnages` pour le mesurer sur la berge. Pour comparer les anciens relevés, sélectionner aussi `--interactions temoin`.
 

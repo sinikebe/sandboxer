@@ -3,6 +3,7 @@
 #include <cstddef>
 
 #include "sbx_interne.h"
+#include "state_vector.hpp"
 #include "surface.h"
 
 #include <algorithm>
@@ -34,7 +35,8 @@ inline void lowerJetParcels(std::vector<Parcel>& parcels, int water, int destina
 // A free water pixel holds 64 quanta. A sand pixel can bind 16 of them in
 // its pores. Both wet sand and partially filled free pixels keep their exact
 // parcel when a block, a body, a surface pass or the brush moves matter.
-class WetSand {
+template<bool VectorTransfers>
+class WetSandModel {
 public:
     enum { Full = 64, Capacity = 16, Intake = 2, Gravity = 4 };
 private:
@@ -43,6 +45,8 @@ private:
         std::uint8_t amount = 0;
         std::int64_t kinetic = 0; // translational energy of water carried by this grain
     };
+    using Water = StateVector<Parcel, &Parcel::sensible, &Parcel::amount, &Parcel::kinetic>;
+    using Energy = StateVector<Parcel, &Parcel::sensible, &Parcel::kinetic>;
     struct Changes {
         std::int64_t potential = 0, surface = 0, thermal = 0;
     };
@@ -119,12 +123,17 @@ private:
         // Inter-grain redistribution carries its share of any existing
         // motion; neither diagnostic creates nor destroys kinetic energy.
         const auto carried = donor.kinetic ? donor.kinetic * amount / donor.amount : 0;
-        donor.kinetic -= carried;
-        receiver.kinetic += carried;
-        donor.amount -= amount;
-        donor.sensible -= heat;
-        receiver.amount += amount;
-        receiver.sensible += heat - dPotential - dSurface;
+        if constexpr (VectorTransfers) {
+            Water{{heat, amount, carried}}.transfer(donor, receiver);
+            receiver.sensible -= dPotential + dSurface;
+        } else {
+            donor.kinetic -= carried;
+            receiver.kinetic += carried;
+            donor.amount -= amount;
+            donor.sensible -= heat;
+            receiver.amount += amount;
+            receiver.sensible += heat - dPotential - dSurface;
+        }
         changes.potential += dPotential;
         changes.surface += dSurface;
         changes.thermal += donor.sensible + receiver.sensible - before;
@@ -167,17 +176,25 @@ public:
     int amount(int k) const { return parcels_[k].amount; }
     void addHeat(int k, std::int64_t heat) { parcels_[k].sensible += heat; }
     void receive(int k, int q, std::int64_t heat) {
-        parcels_[k].amount += static_cast<std::uint8_t>(q);
-        addHeat(k, heat);
+        if constexpr (VectorTransfers) {
+            Water{{heat, q, 0}}.addTo(parcels_[k]);
+        } else {
+            parcels_[k].amount += static_cast<std::uint8_t>(q);
+            addHeat(k, heat);
+        }
     }
     // The part removed carries both its sensible heat and its share of any
     // motion. Phase exchange thermalizes the latter at the interface.
     std::int64_t withdraw(int k, int q) {
         auto& p = parcels_[k];
         const auto h = p.sensible * q / p.amount, ke = p.kinetic * q / p.amount;
-        p.sensible -= h;
-        p.kinetic -= ke;
-        p.amount -= static_cast<std::uint8_t>(q);
+        if constexpr (VectorTransfers) {
+            Water{{h, q, ke}}.takeFrom(p);
+        } else {
+            p.sensible -= h;
+            p.kinetic -= ke;
+            p.amount -= static_cast<std::uint8_t>(q);
+        }
         return h + ke;
     }
 
@@ -225,10 +242,15 @@ public:
                 while (g.c[below] == SABLE) below += g.ligne;
                 if (g.c[below] != ROCHE) continue;
                 const auto before = p.sensible;
-                p.sensible += p.kinetic;
-                t.kinetic -= p.kinetic;
+                const auto dissipated = p.kinetic;
+                if constexpr (VectorTransfers) {
+                    Energy{{dissipated, -dissipated}}.addTo(p);
+                } else {
+                    p.sensible += dissipated;
+                    p.kinetic = 0;
+                }
+                t.kinetic -= dissipated;
                 t.thermal += p.sensible - before;
-                p.kinetic = 0;
                 changed(i);
             }
             t.arrivals.clear();
@@ -369,5 +391,7 @@ public:
         }
     }
 };
+
+using WetSand = WetSandModel<false>;
 
 } // namespace sbx::blocks

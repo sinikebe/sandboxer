@@ -11,6 +11,7 @@
 
 namespace {
 const sbx_engine& moteur = *sbx_principal_engine();
+int modeTransfert = 0;
 
 void verifier(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -48,8 +49,9 @@ struct Monde {
         const sbx_cycle_setup climat{e.pores.data(), e.vapeur.data(), e.gouttes.data(), e.ouverte,
                                      e.temperatureDehors, e.humiditeDehors};
         const sbx_scene s{w, h, e.mat.data(), e.temperature.data(), nullptr, 1, options, &climat};
-        monde.reset(moteur.world_create(&s, nullptr));
+        monde.reset(moteur.world_create(&s, modeTransfert ? &modeTransfert : nullptr));
         verifier(monde != nullptr, "création du monde");
+        verifier(moteur.setting(monde.get(), 0, -1) == modeTransfert, "réglage de transfert du monde");
         initial = budget();
     }
     sbx_cycle_budget budget() const {
@@ -710,7 +712,9 @@ void visitesDerniereBande() {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "--vecteurs")) modeTransfert = 1;
+    else if (argc != 1) return 2;
     try {
         verifier(moteur.water_cycle_budget && moteur.water_cycle_cell && moteur.water_cycle_add_heat &&
                  moteur.read_cycle_layers, "API du cycle manquante");

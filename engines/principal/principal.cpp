@@ -7,8 +7,8 @@
 // surface (issue #14) et l'eau se met à niveau par bassin (« flux », issue #24).
 //
 // Ce moteur part du cœur de margolus.cpp avec les réglages état, tuiles,
-// surface et flux, et n'a pas de réglage : c'est lui qu'on règle et qu'on
-// accélère désormais, margolus.cpp reste le point de comparaison. Tant que la
+// surface et flux. Le réglage de transfert compare deux écritures du même
+// bilan physique à la création du monde. Tant que la
 // règle n'est pas changée volontairement, il donne la même grille que le
 // préréglage cpp-flux-tuile (vérifié par essais/principal.cpp).
 //
@@ -159,13 +159,18 @@ public:
     virtual SbxEnergieAppui energieAppuis() const = 0;
     virtual void saturations(std::uint8_t* sortie) const = 0;
     virtual void statistique(char* texte, int taille) = 0;
+    virtual int modeTransfert() const = 0;
 };
 
+template<bool Vecteurs>
 class Coeur final : public Monde {
     static constexpr bool Etat = true, Tuiles = true;
+    using CycleEau = sbx::principal::WaterCycle<Vecteurs>;
+    using EauPoreuse = sbx::blocks::WetSandModel<Vecteurs>;
 public:
+    int modeTransfert() const override { return Vecteurs ? 1 : 0; }
     bool initialiser(const SbxScene& s) override {
-        if (!sbx::principal::WaterCycle::validSetup(s)) return false;
+        if (!CycleEau::validSetup(s)) return false;
         const std::size_t n = std::size_t(TAILLE_GRILLE(s.largeur, s.hauteur));
         mem_.resize(n);
         leve_.assign(n, 0);
@@ -434,7 +439,7 @@ private:
             if constexpr (Interactions) {
                 if (eauPoreuse_.active()) echange = eauPoreuse_.exchange(c, Etat ? e : nullptr, k, L, zone);
                 if constexpr (Cycle) if (echange) cycle_.wakeBlock(k);
-                if (echange & sbx::blocks::WetSand::Vacated) vert |= M_VERTICAL;
+                if (echange & EauPoreuse::Vacated) vert |= M_VERTICAL;
             }
             const std::uint32_t s = l0[x] | l0[x + 1] << 2 | l1[x] << 4 | l1[x + 1] << 6;
             if (INERTE[s]) return echange ? 2 : 0;
@@ -793,8 +798,8 @@ private:
     }
 
     grille g_{};
-    sbx::blocks::WetSand eauPoreuse_;
-    sbx::principal::WaterCycle cycle_{g_, eauPoreuse_};
+    EauPoreuse eauPoreuse_;
+    CycleEau cycle_{g_, eauPoreuse_};
     sbx::blocks::SandLoads appuis_;
     std::uint64_t inverseLargeur_ = 0;
     sbx::DeplacementVolume corps_;
@@ -824,14 +829,21 @@ private:
 };
 
 // ---- interface SbxMoteur ----
-const SbxPrereglage PREREGLAGES[] = {{"principal", "MOTEUR PRINCIPAL", nullptr}};
+const char* const TRANSFERTS[] = {"scalaires", "vecteurs"};
+const char* const L_TRANSFERTS[] = {"SCALAIRES", "VECTEURS"};
+const SbxReglage REGLAGES[] = {{"transferts", "TRANSFERTS", 2, TRANSFERTS, L_TRANSFERTS, 0}};
+const int DEFAUT[] = {0};
+const SbxPrereglage PREREGLAGES[] = {{"principal", "MOTEUR PRINCIPAL", DEFAUT}};
 
-void* creer(const SbxScene* s, const int*) {
+void* creer(const SbxScene* s, const int* valeurs) {
+    const int mode = valeurs ? valeurs[0] : DEFAUT[0];
+    if (mode != 0 && mode != 1) return nullptr;
     construireTables();
     if (!tablesValides) return nullptr;
     Monde* m = nullptr;
     try {
-        m = new Coeur;
+        if (mode == 1) m = new Coeur<true>;
+        else m = new Coeur<false>;
         if (m->initialiser(*s)) return m;
     } catch (const std::bad_alloc&) {
     }
@@ -839,6 +851,7 @@ void* creer(const SbxScene* s, const int*) {
     return nullptr;
 }
 void detruire(void* p) { delete static_cast<Monde*>(p); }
+int reglage(void* p, int i, int) { return p && i == 0 ? static_cast<Monde*>(p)->modeTransfert() : -1; }
 void avancer(void* p, int n) { static_cast<Monde*>(p)->avancer(n); }
 void deposer(void* p, int x, int y, int r, int m) { static_cast<Monde*>(p)->deposer(x, y, r, m); }
 void materiaux(void* p, std::uint8_t* o) { static_cast<Monde*>(p)->materiaux(o); }
@@ -893,9 +906,9 @@ void statistique(void* p, char* t, int n) { static_cast<Monde*>(p)->statistique(
 extern "C" const SbxMoteur sbx_moteur_principal = {
     "principal", "PRINCIPAL", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
-    0, nullptr, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
+    1, REGLAGES, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
     "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, tuiles climatiques de 32, visite des lignes actives tous les 4 pas, lignes independantes en parallele si plusieurs fils sont disponibles et la grille entierement active (ou active a 95 % a partir de 256 tuiles)",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, nullptr, masseEau, nullptr, nullptr, remuer, occuper,
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr, remuer, occuper,
     nullptr, nullptr, bilan, saturations, energie, appuyer, energieAppuis, energieTransport,
     bilanCycle, celluleCycle, chaleurCycle, imageCycle
 };

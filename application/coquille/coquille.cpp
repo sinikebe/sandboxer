@@ -480,6 +480,7 @@ void Coquille::disposer(int w, int h) {
     interaction(absorption_, "ABSORPTION (A)", SBX_ABSORPTION);
     interaction(empreintes_, "EMPREINTES (E)", SBX_EMPREINTES);
     interaction(cycle_, "CYCLE EAU (C)", SBX_CYCLE_EAU);
+    bouton(echelleCycle_, "BANC CLIMAT"); placer(echelleCycle_);
     // Rangées 3 et 4 : préréglages du moteur, puis un bouton par réglage (clic : valeur suivante).
     // Dans une petite fenêtre, elles se replient derrière le bouton « REGLAGES »
     // pour laisser la place à la scène.
@@ -494,7 +495,6 @@ void Coquille::disposer(int w, int h) {
         replier_.choisi = deplie;
         placer(replier_);
     }
-    bouton(echelleCycle_, "BANC CLIMAT"); placer(echelleCycle_);
     aLaLigne();
     prereglages_.resize(deplie && m.nb_prereglages > 1 ? std::size_t(m.nb_prereglages) : 0);
     const int prereglage = config_.prereglage();
