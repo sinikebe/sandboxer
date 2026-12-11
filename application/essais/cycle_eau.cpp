@@ -28,6 +28,7 @@ struct Enceinte {
     std::vector<uint8_t> mat, pores;
     std::vector<uint16_t> vapeur, gouttes;
     std::vector<int16_t> temperature;
+    unsigned graine = 1;
     bool ouverte = false;
     int16_t temperatureDehors = 200;
     uint8_t humiditeDehors = 0;
@@ -47,7 +48,7 @@ struct Monde {
     explicit Monde(const Enceinte& e, unsigned options = SBX_WATER_CYCLE, int modeClimat = 0) : w(e.w), h(e.h) {
         const sbx_cycle_setup climat{e.pores.data(), e.vapeur.data(), e.gouttes.data(), e.ouverte,
                                      e.temperatureDehors, e.humiditeDehors};
-        const sbx_scene s{w, h, e.mat.data(), e.temperature.data(), nullptr, 1, options, &climat};
+        const sbx_scene s{w, h, e.mat.data(), e.temperature.data(), nullptr, e.graine, options, &climat};
         monde.reset(moteur.world_create(&s, modeClimat ? &modeClimat : nullptr));
         verifier(monde != nullptr, "création du monde");
         initial = budget();
@@ -321,11 +322,11 @@ void deplacementsEtOutils() {
              !moteur.water_cycle_add_heat(m.monde.get(), e.w, e.h, 1), "position hors de la scène");
 }
 
-void piston(bool miroir) {
+void piston(bool miroir, int mode = 0) {
     Enceinte e(6, 1);
     auto x = [&](int i) { return miroir ? e.w - 1 - i : i; };
     for (int i = 0; i < 3; ++i) e.vapeur[x(i)] = 8;
-    Monde m(e);
+    Monde m(e, SBX_WATER_CYCLE, mode);
     auto placer = [&](int i) {
         const sbx_span corps{0, x(i), x(i) + 1, SBX_SPAN_MOVING};
         return moteur.occupy(m.monde.get(), &corps, 1);
@@ -346,6 +347,11 @@ void piston(bool miroir) {
     verifier(placer(1), "compression de la poche dans sa dernière case");
     verifier(!placer(0) && gaz(0, 1) == gauche && gaz(2, 6) == droite && !m.local(x(1),0).dry_air,
              "la suppression de la dernière poche doit être refusée sans transfert");
+    if (mode) {
+        m.pas(64);
+        verifier(m.budget().condensed > 0 && !gaz(2, 6).second,
+                 "un piston doit condenser l'air humide comprimé dans sa poche étanche");
+    }
     m.bilan();
 }
 
@@ -733,6 +739,24 @@ void melangeZonal(int mode) {
     moteur.read_weather_layers(affiche.monde.get(), air.data(), depots.data(), pluieImage.data());
     verifier(air[fines.i(3,3)] == 6 && !pluieImage[fines.i(3,3)], "la brume dense est affichée comme de la pluie");
 
+    Enceinte colonne(1,8);
+    colonne.graine = 259;
+    std::fill(colonne.vapeur.begin(), colonne.vapeur.end(), 16);
+    std::fill(colonne.gouttes.begin(), colonne.gouttes.end(), 4);
+    Monde emissions(colonne, SBX_WATER_CYCLE, mode);
+    emissions.pas(1); emissions.bilan();
+    verifier(emissions.budget().rain_deposited <= 4, "une goutte a traversé plusieurs lignes en un pas");
+
+    Enceinte uniforme(8,8);
+    std::fill(uniforme.vapeur.begin(), uniforme.vapeur.end(), 16);
+    std::fill(uniforme.gouttes.begin(), uniforme.gouttes.end(), 1);
+    Monde tiede(uniforme, SBX_WATER_CYCLE, mode);
+    for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) tiede.chaleur(x,y,40);
+    tiede.pas(1); tiede.bilan();
+    for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x)
+        verifier(tiede.local(x,y).temperature == 200, "un mélange homogène a créé un gradient thermique");
+
+    piston(false, mode); piston(true, mode);
     Enceinte brouillard(27, 21);
     std::fill(brouillard.vapeur.begin(), brouillard.vapeur.end(), 96);
     Monde ciel(brouillard, SBX_WATER_CYCLE, mode);

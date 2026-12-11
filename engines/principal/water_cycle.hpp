@@ -130,6 +130,30 @@ class WaterCycle {
         // a large enthalpy times a small transported amount cannot overflow.
         return (total / all) * amount + ((total % all) * amount) / all;
     }
+    // A cold or densely compressed zone can exceed 32-bit intermediates.
+    // The usual case takes one multiply/divide. The slow path computes the
+    // same rational share bit by bit without a wider compiler-specific type.
+    static I zoneShare(I total, I amount, I all) {
+        if (!amount || !total) return 0;
+        if (amount == all) return total;
+        if (total >= INT32_MIN && total <= INT32_MAX && amount <= INT32_MAX) return total * amount / all;
+        const I quotient = total / all, residue = std::abs(total % all);
+        I part = 0;
+        if (residue <= INT64_MAX / amount) part = residue * amount / all;
+        else {
+            I rem = 0;
+            for (std::uint64_t bit = std::uint64_t(1) << 62; bit; bit >>= 1) {
+                part *= 2;
+                if (rem >= all - rem) { rem -= all - rem; ++part; }
+                else rem += rem;
+                if ((std::uint64_t(amount) & bit) == 0) continue;
+                if (rem >= all - residue) { rem -= all - residue; ++part; }
+                else rem += residue;
+            }
+        }
+        return quotient * amount + (total < 0 ? -part : part);
+    }
+
     void addHeat(int k, I q) {
         const int liquid = liquid_.amount(k);
         if (!liquid) { cells_[k].heat += q; return; }
@@ -706,15 +730,15 @@ class WaterCycle {
         // A very cold parcel cannot finance mixing its water uphill.
         if (sensible < AbsoluteZero * mass) return false;
         const I t = sensible / mass;
-        I remainder = sensible % mass;
+        I remainder = sensible % mass, remainingMass = mass;
         bool changed = false;
         for (int i = 0; i < count; ++i) {
             const int k = sites[i];
             const auto& p = parcels[i];
             auto& a = cells_[k];
             const I localMass = p.dry + p.vapor + p.mist;
-            const I tail = std::clamp<I>(remainder, -localMass, localMass);
-            remainder -= tail;
+            const I tail = zoneShare(remainder, localMass, remainingMass);
+            remainder -= tail; remainingMass -= localMass;
             const I heat = p.fixedHeat + t * localMass + tail, drops = p.falling + p.mist;
             changed |= a.heat != heat || a.drops != drops || a.vapor != p.vapor || a.dry != p.dry;
             // A falling drop collects the mist mixed into its own pixel.
@@ -734,6 +758,7 @@ class WaterCycle {
     };
     std::vector<AirWindow> windows_;
     std::vector<ZoneResult> weather_;
+    std::vector<int> emissions_;
 
     template<class Changed>
     void mixAtmosphere(unsigned step, unsigned salt, const Changed& changed) {
@@ -755,21 +780,25 @@ class WaterCycle {
                     result.mixed |= mixRegion(sites, n, hash32(salt ^ unsigned(sites[0])), result.phase, result.rain);
                 });
         }
+        emissions_.clear();
         for (int j = 0; j < jobs; ++j) {
             auto& result = weather_[j];
             if (result.mixed && !tiles_.allAwake()) {
                 const auto& w = windows_[j];
                 tiles_.wake(w.x0-2, w.y0-2, w.x1+1, w.y1+1);
             }
-            // Rain can cross a window boundary. Emit after all zone budgets
-            // are committed, with the same spatial order at every thread count.
-            for (int k : result.rain) {
-                if (g_.c[k] != AIR || cells_[k].drops < RainSize) continue;
-                wake(k);
-                fallDrops(k, result.phase, changed);
-            }
+            emissions_.insert(emissions_.end(), result.rain.begin(), result.rain.end());
             result.phase.addTo(events_);
         }
+        // Visiting the bottom first, including across windows, prevents a
+        // newly arrived drop from being emitted a second time in one step.
+        std::sort(emissions_.rbegin(), emissions_.rend());
+        PhaseFlux rain;
+        for (int k : emissions_) {
+            wake(k);
+            fallDrops(k, rain, changed);
+        }
+        rain.addTo(events_);
     }
 
     void evaporateRain(int k, PhaseFlux& phase) {
@@ -1119,6 +1148,39 @@ public:
             cells_[from] = {};
         }
     }
+    // A moving body can initially vent many gas parcels into one pixel.
+    // Distribute the resulting overpressure within the *final* air pocket.
+    // A closed piston still compresses its own chamber. There is no prescribed
+    // change of humidity, and a sealed wall never conducts this flux.
+    void spreadBodyGas(int source) {
+        auto& gas = cells_[source];
+        constexpr int Trigger = 2 * DryAir, Target = DryAir + DryAir / 2;
+        if (gas.dry <= Trigger || g_.c[source] != AIR) return;
+        const I dry = gas.dry, vapor = gas.vapor, mist = gas.kinetic ? 0 : gas.drops;
+        I used = 0, movedVapor = 0, movedMist = 0;
+        if (++visit_ == 0) { std::fill(seen_.begin(), seen_.end(), 0); ++visit_; }
+        queue_.assign(1, source);
+        seen_[source] = visit_;
+        constexpr std::size_t SearchLimit = 16384;
+        for (std::size_t i = 0; i < queue_.size() && i < SearchLimit && gas.dry > Target; ++i) {
+            for (int d : {1, -1, g_.ligne, -g_.ligne}) {
+                const int dest = queue_[i] + d;
+                if (g_.c[dest] != AIR || seen_[dest] == visit_) continue;
+                seen_[dest] = visit_;
+                queue_.push_back(dest);
+                const I n = std::min<I>(gas.dry - Target, Target - cells_[dest].dry);
+                if (n <= 0) continue;
+                const I shareVapor = zoneShare(vapor, used + n, dry);
+                const I shareMist = zoneShare(mist, used + n, dry);
+                if (!move(source, dest, {n, shareVapor - movedVapor, shareMist - movedMist, 0},
+                          source / g_.ligne - dest / g_.ligne, Motion::Passive)) continue;
+                used += n; movedVapor = shareVapor; movedMist = shareMist;
+                wake(dest);
+                if (gas.dry <= Target) break;
+            }
+        }
+    }
+
     void finishBodyGas() {
         for (std::size_t i = 0; i < ventRoutes_.size(); ++i) {
             if (ventRoutes_[i].second == Outside) continue;
@@ -1127,6 +1189,10 @@ public:
             if (a.film && !b.film) b.filmFace = a.filmFace;
             b.dry += a.dry; b.vapor += a.vapor; b.drops += a.drops; b.film += a.film;
             b.heat += a.heat; b.kinetic += a.kinetic;
+        }
+        if (zoneSide_) {
+            for (const auto& route : ventRoutes_)
+                if (route.second != Outside && route.first != route.second) spreadBodyGas(route.second);
         }
     }
     bool brush(int k, int material, int t) {

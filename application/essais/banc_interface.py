@@ -216,11 +216,20 @@ def verifier(build):
         if r["scène"] == "survol-sec-temoin":
             assert pluie == rosee == int(r["condensation"]) == 0, r
         elif r["scène"] == "survol-sec" and r["moteur"] != "principal":
-            assert pluie == 0, r
+            assert pluie == int(r["condensation"]) == 0, r
         elif r["scène"] == "paroi-froide":
             assert rosee > 0, r
         elif r["scène"] == "averse":
             assert pluie > 0, r
+    for w, h in ((320, 180), (640, 360), (960, 540), (1920, 1080)):
+        survol = subprocess.check_output(
+            [banc, "--largeur", str(w), "--hauteur", str(h), "--fils", "4", "--echauffement", "0", "--mesures", "400",
+             "--moteurs", "principal:climat=zone8,principal:climat=zone16", "--interactions", "cycle-eau",
+             "--scenes", "survol-sec,survol-sec-temoin"], text=True)
+        controle = lignes(survol)
+        assert len(controle) == 4
+        for r in controle:
+            assert int(r["condensation"]) == int(r["pluie déposée"]) == int(r["condensat fin"]) == 0, (w, h, r)
     with tempfile.TemporaryDirectory() as dossier:
         copie, climat = rapport_bouton(executable, Path(dossier))
     assert reference == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
