@@ -311,7 +311,30 @@ private:
     }
 
     void basculerInteraction(unsigned regle) {
+        if (!interactionGeree(regle)) return;
         interactions_ ^= regle;
+        chargerScene();
+    }
+    // Une règle facultative n'a d'effet que dans un moteur qui la porte.
+    bool interactionGeree(unsigned regle) const {
+        const SbxMoteur& m = moteur();
+        return regle == SBX_ABSORPTION ? m.saturations_sable != nullptr
+             : regle == SBX_EMPREINTES ? m.appuyer_sable != nullptr
+             : m.cycle_eau != nullptr;
+    }
+    // Bouton MOTEUR et touche TAB : moteur suivant du registre, avec son
+    // préréglage par défaut, sur la même scène.
+    void moteurSuivant() {
+        int k = 0;
+        while (k < sbx_nb_moteurs && sbx_moteurs[k] != config_.moteur) ++k;
+        config_ = sbx::configurationDuPrereglage(*sbx_moteurs[(k + 1) % sbx_nb_moteurs], 0);
+        unsigned gerees = 0;
+        for (unsigned regle : {unsigned(SBX_ABSORPTION), unsigned(SBX_EMPREINTES), unsigned(SBX_CYCLE_EAU)})
+            if (interactionGeree(regle)) gerees |= regle;
+        interactions_ &= gerees;
+        // Les boutons de l'ancien moteur ne valent plus rien avant la prochaine mise en page.
+        prereglages_.clear();
+        reglages_.clear();
         chargerScene();
     }
 
@@ -352,6 +375,11 @@ private:
         p.largeur = largeur(); p.hauteur = hauteur(); p.graine = graine_;
         p.echelleCycle = echelleCycle;
         p.echauffement = 100; p.mesures = 300;
+        // Hors du moteur par défaut : la configuration affichée, avec les règles qu'elle porte.
+        if (!echelleCycle && config_.moteur != sbx_moteurs[0]) {
+            p.moteurs = {config_.id()};
+            p.interactions = {0};
+        }
         banc_ = std::make_unique<sbx::Banc>(p);
         message_ = "MESURE EN COURS";
     }
@@ -422,7 +450,7 @@ private:
     int echelle_ = 1, largeurFenetre_ = 0, hauteurFenetre_ = 0;
     SDL_Rect vue_{};
     Bouton sable_, eau_, ralentir_, accelerer_, pause_, pasAPas_, mesurer_, echelleCycle_, taille_b_, versions_, replier_;
-    Bouton absorption_, empreintes_, cycle_;
+    Bouton absorption_, empreintes_, cycle_, moteurB_;
     // Rangées des préréglages et des réglages : -1 selon la place (repliées dans
     // une petite fenêtre, issue #36), 0 repliées, 1 dépliées par l'utilisateur.
     int reglagesVisibles_ = -1;
@@ -464,6 +492,9 @@ void Coquille::disposer(int w, int h) {
     const bool selecteur = !lien.lanceur.empty();
 #endif
     if (selecteur) { bouton(versions_, "VERSIONS"); placer(versions_); }
+    // En fin de rangée : les boutons qui précèdent gardent leur place.
+    moteurB_.r.w = 0;
+    if (sbx_nb_moteurs > 1) { bouton(moteurB_, std::string("MOTEUR : ") + moteur().nom); placer(moteurB_); }
     aProposB_.choisi = aPropos_;
     sable_.choisi = pinceau_ == SBX_SABLE; eau_.choisi = pinceau_ == SBX_EAU;
     sable_.actif = moteur().materiaux_pinceau & SBX_BIT(SBX_SABLE);
@@ -475,8 +506,10 @@ void Coquille::disposer(int w, int h) {
     auto interaction = [&](Bouton& b, const char* nom, unsigned regle) {
         b.choisi = (interactions_ & regle) != 0;
         bouton(b, std::string(nom) + (b.choisi ? " OUI" : " NON"));
+        b.actif = interactionGeree(regle);
         placer(b);
     };
+
     interaction(absorption_, "ABSORPTION (A)", SBX_ABSORPTION);
     interaction(empreintes_, "EMPREINTES (E)", SBX_EMPREINTES);
     interaction(cycle_, "CYCLE EAU (C)", SBX_CYCLE_EAU);
@@ -576,6 +609,7 @@ void Coquille::cliquer(int x, int y) {
     else if (touche(taille_b_)) { taille_ = (taille_ + 1) % int(std::size(tailles)); chargerScene(); }
     else if (touche(mesurer_)) lancerBanc();
     else if (touche(echelleCycle_)) lancerBanc(true);
+    else if (touche(moteurB_)) moteurSuivant();
     else if (touche(absorption_)) basculerInteraction(SBX_ABSORPTION);
     else if (touche(empreintes_)) basculerInteraction(SBX_EMPREINTES);
     else if (touche(cycle_)) basculerInteraction(SBX_CYCLE_EAU);
@@ -613,6 +647,7 @@ void Coquille::dessiner(int sx, int sy) {
 
     for (auto* b : {&pause_, &pasAPas_, &ralentir_, &accelerer_, &sable_, &eau_, &taille_b_, &mesurer_, &echelleCycle_, &aProposB_})
         dessinerBouton(r, *b, e, b == &sable_ ? 0xe3b77a : b == &eau_ ? 0x71c6cc : 0x8ea89d);
+    if (moteurB_.r.w) dessinerBouton(r, moteurB_, e, 0xc9b2e0);
     dessinerBouton(r, absorption_, e, 0x71c6cc);
     dessinerBouton(r, empreintes_, e, 0xe3b77a);
     dessinerBouton(r, cycle_, e, 0x60b6ec);
@@ -816,6 +851,7 @@ bool Coquille::image() {
             case SDLK_e: if (!aPropos_) { basculerInteraction(SBX_EMPREINTES); pasDus = 0; } break;
             case SDLK_c: if (!aPropos_) { basculerInteraction(SBX_CYCLE_EAU); pasDus = 0; } break;
             case SDLK_m: if (monde_) reglageSuivant(); break;
+            case SDLK_TAB: if (!aPropos_ && sbx_nb_moteurs > 1) { moteurSuivant(); pasDus = 0; } break;
             case SDLK_g:
                 for (int i = 0; monde_ && i < moteur().nb_reglages; ++i)
                     if (!std::strcmp(moteur().reglages[i].id, "gpu")) { fixerReglage(i, 1 - config_.valeurs[std::size_t(i)]); break; }

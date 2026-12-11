@@ -101,7 +101,7 @@ void essaiReference() {
     for (const auto& taille : {std::pair<int, int>{300, 170}, {126, 62}, {64, 64}, {191, 130}}) {
         const int w = taille.first, h = taille.second;
         const auto m = sceneNuage(w, h, 11);
-        const int sansSommeil[] = {0, 1};
+        const int sansSommeil[] = {0, 1, 1}; // ni sommeil ni mise à niveau : la règle des blocs seule
         sbx_world* monde = creer(m, w, h, sansSommeil);
         VERIFIER(monde, "creation %dx%d", w, h);
         if (!monde) continue;
@@ -274,7 +274,7 @@ void essaiLointain() {
             else if (x >= 100 && x < 260 && y >= 40 && y < 200) p = SAND;       // bloc de sable en l'air
             else if (x >= 600 && x < 700 && y >= 100 && y < 400) p = WATER;     // colonne d'eau à droite
         }
-    const int lointain[] = {2, 0};
+    const int lointain[] = {2, 0, 0};
     sbx_world* monde = creer(m, w, h, lointain);
     sbx_multiscale_stats s{};
     int pas = 0;
@@ -476,6 +476,273 @@ void banc() {
     }
 }
 
+// 7. Mise à niveau par bassin : l'eau remonte dans la branche basse d'un
+//    siphon, dans la zone fine comme au loin, et une poche d'air fermée reste.
+void essaiNiveau() {
+    std::printf("mise a niveau par bassin\n");
+    // Stockage = monde + 1 : les parois tombent sur des bords de mailles de 8.
+    const int w = 254, h = 190;
+    std::vector<std::uint8_t> m(std::size_t(w) * h, ROCK);
+    const auto remplir = [&](int x0, int y0, int x1, int y1, std::uint8_t materiau) {
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x) m[std::size_t(y) * w + x] = materiau;
+    };
+    remplir(31, 15, 47, 167, AIR);    // branche gauche
+    remplir(191, 15, 207, 167, AIR);  // branche droite
+    remplir(31, 151, 207, 167, AIR);  // conduit du bas
+    remplir(111, 135, 127, 151, AIR); // poche fermée au-dessus du conduit
+    remplir(31, 39, 47, 167, WATER);
+    remplir(191, 135, 207, 167, WATER);
+    remplir(47, 151, 191, 167, WATER);
+    const auto surface = [&](const std::vector<std::uint8_t>& g, int x0) {
+        std::int64_t eau = 0;
+        for (int y = 15; y < 151; ++y)
+            for (int x = x0; x < x0 + 16; ++x) eau += g[std::size_t(y) * w + x] == WATER;
+        return int(eau / 16); // hauteur d'eau moyenne au-dessus du conduit
+    };
+    const auto poche = [&](const std::vector<std::uint8_t>& g) {
+        int air = 0;
+        for (int y = 135; y < 151; ++y)
+            for (int x = 111; x < 127; ++x) air += g[std::size_t(y) * w + x] == AIR;
+        return air;
+    };
+    std::vector<std::uint8_t> g(m.size());
+    for (int cas = 0; cas < 3; ++cas) {
+        // 0 : zone fine partout ; 1 : sans mise à niveau ; 2 : tout au loin.
+        const int valeurs[3][3] = {{0, 0, 0}, {0, 0, 1}, {2, 0, 0}};
+        const char* const noms[3] = {"zone fine", "sans mise a niveau", "au loin"};
+        sbx_world* monde = creer(m, w, h, valeurs[cas]);
+        VERIFIER(monde, "creation");
+        if (!monde) continue;
+        E->step(monde, 6000);
+        E->read_materials(monde, g.data());
+        const int gauche = surface(g, 31), droite = surface(g, 191);
+        std::printf("  %s : %d px d'eau a gauche, %d a droite, poche %d px d'air\n", noms[cas], gauche, droite, poche(g));
+        VERIFIER(compter(g, WATER) == compter(m, WATER) && E->water_mass(monde) == compter(m, WATER), "%s : eau non conservee", noms[cas]);
+        if (cas == 1) VERIFIER(gauche == 112 && droite == 16, "%s : l'eau a bouge", noms[cas]);
+        else VERIFIER(std::abs(gauche - droite) <= 4, "%s : ecart de %d px entre les branches", noms[cas], std::abs(gauche - droite));
+        if (cas != 2) VERIFIER(poche(g) == 256, "%s : poche d'air a %d px", noms[cas], poche(g));
+        if (cas == 0) {
+            sbx_multiscale_stats s{};
+            E->step(monde, 2000);
+            sbx_multiscale_statistics(monde, &s);
+            VERIFIER(s.fine_awake == 0, "%s : %lld regions encore eveillees", noms[cas], (long long)s.fine_awake);
+        }
+        E->world_destroy(monde);
+    }
+}
+
+// 8. Corps de l'hôte : ils déplacent la matière sans en perdre, se lisent
+//    SBX_BODY, gardent leur région fine, et un refus ne change rien.
+void essaiPersonnages() {
+    std::printf("corps de l'hote\n");
+    const int w = 400, h = 220;
+    const auto m = sceneNuage(w, h, 5);
+    const std::int64_t eau = compter(m, WATER), sable = compter(m, SAND), roche = compter(m, ROCK);
+    std::vector<std::uint8_t> finales[2];
+    const int fils = sbx_thread_count();
+    for (int tour = 0; tour < 2; ++tour) {
+        sbx_set_thread_count(tour ? 4 : 1);
+        sbx_world* monde = creer(m, w, h, nullptr);
+        std::vector<std::uint8_t> g(m.size());
+        int refus = 0, corps = 0;
+        // Un corps de 12 x 20 traverse le bassin et le tas, un autre reste posé.
+        for (int pas = 0; pas < 700; ++pas) {
+            std::vector<sbx_span> spans;
+            const int x = 20 + pas / 2, y = 150 + int(hacher(std::uint32_t(pas / 40)) % 30u);
+            for (int k = 0; k < 20; ++k) spans.push_back(sbx_span{y + k, x, x + 12, SBX_SPAN_MOVING});
+            for (int k = 0; k < 6; ++k) spans.push_back(sbx_span{100 + k, 300, 330, SBX_SPAN_FIXED});
+            if (!E->occupy(monde, spans.data(), int(spans.size()))) ++refus;
+            const sbx_water_contact contact{x + 6, y + 10, 8, 1};
+            E->stir_water(monde, &contact, 1);
+            E->step(monde, 1);
+            if (pas % 50 == 49) {
+                E->read_materials(monde, g.data());
+                corps = int(compter(g, SBX_BODY));
+                VERIFIER(compter(g, WATER) == eau && compter(g, SAND) == sable && E->water_mass(monde) == eau && E->sand_mass(monde) == sable,
+                         "pas %d : matiere non conservee (eau %lld/%lld, sable %lld/%lld)", pas, (long long)compter(g, WATER), (long long)eau,
+                         (long long)compter(g, SAND), (long long)sable);
+                VERIFIER(compter(g, ROCK) + corps + compter(g, AIR) + eau + sable == std::int64_t(m.size()) && corps >= 180, "pas %d : %d px de corps", pas, corps);
+            }
+        }
+        std::printf("  %d fil(s) : %d refus sur 700 poses, %d px de corps\n", tour ? 4 : 1, refus, corps);
+        // La zone fine s'en va : les régions des corps restent fines.
+        sbx_multiscale_set_focus(monde, nullptr, 0);
+        E->step(monde, 64);
+        std::vector<std::uint8_t> nuances(m.size());
+        E->read_shades(monde, nuances.data());
+        E->read_materials(monde, g.data());
+        const int nuance = nuances[std::size_t(102) * w + 310]; // 255 : région fine
+        VERIFIER(nuance == 255 && g[std::size_t(102) * w + 310] == SBX_BODY, "corps hors zone : nuance %d", nuance);
+        // Sans corps : la roche d'origine, toute la matière, et plus de région fine.
+        VERIFIER(E->occupy(monde, nullptr, 0) == 1, "liberation refusee");
+        E->step(monde, 600);
+        E->read_materials(monde, g.data());
+        VERIFIER(compter(g, SBX_BODY) == 0 && compter(g, ROCK) == roche && compter(g, WATER) == eau && compter(g, SAND) == sable, "apres liberation");
+        sbx_multiscale_stats s{};
+        sbx_multiscale_statistics(monde, &s);
+        VERIFIER(s.fine == 0, "apres liberation : %lld regions fines", (long long)s.fine);
+        finales[tour] = g;
+        E->world_destroy(monde);
+    }
+    sbx_set_thread_count(fils);
+    VERIFIER(finales[0] == finales[1], "grilles differentes entre 1 et 4 fils");
+
+    // Refus : une cuve pleine et fermée n'a pas de place pour l'eau chassée.
+    const int c = 96;
+    std::vector<std::uint8_t> cuve(std::size_t(c) * c, ROCK);
+    for (int y = 20; y < 60; ++y)
+        for (int x = 20; x < 60; ++x) cuve[std::size_t(y) * c + x] = WATER;
+    sbx_world* monde = creer(cuve, c, c, nullptr);
+    std::vector<sbx_span> spans;
+    for (int k = 0; k < 8; ++k) spans.push_back(sbx_span{30 + k, 30, 40, SBX_SPAN_MOVING});
+    std::vector<std::uint8_t> g(cuve.size());
+    VERIFIER(E->occupy(monde, spans.data(), int(spans.size())) == 0, "pose acceptee dans une cuve pleine");
+    E->read_materials(monde, g.data());
+    VERIFIER(g == cuve, "un refus a change la grille");
+    // Dans la roche d'origine : accepté, rien ne bouge, la roche reste de la roche.
+    for (auto& span : spans) span.x0 = 2, span.x1 = 10;
+    VERIFIER(E->occupy(monde, spans.data(), int(spans.size())) == 1, "pose refusee dans la roche");
+    E->read_materials(monde, g.data());
+    VERIFIER(g == cuve, "un corps dans la roche a change la grille");
+    E->world_destroy(monde);
+}
+
+// 9. Chaleur : le total ne change jamais, la matière emporte sa température,
+//    la conduction égalise, et le résultat ne dépend pas des fils.
+void essaiChaleur() {
+    std::printf("chaleur\n");
+    const int w = 400, h = 220;
+    const auto m = sceneNuage(w, h, 5);
+    std::vector<std::int16_t> t(m.size(), 200);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            if (m[std::size_t(y) * w + x] == WATER && y < h / 2) t[std::size_t(y) * w + x] = 800; // pluie chaude
+            if (y >= h - 25 && x > 300) t[std::size_t(y) * w + x] = -100;                          // sol gelé à droite
+        }
+    const auto chaleur = [](sbx_world* monde) {
+        sbx_multiscale_stats s{};
+        sbx_multiscale_statistics(monde, &s);
+        return s.heat;
+    };
+    std::vector<std::int16_t> champs[2];
+    std::vector<std::uint8_t> grilles[2];
+    const int fils = sbx_thread_count();
+    for (int tour = 0; tour < 2; ++tour) {
+        sbx_set_thread_count(tour ? 4 : 1);
+        sbx_scene scene{};
+        scene.width = w; scene.height = h; scene.materials = m.data(); scene.temperature = t.data(); scene.seed = 7;
+        sbx_world* monde = E->world_create(&scene, nullptr);
+        const std::int64_t depart = chaleur(monde);
+        bool constant = true;
+        // L'eau chaude tombe : après 8 pas, les pixels les plus chauds sont encore de l'eau
+        // (une goutte isolée cède vite sa chaleur à l'air qui l'entoure).
+        E->step(monde, 8);
+        std::vector<std::int16_t> champ(m.size());
+        std::vector<std::uint8_t> g(m.size());
+        sbx_multiscale_read_temperature(monde, 0, 0, w, h, champ.data());
+        E->read_materials(monde, g.data());
+        std::int64_t chauds = 0, chaudsEau = 0;
+        for (std::size_t i = 0; i < g.size(); ++i)
+            if (champ[i] > 600) { ++chauds; chaudsEau += g[i] == WATER; }
+        VERIFIER(chauds > 1000 && chaudsEau * 10 >= chauds * 9, "pixels chauds : %lld, dont %lld d'eau", (long long)chauds, (long long)chaudsEau);
+        for (int k = 0; k < 6; ++k) {
+            E->step(monde, 500);
+            constant &= chaleur(monde) == depart;
+            if (k == 2) sbx_multiscale_set_focus(monde, nullptr, 0); // la zone fine s'en va...
+            if (k == 3) { const sbx_focus tout{0, 0, w, h}; sbx_multiscale_set_focus(monde, &tout, 1); } // ... et revient
+        }
+        VERIFIER(constant, "la chaleur totale a change");
+        // Un apport : exactement ce qui est demandé, dans la zone fine comme au loin.
+        sbx_pixel pixel{};
+        VERIFIER(sbx_multiscale_add_heat(monde, 50, 30, 5000) == 1 && chaleur(monde) == depart + 5000 * 256, "apport en zone fine");
+        VERIFIER(E->inspect(monde, 50, 30, &pixel) == 1 && pixel.has_state == 1 && pixel.temperature > 5000, "inspection : %d", int(pixel.temperature));
+        VERIFIER(sbx_multiscale_add_heat(monde, -1, 30, 10) == 0 && sbx_multiscale_add_heat(monde, 50, 30, 40000) == 0 && chaleur(monde) == depart + 5000 * 256, "apports refuses");
+        sbx_multiscale_set_focus(monde, nullptr, 0);
+        E->step(monde, 16);
+        VERIFIER(sbx_multiscale_add_heat(monde, 200, 100, -700) == 1 && chaleur(monde) == depart + 4300 * 256, "apport au loin");
+        const sbx_focus tout{0, 0, w, h};
+        sbx_multiscale_set_focus(monde, &tout, 1);
+        E->step(monde, 400);
+        VERIFIER(chaleur(monde) == depart + 4300 * 256, "chaleur apres retour de la zone fine");
+        champs[tour].resize(m.size());
+        grilles[tour].resize(m.size());
+        sbx_multiscale_read_temperature(monde, 0, 0, w, h, champs[tour].data());
+        E->read_materials(monde, grilles[tour].data());
+        E->world_destroy(monde);
+    }
+    sbx_set_thread_count(fils);
+    VERIFIER(champs[0] == champs[1] && grilles[0] == grilles[1], "resultat different entre 1 et 4 fils");
+    // La chaleur ne change pas le chemin de la matière : même grille sans champ de température.
+    {
+        sbx_world* monde = creer(m, w, h, nullptr);
+        const sbx_focus tout{0, 0, w, h};
+        E->step(monde, 8);
+        for (int k = 0; k < 6; ++k) { // les mêmes allers et retours de la zone fine que ci-dessus
+            E->step(monde, 500);
+            if (k == 2) sbx_multiscale_set_focus(monde, nullptr, 0);
+            if (k == 3) sbx_multiscale_set_focus(monde, &tout, 1);
+        }
+        sbx_multiscale_set_focus(monde, nullptr, 0);
+        E->step(monde, 16);
+        sbx_multiscale_set_focus(monde, &tout, 1);
+        E->step(monde, 400);
+        std::vector<std::uint8_t> g(m.size());
+        E->read_materials(monde, g.data());
+        E->world_destroy(monde);
+        VERIFIER(g == grilles[0], "la chaleur a change la grille");
+    }
+
+    // Deux régions voisines, chacune à une seule température : la chaleur passe la limite.
+    {
+        const int lw = 126, lh = 62; // la limite des régions tombe entre x = 62 et x = 63
+        const std::vector<std::uint8_t> bloc(std::size_t(lw) * lh, ROCK);
+        std::vector<std::int16_t> cote(bloc.size());
+        for (int i = 0; i < lw * lh; ++i) cote[std::size_t(i)] = i % lw < 63 ? 1000 : 0;
+        sbx_scene deux{};
+        deux.width = lw; deux.height = lh; deux.materials = bloc.data(); deux.temperature = cote.data(); deux.seed = 3;
+        sbx_world* monde = E->world_create(&deux, nullptr);
+        const std::int64_t depart = chaleur(monde);
+        E->step(monde, 2000);
+        std::int16_t bord[2] = {};
+        sbx_multiscale_read_temperature(monde, 62, 30, 2, 1, bord);
+        VERIFIER(bord[0] < 700 && bord[1] > 300 && chaleur(monde) == depart, "limite de regions : %d et %d dixiemes", int(bord[0]), int(bord[1]));
+        E->world_destroy(monde);
+    }
+    // Conduction seule dans un bloc de roche : la moitié chaude et la moitié
+    // froide se rapprochent, puis un petit apport s'étale et tout se rendort.
+    const int c = 30;
+    const std::vector<std::uint8_t> roche(std::size_t(c) * c, ROCK);
+    std::vector<std::int16_t> moitie(roche.size());
+    for (int i = 0; i < c * c; ++i) moitie[std::size_t(i)] = i % c < c / 2 ? 1000 : 0;
+    sbx_scene scene{};
+    scene.width = c; scene.height = c; scene.materials = roche.data(); scene.temperature = moitie.data(); scene.seed = 3;
+    sbx_world* monde = E->world_create(&scene, nullptr);
+    std::int64_t depart = chaleur(monde);
+    std::vector<std::int16_t> champ(roche.size());
+    E->step(monde, 4000);
+    sbx_multiscale_read_temperature(monde, 0, 0, c, c, champ.data());
+    const int gauche = champ[std::size_t(15) * c + 2], droite = champ[std::size_t(15) * c + 27];
+    std::printf("  bloc de roche apres 4000 pas : %.1f degres a gauche, %.1f a droite\n", gauche / 10.0, droite / 10.0);
+    VERIFIER(gauche < 900 && droite > 100 && gauche > droite, "conduction : %d et %d dixiemes", gauche, droite);
+    VERIFIER(chaleur(monde) == depart, "conduction : chaleur totale");
+    E->world_destroy(monde);
+    scene.temperature = nullptr;
+    monde = E->world_create(&scene, nullptr);
+    depart = chaleur(monde);
+    sbx_multiscale_add_heat(monde, 15, 15, 100);
+    sbx_multiscale_stats s{};
+    E->step(monde, 8);
+    sbx_multiscale_statistics(monde, &s);
+    VERIFIER(s.heat_awake == 1, "apport : %lld regions en conduction", (long long)s.heat_awake);
+    E->step(monde, 4000);
+    sbx_multiscale_statistics(monde, &s);
+    sbx_multiscale_read_temperature(monde, 0, 0, c, c, champ.data());
+    VERIFIER(s.heat_awake == 0 && s.heat == depart + 100 * 256, "repos thermique : %lld regions, chaleur %lld", (long long)s.heat_awake, (long long)(s.heat - depart));
+    VERIFIER(*std::max_element(champ.begin(), champ.end()) <= 201, "apport etale : maximum %d dixiemes", int(*std::max_element(champ.begin(), champ.end())));
+    E->world_destroy(monde);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -490,6 +757,9 @@ int main(int argc, char** argv) {
     essaiLointain();
     essaiZoneMobile();
     essaiBords();
+    essaiNiveau();
+    essaiPersonnages();
+    essaiChaleur();
     std::printf(echecs ? "%d ECHEC(S)\n" : "tout passe\n", echecs);
     return echecs ? 1 : 0;
 }

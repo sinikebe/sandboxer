@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
                     std::printf("\n");
                 }
             }
-            for (const auto& c : sbx::matrice()) std::printf("combinaison %s\n", c.id().c_str());
+            for (const auto& c : sbx::matriceBanc()) std::printf("combinaison %s\n", c.id().c_str());
             for (const auto& mode : sbx::modesBanc()) std::printf("interaction %s\n", mode.nom.c_str());
             for (const auto& s : sbx::scenes()) std::printf("scene %s\n", s.id);
             for (const auto& s : sbx::scenesClimat()) std::printf("scene %s\n", s.id);

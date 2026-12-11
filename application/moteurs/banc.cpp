@@ -174,7 +174,7 @@ Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
         for (const auto& mode : modesBanc()) p_.interactions.push_back(mode.masque);
     }
     std::vector<Configuration> configs;
-    if (p_.moteurs.empty()) configs = matrice();
+    if (p_.moteurs.empty()) configs = matriceBanc();
     else for (const auto& id : p_.moteurs) {
         Configuration c;
         std::string erreur;

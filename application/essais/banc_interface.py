@@ -22,10 +22,12 @@ def couples_attendus(banc):
         elif champs[0] == "reglage":
             _, moteur, reglage, _, *valeurs = champs
             dimensions[moteur].append([f"{reglage}={v}" for v in valeurs])
-    assert set(dimensions) == {"principal"}, dimensions
+    # Le banc mesure le moteur par défaut ; le multi-échelle se choisit dans
+    # la coquille ou se nomme avec --moteurs.
+    assert set(dimensions) == {"principal", "multi-echelle"}, dimensions
     return {
         (" ".join((moteur, *valeurs)), "confluence", mode)
-        for moteur, axes in dimensions.items()
+        for moteur, axes in dimensions.items() if moteur == "principal"
         for valeurs in itertools.product(*axes)
         for taille in range(4)
         for choix in itertools.combinations(("absorption", "empreintes", "cycle-eau"), taille)

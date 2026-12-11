@@ -123,8 +123,8 @@ add_executable(sandboxer-banc banc_cli.cpp)
 target_link_libraries(sandboxer-banc PRIVATE sbx_moteurs)
 # Les outils de non-régression conservent les références du SDK historique.
 if(NOT EMSCRIPTEN)
-  # Le moteur multi-échelle (#79) a ses propres essais : il n'a ni corps ni
-  # empreintes de référence, et ne figure pas dans le SDK historique.
+  # Le moteur multi-échelle (#79) a ses propres essais : il n'a pas
+  # d'empreintes de référence et ne figure pas dans le SDK historique.
   set(SBX_MOTEURS_ESSAIS ${SBX_ENGINES})
   list(REMOVE_ITEM SBX_MOTEURS_ESSAIS multiscale)
   ajouter_registre(sbx_moteurs_essais ${SBX_MOTEURS_ESSAIS})

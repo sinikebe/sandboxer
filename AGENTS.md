@@ -12,7 +12,7 @@ Les rôles des agents sont définis dans `agents/`, à raison d’un fichier Mar
 
 Développe les nouvelles interactions dans `principal`. La branche `archive`, au commit `cd17a55` du build 150, conserve les douze moteurs et leur banc historique. Le développement des onze autres moteurs est en pause. Le suivi de cette décision est dans #68.
 
-Le moteur multi-échelle (`engines/multiscale/`, conception dans #79) est un chantier à part, demandé par Rodrigue pour les grandes cartes. Il a ses propres essais et n’est pas encore proposé dans l’application.
+Le moteur multi-échelle (`engines/multiscale/`, conception dans #79) est un chantier à part, demandé par Rodrigue pour les grandes cartes. Il a ses propres essais. Dans l’application, le bouton MOTEUR le propose à côté du principal ; le banc ne le mesure que s’il est affiché ou nommé avec `--moteurs`.
 
 Dans l’application et le banc, compare le moteur principal à lui-même. Mesure un témoin avec toutes les fonctionnalités coupées et chaque combinaison de fonctionnalités actives sur Confluence. Utilise le même build, la même scène, la même graine, les mêmes dimensions et le même protocole pour toutes les lignes. Pour un essai sur appareil, observe d’abord l’effet en scène, puis consigne le relevé dans #42 selon le protocole de #23.
 

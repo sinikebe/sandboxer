@@ -1,6 +1,6 @@
 # Application de test Sandboxer
 
-L’application de test utilise le moteur `principal` sur Windows, Linux, Android et le Web. Elle permet d’observer une interaction, puis de mesurer son coût dans la même scène. [Suivi de l’application](https://github.com/sinikebe/sandboxer/issues/7)
+L’application de test utilise le moteur `principal` sur Windows, Linux, Android et le Web. Le bouton **Moteur** (ou la touche Tab) passe au moteur multi-échelle des grandes cartes ([#79](https://github.com/sinikebe/sandboxer/issues/79)) sur les mêmes scènes ; ses préréglages montrent la zone fine partout, au centre seulement, ou nulle part, et les régions hors zone fine sont assombries. Elle permet d’observer une interaction, puis de mesurer son coût dans la même scène. [Suivi de l’application](https://github.com/sinikebe/sandboxer/issues/7)
 
 ## Moteur principal
 
@@ -38,7 +38,7 @@ Activer **Cycle eau (C)** sur Confluence. Zoomer sur la rive gauche pour suivre 
 
 Le bouton **Banc climat** mesure le cycle de l’eau seul en air sec, dans un petit bassin qui s’évapore et sous une pluie généralisée. Il conserve la largeur de 192 pixels et porte la hauteur de 192 à 768 puis 3 072 pixels. Le bassin garde ainsi les mêmes voisins et les mêmes tirages. Le rapport donne le p95, la moyenne des tuiles dont le moteur vérifie l’équilibre ou calcule les échanges à chaque pas et la mémoire résidente de tout le processus sur Android, Linux et Windows. Une empreinte du climat dans la fenêtre de 128 × 128 pixels autour du bassin et les bilans vérifient que le bassin évolue de la même façon. La commande `sandboxer-banc --echelle-cycle --fils 1 --echauffement 100 --mesures 300` reproduit le protocole sur un fil.
 
-Ligne de commande : `sandboxer [--moteur principal] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
+Ligne de commande : `sandboxer [--moteur principal|multi-echelle|multi-echelle-centre|multi-echelle-lointain] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
 ## Lanceur (Windows et Linux)
 
@@ -72,7 +72,7 @@ sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1
                [--interactions temoin,cycle-eau,absorption+empreintes+cycle-eau] [--fils N] [--graine 1] [--liste]
 ```
 
-`--liste` affiche le moteur, ses réglages disponibles, les scènes et les noms acceptés par `--interactions`. Sans filtre, la CLI et le bouton produisent les mêmes huit lignes à protocole identique. `--matrice` reste disponible pour les scripts. Le rapport donne l’empreinte, les temps par pas et le nombre de lignes attendues ou manquantes. La CLI renvoie un code d’échec pour une mesure manquante ou en erreur.
+`--liste` affiche les moteurs, leurs réglages disponibles, les scènes et les noms acceptés par `--interactions`. Sans filtre, la CLI et le bouton produisent les mêmes huit lignes du moteur principal à protocole identique. Quand le multi-échelle est affiché, le bouton mesure sa configuration sur Confluence, quelle que soit la scène affichée, sans les fonctionnalités qu’il ne porte pas ; en ligne de commande, `--moteurs multi-echelle --interactions temoin`. `--matrice` reste disponible pour les scripts. Le rapport donne l’empreinte, les temps par pas et le nombre de lignes attendues ou manquantes. La CLI renvoie un code d’échec pour une mesure manquante ou en erreur.
 
 L’option `--scenes` remplace la sélection par défaut. Utiliser `--scenes chute,nuage` pour comparer un ancien relevé, `--scenes confluence-temoin,confluence` pour mesurer le coût des trois personnages dans le même décor, ou `--scenes personnages-temoin,personnages` pour le mesurer sur la berge. Pour comparer les anciens relevés, sélectionner aussi `--interactions temoin`.
 

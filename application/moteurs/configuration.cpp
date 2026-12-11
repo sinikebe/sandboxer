@@ -109,9 +109,13 @@ std::vector<Configuration> prereglages() {
     return r;
 }
 
-std::vector<Configuration> matrice() {
+std::vector<Configuration> matrice() { return matrice(sbx_nb_moteurs); }
+
+std::vector<Configuration> matriceBanc() { return matrice(sbx_nb_moteurs > 0 ? 1 : 0); }
+
+std::vector<Configuration> matrice(int moteurs) {
     std::vector<Configuration> r;
-    for (int k = 0; k < sbx_nb_moteurs; ++k) {
+    for (int k = 0; k < moteurs; ++k) {
         const SbxMoteur& m = *sbx_moteurs[k];
         Configuration c;
         c.moteur = &m;

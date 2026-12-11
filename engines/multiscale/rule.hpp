@@ -49,7 +49,9 @@ inline std::uint8_t ruleBlock(unsigned s, unsigned rnd, bool& vertical) {
 // TABLE[s << 4 | rnd]: block after the rule. VERTICAL: a pixel changed row
 // (anything but water wandering sideways). INERT[s]: no change for any draw.
 // UNSETTLED[s]: some draw moves a pixel vertically.
-inline std::uint8_t TABLE[4096], VERTICAL[4096], INERT[256], UNSETTLED[256];
+// SOURCE[s << 4 | rnd]: for each cell of the block after the rule, two bits
+// giving the cell its pixel came from (what a pixel carries moves with it).
+inline std::uint8_t TABLE[4096], VERTICAL[4096], SOURCE[4096], INERT[256], UNSETTLED[256];
 
 inline void buildTables() {
     static const bool done = [] {
@@ -59,6 +61,16 @@ inline void buildTables() {
                 bool vertical = false;
                 const std::uint8_t r = ruleBlock(s, rnd, vertical);
                 TABLE[s << 4 | rnd] = r;
+                // Pixels that kept their material stay; the others are matched in order.
+                unsigned source = 0, used = 0;
+                for (unsigned c = 0; c < 4; ++c)
+                    if (((r >> (2 * c)) & 3u) == ((s >> (2 * c)) & 3u)) { source |= c << (2 * c); used |= 1u << c; }
+                for (unsigned c = 0; c < 4; ++c) {
+                    if (((r >> (2 * c)) & 3u) == ((s >> (2 * c)) & 3u)) continue;
+                    for (unsigned o = 0; o < 4; ++o)
+                        if (!(used & (1u << o)) && ((s >> (2 * o)) & 3u) == ((r >> (2 * c)) & 3u)) { source |= o << (2 * c); used |= 1u << o; break; }
+                }
+                SOURCE[s << 4 | rnd] = std::uint8_t(source);
                 VERTICAL[s << 4 | rnd] = vertical;
                 inert &= r == s;
                 unsettled |= vertical;
