@@ -7,7 +7,8 @@
 // surface (issue #14) et l'eau se met à niveau par bassin (« flux », issue #24).
 //
 // Ce moteur part du cœur de margolus.cpp avec les réglages état, tuiles,
-// surface et flux, et n'a pas de réglage : c'est lui qu'on règle et qu'on
+// surface et flux. Le réglage climat choisit la portée des échanges dans
+// l’air. C’est ce moteur qu’on règle et qu’on
 // accélère désormais, margolus.cpp reste le point de comparaison. Tant que la
 // règle n'est pas changée volontairement, il donne la même grille que le
 // préréglage cpp-flux-tuile (vérifié par essais/principal.cpp).
@@ -152,18 +153,21 @@ public:
     virtual bool bilanCycle(sbx_cycle_budget&) const = 0;
     virtual bool celluleCycle(int, int, sbx_cycle_cell&) const = 0;
     virtual bool chaleurCycle(int, int, int) = 0;
-    virtual void imageCycle(std::uint8_t*, std::uint8_t*) const = 0;
+    virtual void imageCycle(std::uint8_t*, std::uint8_t*, std::uint8_t*) const = 0;
     virtual SbxEnergieMouillage energieMouillage() const = 0;
     virtual SbxEnergieTransport energieTransport() const = 0;
     virtual int appuyer(const SbxAppuiSable*, int n) = 0;
     virtual SbxEnergieAppui energieAppuis() const = 0;
     virtual void saturations(std::uint8_t* sortie) const = 0;
     virtual void statistique(char* texte, int taille) = 0;
+    virtual int modeClimat() const = 0;
 };
 
 class Coeur final : public Monde {
     static constexpr bool Etat = true, Tuiles = true;
 public:
+    explicit Coeur(int mode) : climat_(mode) {}
+    int modeClimat() const override { return climat_; }
     bool initialiser(const SbxScene& s) override {
         if (!sbx::principal::WaterCycle::validSetup(s)) return false;
         const std::size_t n = std::size_t(TAILLE_GRILLE(s.largeur, s.hauteur));
@@ -189,7 +193,7 @@ public:
             }
         eauPoreuse_.initialize(g_, s, Tuiles ? changements_.size() : std::size_t(g_.hp),
                                (s.interactions & SBX_CYCLE_EAU) != 0);
-        cycle_.initialize(s);
+        cycle_.initialize(s, climat_ == 0 ? 0 : (climat_ == 1 ? 8 : 16));
         appuis_.initialize(g_, s);
         graine_ = s.graine ? s.graine : 1;
         inverseLargeur_ = (std::uint64_t(1) << 44) / std::uint64_t(s.largeur) + 1;
@@ -335,7 +339,7 @@ public:
     bool chaleurCycle(int x, int y, int q) override {
         return x >= 0 && y >= 0 && x < g_.w && y < g_.h && cycle_.addExternalHeat(indice(x, y), q);
     }
-    void imageCycle(std::uint8_t* air, std::uint8_t* depot) const override { cycle_.image(air, depot); }
+    void imageCycle(std::uint8_t* air, std::uint8_t* depot, std::uint8_t* pluie) const override { cycle_.image(air, depot, pluie); }
     SbxEnergieTransport energieTransport() const override { return eauPoreuse_.transportEnergy(); }
     SbxEnergieMouillage energieMouillage() const override { return eauPoreuse_.energy(); }
     void saturations(std::uint8_t* sortie) const override { eauPoreuse_.readSaturation(g_, sortie); }
@@ -792,6 +796,7 @@ private:
         transferts_ += static_cast<unsigned long long>(derniersTransferts_);
     }
 
+    const int climat_;
     grille g_{};
     sbx::blocks::WetSand eauPoreuse_;
     sbx::principal::WaterCycle cycle_{g_, eauPoreuse_};
@@ -824,14 +829,20 @@ private:
 };
 
 // ---- interface SbxMoteur ----
-const SbxPrereglage PREREGLAGES[] = {{"principal", "MOTEUR PRINCIPAL", nullptr}};
+const char* const CLIMATS[] = {"pixel", "zone8", "zone16"};
+const char* const L_CLIMATS[] = {"PIXEL", "ZONE 8 X 8", "ZONE 16 X 16"};
+const SbxReglage REGLAGES[] = {{"climat", "CLIMAT", 3, CLIMATS, L_CLIMATS, 0}};
+const int DEFAUT[] = {0};
+const SbxPrereglage PREREGLAGES[] = {{"principal", "MOTEUR PRINCIPAL", DEFAUT}};
 
-void* creer(const SbxScene* s, const int*) {
+void* creer(const SbxScene* s, const int* valeurs) {
+    const int mode = valeurs ? valeurs[0] : DEFAUT[0];
+    if (mode < 0 || mode > 2) return nullptr;
     construireTables();
     if (!tablesValides) return nullptr;
     Monde* m = nullptr;
     try {
-        m = new Coeur;
+        m = new Coeur(mode);
         if (m->initialiser(*s)) return m;
     } catch (const std::bad_alloc&) {
     }
@@ -839,6 +850,7 @@ void* creer(const SbxScene* s, const int*) {
     return nullptr;
 }
 void detruire(void* p) { delete static_cast<Monde*>(p); }
+int reglage(void* p, int i, int) { return p && i == 0 ? static_cast<Monde*>(p)->modeClimat() : -1; }
 void avancer(void* p, int n) { static_cast<Monde*>(p)->avancer(n); }
 void deposer(void* p, int x, int y, int r, int m) { static_cast<Monde*>(p)->deposer(x, y, r, m); }
 void materiaux(void* p, std::uint8_t* o) { static_cast<Monde*>(p)->materiaux(o); }
@@ -882,8 +894,8 @@ int celluleCycle(void* p, int x, int y, sbx_cycle_cell* o) {
     return p && o && static_cast<Monde*>(p)->celluleCycle(x, y, *o);
 }
 int chaleurCycle(void* p, int x, int y, int q) { return p && static_cast<Monde*>(p)->chaleurCycle(x, y, q); }
-void imageCycle(void* p, std::uint8_t* air, std::uint8_t* depot) {
-    if (p && (air || depot)) static_cast<Monde*>(p)->imageCycle(air, depot);
+void imageCycle(void* p, std::uint8_t* air, std::uint8_t* depot, std::uint8_t* pluie) {
+    if (p && (air || depot || pluie)) static_cast<Monde*>(p)->imageCycle(air, depot, pluie);
 }
 void saturations(void* p, std::uint8_t* sortie) { static_cast<Monde*>(p)->saturations(sortie); }
 void statistique(void* p, char* t, int n) { static_cast<Monde*>(p)->statistique(t, n); }
@@ -893,9 +905,9 @@ void statistique(void* p, char* t, int n) { static_cast<Monde*>(p)->statistique(
 extern "C" const SbxMoteur sbx_moteur_principal = {
     "principal", "PRINCIPAL", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
-    0, nullptr, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
-    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, tuiles climatiques de 32, visite des lignes actives tous les 4 pas, lignes independantes en parallele si plusieurs fils sont disponibles et la grille entierement active (ou active a 95 % a partir de 256 tuiles)",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, nullptr, masseEau, nullptr, nullptr, remuer, occuper,
+    1, REGLAGES, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
+    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, tuiles climatiques de 32, visite des lignes actives tous les 4 pas, lignes independantes en parallele si plusieurs fils sont disponibles et la grille entierement active (ou active a 95 % a partir de 256 tuiles) ; climat pixel ou poches d air connexes de 8x8 / 16x16, melange tous les 16 pas, rosee et pluie au pixel",
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr, remuer, occuper,
     nullptr, nullptr, bilan, saturations, energie, appuyer, energieAppuis, energieTransport,
     bilanCycle, celluleCycle, chaleurCycle, imageCycle
 };

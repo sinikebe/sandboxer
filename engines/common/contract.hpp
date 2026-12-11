@@ -121,7 +121,11 @@ template <const SbxMoteur& M> struct Export {
         return w && M.cycle_chaleur(w, x, y, heat);
     }
     static void cycleLayers(sbx_world* w, std::uint8_t* airborne, std::uint8_t* deposited) {
-        if (w && (airborne || deposited)) M.cycle_image(w, airborne, deposited);
+        if (w && (airborne || deposited)) M.cycle_image(w, airborne, deposited, nullptr);
+    }
+
+    static void weatherLayers(sbx_world* w, std::uint8_t* airborne, std::uint8_t* deposited, std::uint8_t* falling) {
+        if (w && (airborne || deposited || falling)) M.cycle_image(w, airborne, deposited, falling);
     }
 
     struct Tables {
@@ -173,6 +177,7 @@ template <const SbxMoteur& M> struct Export {
             e.water_cycle_cell = M.cycle_local ? cycleCell : nullptr;
             e.water_cycle_add_heat = M.cycle_chaleur ? cycleHeat : nullptr;
             e.read_cycle_layers = M.cycle_image ? cycleLayers : nullptr;
+            e.read_weather_layers = M.cycle_image ? weatherLayers : nullptr;
         }
     };
     static const sbx_engine* get(std::uint32_t rules) {

@@ -106,8 +106,8 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
     static int cycleChaleur(void* monde, int x, int y, int chaleur) {
         return e->water_cycle_add_heat(m(monde), x, y, chaleur);
     }
-    static void cycleImage(void* monde, std::uint8_t* condensat, std::uint8_t* depot) {
-        e->read_cycle_layers(m(monde), condensat, depot);
+    static void cycleImage(void* monde, std::uint8_t* condensat, std::uint8_t* depot, std::uint8_t* pluie) {
+        e->read_weather_layers(m(monde), condensat, depot, pluie);
     }
 
     // Remplit la table de l'application. Faux si la bibliothèque a été
@@ -157,7 +157,7 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
         t.cycle_eau = e->water_cycle_budget ? cycleEau : nullptr;
         t.cycle_local = e->water_cycle_cell ? cycleLocal : nullptr;
         t.cycle_chaleur = e->water_cycle_add_heat ? cycleChaleur : nullptr;
-        t.cycle_image = e->read_cycle_layers ? cycleImage : nullptr;
+        t.cycle_image = e->read_weather_layers ? cycleImage : nullptr;
         t.appuyer_sable = e->apply_sand_loads ? appuyerSable : nullptr;
         t.energie_appuis = e->sand_load_energy ? energieAppuis : nullptr;
         return true;

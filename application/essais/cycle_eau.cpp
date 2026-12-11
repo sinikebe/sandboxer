@@ -44,11 +44,11 @@ struct Monde {
     std::unique_ptr<sbx_world, decltype(moteur.world_destroy)> monde{nullptr, moteur.world_destroy};
     sbx_cycle_budget initial;
     int w, h;
-    explicit Monde(const Enceinte& e, unsigned options = SBX_WATER_CYCLE) : w(e.w), h(e.h) {
+    explicit Monde(const Enceinte& e, unsigned options = SBX_WATER_CYCLE, int modeClimat = 0) : w(e.w), h(e.h) {
         const sbx_cycle_setup climat{e.pores.data(), e.vapeur.data(), e.gouttes.data(), e.ouverte,
                                      e.temperatureDehors, e.humiditeDehors};
         const sbx_scene s{w, h, e.mat.data(), e.temperature.data(), nullptr, 1, options, &climat};
-        monde.reset(moteur.world_create(&s, nullptr));
+        monde.reset(moteur.world_create(&s, modeClimat ? &modeClimat : nullptr));
         verifier(monde != nullptr, "création du monde");
         initial = budget();
     }
@@ -708,13 +708,95 @@ void visitesDerniereBande() {
     verifier(std::strstr(stats, "CLIMAT 272/272") != nullptr, "union des tuiles contrôlées et parcourues");
 }
 
+void melangeZonal(int mode) {
+    // Une paroi d'un pixel se trouve à l'intérieur des deux partitions.
+    // Deux cases en contact diagonal restent dans deux poches distinctes.
+    Enceinte e(35, 23);
+    e.rectangle(11, 0, 12, 23, SBX_ROCK);
+    e.rectangle(19, 3, 25, 10, SBX_ROCK);
+    e.mat[e.i(21,5)] = e.mat[e.i(22,6)] = SBX_AIR;
+    e.vapeur[e.i(21,5)] = 6;
+    for (int y = 0; y < e.h; ++y) e.vapeur[e.i(1,y)] = 14;
+    Monde mur(e, SBX_WATER_CYCLE, mode);
+    verifier(moteur.setting(mur.monde.get(), 0, -1) == mode &&
+             moteur.setting(mur.monde.get(), 0, 0) == mode, "portée du climat fixée au chargement");
+    mur.pas(193); mur.bilan();
+    verifier(mur.local(9,8).vapor != 0, "la vapeur doit franchir la frontière d'une zone ouverte");
+    for (int y = 0; y < e.h; ++y) for (int x = 12; x < e.w; ++x)
+        verifier(mur.local(x,y).vapor == (x == 21 && y == 5 ? 6u : 0u),
+                 "la vapeur a traversé une paroi ou un angle fermé");
+
+    Enceinte fines(7, 7);
+    fines.gouttes[fines.i(3,3)] = 6;
+    Monde affiche(fines, SBX_WATER_CYCLE, mode);
+    std::vector<uint8_t> air(49), pluieImage(49), depots(49);
+    moteur.read_weather_layers(affiche.monde.get(), air.data(), depots.data(), pluieImage.data());
+    verifier(air[fines.i(3,3)] == 6 && !pluieImage[fines.i(3,3)], "la brume dense est affichée comme de la pluie");
+
+    Enceinte brouillard(27, 21);
+    std::fill(brouillard.vapeur.begin(), brouillard.vapeur.end(), 96);
+    Monde ciel(brouillard, SBX_WATER_CYCLE, mode);
+    bool brumeSeule = false, pluie = false;
+    for (int t = 0; t < 180; ++t) {
+        ciel.pas(1);
+        const auto b = ciel.budget();
+        if (b.condensate && !b.rain_deposited && !b.kinetic) brumeSeule = true;
+        if (b.rain_deposited) pluie = true;
+        if (t % 16 == 0) ciel.bilan();
+    }
+    ciel.bilan();
+    verifier(brumeSeule && pluie, "la brume doit précéder les précipitations");
+
+    Enceinte mouvement(48, 26);
+    std::fill(mouvement.vapeur.begin(), mouvement.vapeur.end(), 4);
+    mouvement.rectangle(0, 23, 48, 26, SBX_ROCK);
+    Monde stable(mouvement, SBX_WATER_CYCLE, mode);
+    for (int pas = 0; pas < 192; ++pas) {
+        const int x = 3 + std::abs(pas % 64 - 32);
+        const sbx_span aile{8, x, x + 5, SBX_SPAN_MOVING};
+        verifier(moteur.occupy(stable.monde.get(), &aile, 1) != 0, "survol en air libre");
+        stable.pas(1);
+    }
+    stable.bilan();
+    verifier(!stable.budget().rain_deposited && !stable.budget().condensed,
+             "un corps mobile dans l'air stable déclenche une précipitation");
+
+    Enceinte paroi(25, 20);
+    std::fill(paroi.vapeur.begin(), paroi.vapeur.end(), 12);
+    paroi.rectangle(0,17,25,20,SBX_ROCK);
+    for (int x = 7; x < 18; ++x) paroi.temperature[paroi.i(x,17)] = -100;
+    Monde rose(paroi, SBX_WATER_CYCLE, mode);
+    rose.pas(8); rose.bilan();
+    verifier(rose.budget().dew && !rose.budget().rain_deposited &&
+             rose.local(12,16).deposited_water && !rose.local(1,16).deposited_water,
+             "la rosée doit rester attachée à la paroi froide");
+
+    Enceinte front(577, 481);
+    front.ouverte = true; front.temperatureDehors = 110; front.humiditeDehors = 70;
+    std::fill(front.vapeur.begin(), front.vapeur.end(), 60);
+    auto signature = [&](int fils) {
+        sbx_set_thread_count(fils);
+        Monde monde(front, SBX_WATER_CYCLE, mode);
+        monde.pas(49); monde.bilan();
+        return signatureClimat(monde);
+    };
+    const auto serie = signature(1);
+    verifier(signature(4) == serie, "le climat de zone dépend du nombre de fils");
+    sbx_set_thread_count(1);
 }
 
-int main() {
+}
+
+int main(int argc, char** argv) {
     try {
         verifier(moteur.water_cycle_budget && moteur.water_cycle_cell && moteur.water_cycle_add_heat &&
-                 moteur.read_cycle_layers, "API du cycle manquante");
+                 moteur.read_cycle_layers && moteur.read_weather_layers, "API du cycle manquante");
         sbx_set_thread_count(1);
+        if (argc == 2 && !std::strcmp(argv[1], "--zones")) {
+            for (int mode : {1, 2}) melangeZonal(mode);
+            std::puts("Zones 8/16 : poches, survol, rosée, brume, pluie, bilans et fils vérifiés.");
+            return 0;
+        }
         sechageEtEquilibre(); roseeEtPluie(); pluieSurDuSable(); chauffageEtFrontiere();
         filmSurParoi(); energieDuTransport(); cyclesDeChauffage(); resistanceDuSable(); deplacementsEtOutils();
         piston(false); piston(true); bulleDansUnBassin(false); bulleDansUnBassin(true); pistonDevantUneBulle();

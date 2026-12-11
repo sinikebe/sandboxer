@@ -37,10 +37,12 @@ struct DefinitionScene {
     void (*remplir)(Scene&);
     const DefinitionScene* temoin = nullptr;  // même décor sans personnages, réservé au banc
     void (*initialiserEtat)(Scene&) = nullptr;
+    unsigned interactionsVisuelles = 0;
 };
 
 // La première scène du catalogue est celle qu'utilisent par défaut la coquille et le banc.
 const std::vector<DefinitionScene>& scenes();
+const std::vector<DefinitionScene>& scenesJouables();
 const std::vector<DefinitionScene>& scenesClimat();
 const DefinitionScene* trouverScene(const std::string& id);
 const DefinitionScene* trouverSceneBanc(const std::string& id);

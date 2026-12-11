@@ -40,6 +40,7 @@ class WaterCycle {
     std::vector<Cell> cells_;
     ClimateTiles tiles_;
     sbx_cycle_budget events_{};
+    int zoneSide_ = 0;
     bool open_ = false;
     int outsideT_ = 0, outsideVapor_ = 0;
     // Scratch touched only by occupancy. The proposal and its gas routes are
@@ -525,13 +526,18 @@ class WaterCycle {
     }
 
     template<class Changed>
-    void runoff(int k, PhaseFlux& phase, const Changed& changed) {
+    void fallDrops(int k, PhaseFlux& phase, const Changed& changed) {
         auto& a = cells_[k];
         const int below = k + g_.ligne;
-        if (a.drops >= RainSize) {
-            if (g_.c[below] == AIR) move(k, below, {0, 0, a.drops, 0}, -1, Motion::Falling);
-            else { deposit(k, below, a.drops, Source::Drops, phase); changed(k); }
-        }
+        if (g_.c[below] == AIR) move(k, below, {0, 0, a.drops, 0}, -1, Motion::Falling);
+        else { deposit(k, below, a.drops, Source::Drops, phase); changed(k); }
+    }
+
+    template<class Changed>
+    void runoff(int k, PhaseFlux& phase, const Changed& changed, bool falling) {
+        auto& a = cells_[k];
+        const int below = k + g_.ligne;
+        if (falling) fallDrops(k, phase, changed);
         if (!a.film) return;
         if (g_.c[below] == AIR) {
             move(k, below, {0, 0, 0, a.film}, -1);
@@ -636,6 +642,148 @@ class WaterCycle {
         return true;
     }
 
+    // Only the air and its suspended mist mix. A deposited film and a drop
+    // already in flight stay at their native site with their sensible heat.
+    bool mixRegion(const int* sites, int count, unsigned salt, PhaseFlux& phase,
+                   std::vector<int>& rain) {
+        I dry = 0, vapor = 0, mist = 0, sensible = 0, initialPotential = 0;
+        const int baseRow = sites[0] / g_.ligne;
+        struct Parcel { I fixedHeat, falling, dry, vapor, mist; int level; };
+        std::array<Parcel, AirWindow::MaxSide * AirWindow::MaxSide> parcels;
+        for (int i = 0; i < count; ++i) {
+            const int k = sites[i];
+            const Cell& a = cells_[k];
+            Parcel& p = parcels[i];
+            p.falling = a.kinetic ? a.drops : 0;
+            const I fixed = a.film + p.falling;
+            p.fixedHeat = fixed ? share(a.heat, fixed, a.mobile()) : 0;
+            p.level = baseRow - k / g_.ligne;
+            dry += a.dry;
+            vapor += a.vapor;
+            mist += a.drops - p.falling;
+            sensible += a.heat - p.fixedHeat;
+            initialPotential += I(G) * p.level * (a.vapor + a.drops - p.falling);
+        }
+        const I mass = dry + vapor + mist;
+        if (!mass) return false;
+        const I equilibrium = I(count) * saturation(temperatureWord(quotient(sensible, mass)));
+        const I oldMist = mist;
+        // A finite conversion rate lets the heat released by condensation
+        // change the next equilibrium. Mist must survive a visit before rain.
+        I condensed = 0;
+        if (vapor > equilibrium) {
+            condensed = std::min<I>(2 * count, (vapor - equilibrium + 3) / 4);
+        } else if (vapor < equilibrium && mist) {
+            condensed = -std::min<I>({mist, I(2 * count), (equilibrium - vapor + 3) / 4,
+                                       (sensible - AbsoluteZero * mass) / Latent});
+        }
+        mist += condensed;
+        vapor -= condensed;
+        const bool mature = std::min(oldMist, mist) >= I(RainSize) * count;
+        // Integer remainders are spread across the connected component.
+        // Each split sums exactly to its input, including a one-quantum trace.
+        struct Share {
+            I base;
+            int extra, cursor, count;
+            I next() {
+                cursor += extra;
+                if (cursor < count) return base;
+                cursor -= count;
+                return base + 1;
+            }
+        };
+        auto split = [&](I stock, unsigned offset) {
+            return Share{stock / count, int(stock % count), int(offset % unsigned(count)), count};
+        };
+        auto mixDry = split(dry, salt), mixVapor = split(vapor, salt >> 8), mixMist = split(mist, salt >> 16);
+        I finalPotential = 0;
+        for (int i = 0; i < count; ++i) {
+            auto& p = parcels[i];
+            p.dry = mixDry.next(); p.vapor = mixVapor.next(); p.mist = mixMist.next();
+            finalPotential += I(G) * p.level * (p.vapor + p.mist);
+        }
+        sensible += Latent * condensed + initialPotential - finalPotential;
+        // A very cold parcel cannot finance mixing its water uphill.
+        if (sensible < AbsoluteZero * mass) return false;
+        const I t = sensible / mass;
+        I remainder = sensible % mass;
+        bool changed = false;
+        for (int i = 0; i < count; ++i) {
+            const int k = sites[i];
+            const auto& p = parcels[i];
+            auto& a = cells_[k];
+            const I localMass = p.dry + p.vapor + p.mist;
+            const I tail = std::clamp<I>(remainder, -localMass, localMass);
+            remainder -= tail;
+            const I heat = p.fixedHeat + t * localMass + tail, drops = p.falling + p.mist;
+            changed |= a.heat != heat || a.drops != drops || a.vapor != p.vapor || a.dry != p.dry;
+            // A falling drop collects the mist mixed into its own pixel.
+            a.heat = heat; a.dry = p.dry; a.vapor = p.vapor; a.drops = drops;
+            if (mature && !p.falling && p.mist >= RainSize && (hash32(salt ^ unsigned(k)) & 3u) == 0)
+                rain.push_back(k);
+        }
+        if (condensed > 0) phase.condensed += condensed;
+        else phase.evaporated_drops -= condensed;
+        return changed;
+    }
+
+    struct ZoneResult {
+        PhaseFlux phase;
+        bool mixed = false;
+        std::vector<int> rain;
+    };
+    std::vector<AirWindow> windows_;
+    std::vector<ZoneResult> weather_;
+
+    template<class Changed>
+    void mixAtmosphere(unsigned step, unsigned salt, const Changed& changed) {
+        tiles_.windows(step, zoneSide_, windows_);
+        if (windows_.empty()) return;
+        weather_.resize(windows_.size());
+        const int jobs = int(windows_.size());
+#ifdef _OPENMP
+        const int workers = std::min(sbx_fils(), std::max(1, jobs * zoneSide_ * zoneSide_ / 8192));
+        #pragma omp parallel for schedule(static) if(workers > 1) num_threads(workers)
+#endif
+        for (int j = 0; j < jobs; ++j) {
+            auto& result = weather_[j];
+            result.mixed = false;
+            result.phase = {};
+            result.rain.clear();
+            windows_[j].components(g_.ligne, [&](int k) { return g_.c[k] == AIR; },
+                [&](const int* sites, int n) {
+                    result.mixed |= mixRegion(sites, n, hash32(salt ^ unsigned(sites[0])), result.phase, result.rain);
+                });
+        }
+        for (int j = 0; j < jobs; ++j) {
+            auto& result = weather_[j];
+            if (result.mixed && !tiles_.allAwake()) {
+                const auto& w = windows_[j];
+                tiles_.wake(w.x0-2, w.y0-2, w.x1+1, w.y1+1);
+            }
+            // Rain can cross a window boundary. Emit after all zone budgets
+            // are committed, with the same spatial order at every thread count.
+            for (int k : result.rain) {
+                if (g_.c[k] != AIR || cells_[k].drops < RainSize) continue;
+                wake(k);
+                fallDrops(k, result.phase, changed);
+            }
+            result.phase.addTo(events_);
+        }
+    }
+
+    void evaporateRain(int k, PhaseFlux& phase) {
+        auto& a = cells_[k];
+        const I deficit = saturation(temperature(k)) - a.vapor;
+        if (deficit <= 0) return;
+        const I q = std::min<I>({a.drops, (deficit + 7) / 8, available(k) / Latent});
+        if (!q) return;
+        const I ke = share(a.kinetic, q, a.drops);
+        a.kinetic -= ke; a.drops -= q; a.vapor += q;
+        a.heat += ke - Latent * q;
+        phase.evaporated_drops += q;
+    }
+
     template<class Row, class Changed>
     void denseRows(int first, unsigned step, const Row& row, PhaseFlux& phase, const Changed& changed) {
         const auto serial = [&](int y) {
@@ -706,7 +854,8 @@ public:
                                               [](int t) { return t < AbsoluteZero; });
     }
 
-    void initialize(const SbxScene& s) {
+    void initialize(const SbxScene& s, int zoneSide = 0) {
+        zoneSide_ = zoneSide;
         if (!(s.interactions & SBX_CYCLE_EAU)) return;
         cells_.resize(std::size_t(g_.ligne) * g_.hp);
         tiles_.initialize(g_.w, g_.h);
@@ -733,6 +882,12 @@ public:
 
     template<class Changed, class Swap>
     void step(unsigned step, unsigned salt, const Changed& changed, const Swap& swapWater) {
+        if (zoneSide_) stepMode<true>(step, salt, changed, swapWater);
+        else stepMode<false>(step, salt, changed, swapWater);
+    }
+private:
+    template<bool Zonal, class Changed, class Swap>
+    void stepMode(unsigned step, unsigned salt, const Changed& changed, const Swap& swapWater) {
         // A row's four faces, gravity and phase exchanges are visited every
         // four steps. Stagger the rows to bound the work of one native step.
         pressedBubbles_.clear();
@@ -749,8 +904,18 @@ public:
                     tiles_.wake(x-2, y-2, x+2, y+2);
                 }
                 const unsigned draw = hash32(salt ^ unsigned(k));
-                if (backwards ? x > 0 : x + 1 < g_.w) face(k, k + dx, draw, 0);
-                if (y + 1 < g_.h) face(k, k + g_.ligne, draw >> 8, 1);
+                if constexpr (Zonal) {
+                    // Atmospheric faces belong to the zone solve. Solid
+                    // conduction and material-air exchange stay at the pixel.
+                    const bool gas = g_.c[k] == AIR;
+                    if ((!gas || g_.c[k+dx] != AIR) && (backwards ? x > 0 : x + 1 < g_.w))
+                        face(k, k + dx, draw, 0);
+                    if ((!gas || g_.c[k+g_.ligne] != AIR) && y + 1 < g_.h)
+                        face(k, k + g_.ligne, draw >> 8, 1);
+                } else {
+                    if (backwards ? x > 0 : x + 1 < g_.w) face(k, k + dx, draw, 0);
+                    if (y + 1 < g_.h) face(k, k + g_.ligne, draw >> 8, 1);
+                }
                 if (g_.c[k] != AIR) continue;
                 if (open_ && !y) boundary(k, draw);
                 const bool openAir = g_.c[k-1] == AIR && g_.c[k+1] == AIR &&
@@ -763,8 +928,11 @@ public:
                 } else if (cells_[k].film) {
                     evaporateFilm(k, k, saturation(temperature(k)), phase);
                 }
-                cloud(k, phase);
-                if (cells_[k].drops >= RainSize || cells_[k].film) runoff(k, phase, notify);
+                if constexpr (Zonal) {
+                    if (cells_[k].kinetic) evaporateRain(k, phase);
+                } else cloud(k, phase);
+                const bool falling = Zonal ? cells_[k].kinetic > 0 : cells_[k].drops >= RainSize;
+                if (falling || cells_[k].film) runoff(k, phase, notify, falling);
                 if (openAir || !isolatedGas(k)) continue;
                 const int above = k - g_.ligne;
                 if (g_.c[above] == EAU) shiftBubble(k, above, k, swapWater, notify);
@@ -781,6 +949,7 @@ public:
             denseRows(first, step, row, phase, changed);
         });
         phase.addTo(events_);
+        if constexpr (Zonal) mixAtmosphere(step, salt, changed);
         // Finish each search that starts, then rotate priority if a large
         // basin used the pass's exploration budget. Ordinary block
         // permutations never search a basin.
@@ -796,6 +965,7 @@ public:
         }
     }
 
+public:
     bool permute(int k, int stride, unsigned p) {
         const int indices[] = {k, k+1, k+stride, k+stride+1};
         int after[4];
@@ -996,16 +1166,19 @@ public:
         c.deposited_water = quantityWord(a.film + (g_.c[k] == EAU ? liquid_.amount(k) : 0));
         return true;
     }
-    void image(std::uint8_t* air, std::uint8_t* deposited) const {
+    void image(std::uint8_t* air, std::uint8_t* deposited, std::uint8_t* falling) const {
         if (!active()) {
             const auto n = std::size_t(g_.w) * g_.h;
             if (air) std::fill_n(air, n, 0);
             if (deposited) std::fill_n(deposited, n, 0);
+            if (falling) std::fill_n(falling, n, 0);
             return;
         }
         for (int y = 0; y < g_.h; ++y) for (int x = 0; x < g_.w; ++x) {
             const int k = index(x, y), i = y * g_.w + x;
-            if (air) air[i] = std::uint8_t(std::min<I>(255, cells_[k].drops));
+            const auto drops = std::uint8_t(std::min<I>(255, cells_[k].drops));
+            if (air) air[i] = drops;
+            if (falling) falling[i] = (zoneSide_ ? cells_[k].kinetic > 0 : drops >= RainSize) ? drops : 0;
             if (deposited) {
                 const I q = cells_[k].film + (g_.c[k] == EAU ? liquid_.amount(k) : 0);
                 deposited[i] = std::uint8_t(std::min<I>(255, q));

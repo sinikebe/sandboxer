@@ -119,10 +119,14 @@ jobs:
           SBX_EXIGER_CLANG=1 engines/tests/sdk.sh paquet-engines/sandboxer-engines paquet-partage
           cmake --build build-partage -j --target essai-profil-partage
           ./build-partage/essai-profil-partage
-          # Le banc distribué retrouve les mêmes huit modes avec la bibliothèque partagée.
+          # La bibliothèque partagée couvre les huit interactions pour chacun des trois climats.
           ./build-partage/sandboxer-banc --scenes chute --largeur 160 --hauteur 90 \
             --echauffement 2 --mesures 5 | tee banc-partage.txt
-          grep -q '8 lignes attendues, 0 manquantes' banc-partage.txt
+          grep -Fxq 'Couverture : 24 lignes attendues, 0 manquantes' banc-partage.txt
+          awk -F '\t' '$1 == "principal" { pixel++ }
+                      $1 == "principal:climat=zone8" { huit++ }
+                      $1 == "principal:climat=zone16" { seize++ }
+                      END { exit !(pixel == 8 && huit == 8 && seize == 8) }' banc-partage.txt
       - name: Matrice du bouton Mesurer et de la CLI (issue 33)
         run: xvfb-run -a -s '-screen 0 1280x800x24' python3 application/essais/banc_interface.py build
       - name: Tests des moteurs Pixels et LBM

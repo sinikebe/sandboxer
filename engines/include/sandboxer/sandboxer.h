@@ -31,7 +31,7 @@ extern "C" {
 
 /* Version of this contract. An engine built against another version must not
  * be used: check sbx_engine.abi_version before anything else. */
-#define SBX_ABI_VERSION 5
+#define SBX_ABI_VERSION 6
 
 /* Materials shared by all engines. */
 enum { SBX_AIR = 0, SBX_WATER = 1, SBX_SAND = 2, SBX_ROCK = 3, SBX_MATERIAL_COUNT = 4 };
@@ -273,6 +273,10 @@ typedef struct sbx_engine {
     int (*water_cycle_cell)(sbx_world *world, int x, int y, sbx_cycle_cell *out);
     int (*water_cycle_add_heat)(sbx_world *world, int x, int y, int heat);
     void (*read_cycle_layers)(sbx_world *world, uint8_t *airborne, uint8_t *deposited);
+    /* Optional single-pass display layers. Airborne and deposited use the
+     * units of read_cycle_layers. Falling is the part of airborne currently
+     * falling, clamped to 255. Each output is independently optional. */
+    void (*read_weather_layers)(sbx_world *world, uint8_t *airborne, uint8_t *deposited, uint8_t *falling);
 } sbx_engine;
 
 /* Worker threads used by the engines of this process (OpenMP when available,

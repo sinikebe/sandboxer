@@ -181,7 +181,7 @@ typedef struct SbxMoteur {
     int (*cycle_eau)(void *monde, sbx_cycle_budget *sortie);
     int (*cycle_local)(void *monde, int x, int y, sbx_cycle_cell *sortie);
     int (*cycle_chaleur)(void *monde, int x, int y, int chaleur);
-    void (*cycle_image)(void *monde, uint8_t *condensat, uint8_t *depot);
+    void (*cycle_image)(void *monde, uint8_t *condensat, uint8_t *depot, uint8_t *pluie);
 } SbxMoteur;
 
 /* Nombre de fils de calcul (OpenMP si disponible, sinon 1). */

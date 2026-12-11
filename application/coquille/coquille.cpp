@@ -161,6 +161,7 @@ void dessinerCarte(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const s
 
 void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const std::vector<std::uint8_t>& saturations,
                    const std::vector<std::uint8_t>& condensat, const std::vector<std::uint8_t>& depots,
+                   const std::vector<std::uint8_t>& pluie,
                    int w, int h, const Palette& pal,
                    const sbx::Personnages& personnages) {
     void* pixels = nullptr;
@@ -177,7 +178,7 @@ void dessinerGrille(SDL_Texture* tex, const std::vector<std::uint8_t>& m, const 
                 out[x] = tons.air;
                 if (!condensat.empty()) {
                     const auto i = std::size_t(y) * w + x;
-                    if (condensat[i]) out[x] = condensat[i] < 4 ? 0xffcbdce0 : 0xff60b6ec;
+                    if (condensat[i]) out[x] = pluie[i] ? 0xff60b6ec : 0xffcbdce0;
                     else if (depots[i]) out[x] = 0xff83c7bd;
                 }
                 break;
@@ -234,7 +235,7 @@ public:
         rendu_.reset(SDL_CreateRenderer(fenetre_.get(), -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC));
         if (!rendu_) rendu_.reset(SDL_CreateRenderer(fenetre_.get(), -1, SDL_RENDERER_SOFTWARE));
         if (!rendu_) throw erreurSdl("Rendu");
-        chargerScene();
+        choisirScene(scene_);
         precedent_ = SDL_GetPerformanceCounter();
     }
     ~Coquille() { if (monde_) moteurMonde_->detruire(monde_); }
@@ -253,11 +254,17 @@ private:
     int largeur() const { return tailles[taille_].w; }
     int hauteur() const { return tailles[taille_].h; }
 
+    void choisirScene(int index) {
+        scene_ = index;
+        interactions_ |= sbx::scenesJouables()[std::size_t(index)].interactionsVisuelles;
+        chargerScene();
+    }
+
     void chargerScene() {
         // Le monde est recréé avec les réglages courants : ceux fixés à la
         // création prennent effet ici, ceux modifiés à chaud sont conservés.
         if (monde_) { moteurMonde_->detruire(monde_); monde_ = nullptr; }
-        const auto& def = sbx::scenes()[std::size_t(scene_)];
+        const auto& def = sbx::scenesJouables()[std::size_t(scene_)];
         const sbx::Scene s = sbx::construireScene(def, largeur(), hauteur(), graine_);
         const SbxScene contrat = s.contrat(interactions_);
         personnages_.charger(contrat, &moteur());
@@ -292,6 +299,7 @@ private:
         saturations_.resize((contrat.interactions & (SBX_ABSORPTION | SBX_CYCLE_EAU)) && moteur().saturations_sable ? materiaux_.size() : 0);
         condensat_.resize((contrat.interactions & SBX_CYCLE_EAU) && moteur().cycle_image ? materiaux_.size() : 0);
         depots_.resize(condensat_.size());
+        pluie_.resize(condensat_.size());
         if (!texture_ || texW_ != largeur() || texH_ != hauteur()) {
             texture_.reset(SDL_CreateTexture(rendu_.get(), SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
                                              largeur(), hauteur()));
@@ -390,7 +398,7 @@ private:
     bool fumee_;
     std::uint32_t graine_ = 1;
     void* monde_ = nullptr;
-    std::vector<std::uint8_t> materiaux_, nuances_, saturations_, condensat_, depots_;
+    std::vector<std::uint8_t> materiaux_, nuances_, saturations_, condensat_, depots_, pluie_;
     sbx::Personnages personnages_;
     Camera camera_;
     int pinceau_ = SBX_SABLE, pinceauRayon_ = 2;
@@ -480,6 +488,7 @@ void Coquille::disposer(int w, int h) {
     interaction(absorption_, "ABSORPTION (A)", SBX_ABSORPTION);
     interaction(empreintes_, "EMPREINTES (E)", SBX_EMPREINTES);
     interaction(cycle_, "CYCLE EAU (C)", SBX_CYCLE_EAU);
+    bouton(echelleCycle_, "BANC CLIMAT"); placer(echelleCycle_);
     // Rangées 3 et 4 : préréglages du moteur, puis un bouton par réglage (clic : valeur suivante).
     // Dans une petite fenêtre, elles se replient derrière le bouton « REGLAGES »
     // pour laisser la place à la scène.
@@ -494,7 +503,6 @@ void Coquille::disposer(int w, int h) {
         replier_.choisi = deplie;
         placer(replier_);
     }
-    bouton(echelleCycle_, "BANC CLIMAT"); placer(echelleCycle_);
     aLaLigne();
     prereglages_.resize(deplie && m.nb_prereglages > 1 ? std::size_t(m.nb_prereglages) : 0);
     const int prereglage = config_.prereglage();
@@ -513,7 +521,7 @@ void Coquille::disposer(int w, int h) {
     if (!reglages_.empty()) aLaLigne();
 
     // Rangée 5 : scènes communes
-    const auto& defs = sbx::scenes();
+    const auto& defs = sbx::scenesJouables();
     scenes_.resize(defs.size());
     for (std::size_t i = 0; i < defs.size(); ++i) {
         bouton(scenes_[i], defs[i].bouton);
@@ -588,7 +596,7 @@ void Coquille::cliquer(int x, int y) {
             if (touche(prereglages_[i])) { config_ = sbx::configurationDuPrereglage(moteur(), i); chargerScene(); return; }
         for (int i = 0; i < int(reglages_.size()); ++i)
             if (touche(reglages_[i])) { fixerReglage(i, (config_.valeurs[std::size_t(i)] + 1) % moteur().reglages[i].nb_valeurs); return; }
-        for (int i = 0; i < int(scenes_.size()); ++i) if (touche(scenes_[i])) { scene_ = i; chargerScene(); return; }
+        for (int i = 0; i < int(scenes_.size()); ++i) if (touche(scenes_[i])) { choisirScene(i); return; }
     }
 }
 
@@ -600,12 +608,12 @@ void Coquille::dessiner(int sx, int sy) {
     if (sale_ && monde_) {
         moteur().materiaux(monde_, materiaux_.data());
         if (!saturations_.empty()) moteur().saturations_sable(monde_, saturations_.data());
-        if (!condensat_.empty()) moteur().cycle_image(monde_, condensat_.data(), depots_.data());
+        if (!condensat_.empty()) moteur().cycle_image(monde_, condensat_.data(), depots_.data(), pluie_.data());
         if (moteur().nuances) {
             nuances_.resize(materiaux_.size());
             moteur().nuances(monde_, nuances_.data());
             dessinerCarte(texture_.get(), materiaux_, nuances_, saturations_, largeur(), hauteur(), personnages_);
-        } else dessinerGrille(texture_.get(), materiaux_, saturations_, condensat_, depots_, largeur(), hauteur(), *palette_, personnages_);
+        } else dessinerGrille(texture_.get(), materiaux_, saturations_, condensat_, depots_, pluie_, largeur(), hauteur(), *palette_, personnages_);
         sale_ = false;
     }
     if (aPropos_) dessinerAPropos();
@@ -874,7 +882,7 @@ bool Coquille::image() {
     if (quitter_) return false;
     if (fumee_ && ++images_ >= 4) {
         std::printf("OK : %s (%s), scène %s, %d x %d, %ld pas simules et affiches\n",
-                    config_.id().c_str(), config_.reglages().c_str(), sbx::scenes()[scene_].id, largeur(), hauteur(), pas_);
+                    config_.id().c_str(), config_.reglages().c_str(), sbx::scenesJouables()[scene_].id, largeur(), hauteur(), pas_);
         return false;
     }
 #ifndef __EMSCRIPTEN__
@@ -906,7 +914,7 @@ int main(int argc, char** argv) {
             if (!sbx::lireConfiguration(v, config, &erreur)) { std::fprintf(stderr, "Moteur : %s\n", erreur.c_str()); return 2; }
             ++i;
         } else if (a == "--scene" && v) {
-            const auto& d = sbx::scenes();
+            const auto& d = sbx::scenesJouables();
             int trouve = -1;
             for (int k = 0; k < int(d.size()); ++k) if (!std::strcmp(d[k].id, v)) trouve = k;
             if (trouve < 0) { std::fprintf(stderr, "Scène inconnue : %s\n", v); return 2; }

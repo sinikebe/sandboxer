@@ -37,7 +37,7 @@ def verifier_interactions(fenetre):
     commande("windowfocus", fenetre)
     attendre_boutons(interactions, False, False)
     commande("key", "n")  # la simulation reste en pause, quel que soit le pas de démarrage
-    cliquer(30, 92)  # Confluence avec la graine initiale
+    cliquer(30, 128)  # Confluence, sous la rangée du réglage climatique
 
     def simuler():
         # Le changement de pinceau visible confirme que la coquille a traité
@@ -68,10 +68,19 @@ def verifier_interactions(fenetre):
     cliquer(515, 56)
     cycle = simuler()
     assert cycle != temoin, "Le cycle doit modifier la scène"
+    # Le réglage à froid recharge Confluence à la même graine. Les trois
+    # images sont distinctes et un tour complet retrouve la référence.
+    cliquer(55, 94)
+    zone8 = simuler()
+    cliquer(55, 94)
+    zone16 = simuler()
+    assert len({cycle, zone8, zone16}) == 3, "Le sélecteur de climat ne change pas la physique rendue"
+    cliquer(55, 94)
+    assert simuler() == cycle, "Le retour au climat au pixel ne reproduit pas le témoin"
     commande("key", "c")
     assert simuler() == temoin, "Couper le cycle doit rétablir le témoin"
     commande("key", "a")
-    cliquer(960, 92)  # retour à l'affichage Personnages pour l'essai du bouton Mesurer
+    cliquer(960, 128)  # retour à l'affichage Personnages pour l'essai du bouton Mesurer
     attendre_boutons(interactions, True, False)
     for _ in range(4):  # recharger aux quatre tailles, puis retrouver 320 × 180
         cliquer(555, 22)

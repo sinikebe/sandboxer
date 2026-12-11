@@ -38,6 +38,20 @@ def lignes(rapport):
     return list(csv.DictReader(table.splitlines(), delimiter="\t"))
 
 
+def verifier_temoin(rapport):
+    paires = {}
+    for r in lignes(rapport):
+        if "cycle-eau" in r["interactions"]:
+            continue
+        mesures = {k: v for k, v in r.items() if not k.endswith(" ms") and
+                   k not in ("moteur", "réglages", "mémoire résidente Kio")}
+        par_mode = paires.setdefault((r["scène"], r["interactions"]), {})
+        assert r["réglages"] not in par_mode
+        par_mode[r["réglages"]] = mesures
+    for cle, paire in paires.items():
+        assert len(paire) == 3 and all(valeur == paire["principal climat=pixel"] for valeur in paire.values()), cle
+
+
 def empreintes(rapport, attendus):
     resultat = {}
     for ligne in lignes(rapport):
@@ -141,31 +155,37 @@ def rapport_bouton(executable, dossier):
 
 
 def echelle_cycle(rapport):
-    resultats = {r["scène"]: r for r in lignes(rapport)}
-    assert len(resultats) == 9 and "9 lignes attendues, 0 manquantes" in rapport
-    empreintes = []
-    for h in (192, 768, 3072):
-        def ligne(nom):
-            r = resultats[f"{nom} (192x{h})"]
-            assert r["interactions"] == "cycle-eau" and float(r["p95 ms"]) >= 0
-            assert int(r["tuiles totales"]) == 6 * (h // 32)
-            assert int(r["mémoire résidente Kio"]) > 0  # cet essai graphique tourne sous Linux
-            return r
-        assert float(ligne("air-sec")["tuiles visitées/pas"]) == 0
-        bassin = ligne("bassin-local")
-        assert int(bassin["évaporation eau libre"]) > 0
-        empreintes.append(bassin["empreinte climat du bassin 128x128"])
-        pluie = ligne("pluie-etendue")
-        assert int(pluie["pluie déposée"]) > 0
-        assert float(pluie["tuiles visitées/pas"]) > 0.8 * int(pluie["tuiles totales"])
-    assert len(set(empreintes)) == 1 and re.fullmatch(r"[a-f0-9]{8}", empreintes[0])
-    assert float(bassin["tuiles visitées/pas"]) < int(bassin["tuiles totales"]) / 4
-    return {scene: (r["empreinte"], r["tuiles visitées/pas"]) for scene, r in resultats.items()}
+    mesures = lignes(rapport)
+    assert len(mesures) == 27 and "27 lignes attendues, 0 manquantes" in rapport
+    relevé = {}
+    for moteur in ("principal", "principal:climat=zone8", "principal:climat=zone16"):
+        resultats = {r["scène"]: r for r in mesures if r["moteur"] == moteur}
+        assert len(resultats) == 9
+        empreintes = []
+        for h in (192, 768, 3072):
+            def ligne(nom):
+                r = resultats[f"{nom} (192x{h})"]
+                assert r["interactions"] == "cycle-eau" and float(r["p95 ms"]) >= 0
+                assert int(r["tuiles totales"]) == 6 * (h // 32)
+                assert int(r["mémoire résidente Kio"]) > 0  # cet essai graphique tourne sous Linux
+                return r
+            assert float(ligne("air-sec")["tuiles visitées/pas"]) == 0
+            bassin = ligne("bassin-local")
+            assert int(bassin["évaporation eau libre"]) > 0
+            empreintes.append(bassin["empreinte climat du bassin 128x128"])
+            pluie = ligne("pluie-etendue")
+            assert int(pluie["pluie déposée"]) > 0
+            assert float(pluie["tuiles visitées/pas"]) > 0.8 * int(pluie["tuiles totales"])
+        assert len(set(empreintes)) == 1 and re.fullmatch(r"[a-f0-9]{8}", empreintes[0])
+        assert float(bassin["tuiles visitées/pas"]) < int(bassin["tuiles totales"]) / 4
+        relevé.update({(moteur, scene): (r["empreinte"], r["tuiles visitées/pas"]) for scene, r in resultats.items()})
+    return relevé
 
 
 def verifier(build):
     executable = build / "sandboxer"
-    for options, scene in (([], "confluence"), (["--scene", "besoin"], "besoin")):
+    for scene in ("confluence", "besoin", "survol-sec", "paroi-froide", "averse"):
+        options = [] if scene == "confluence" else ["--scene", scene]
         fumee = subprocess.check_output(
             [executable, "--smoke-test", "--taille", "320X180", "--fils", "1", *options],
             env=dict(os.environ, SDL_VIDEODRIVER="dummy"), text=True,
@@ -177,10 +197,30 @@ def verifier(build):
                  "--echauffement", "100", "--mesures", "300"]
     attendus = couples_attendus(banc)
     cli = subprocess.check_output([banc, *protocole], text=True)
+    verifier_temoin(cli)
     reference = empreintes(cli, attendus)
-    for options in (["--matrice"], ["--moteurs", "principal"]):
-        rapport = subprocess.check_output([banc, *options, *protocole], text=True)
-        assert empreintes(rapport, attendus) == reference
+    assert empreintes(subprocess.check_output([banc, "--matrice", *protocole], text=True), attendus) == reference
+    for moteur in ("principal", "principal:climat=zone8", "principal:climat=zone16"):
+        extrait = {cle: r for cle, r in reference.items() if r["moteur"] == moteur}
+        rapport = subprocess.check_output([banc, "--moteurs", moteur, *protocole], text=True)
+        assert empreintes(rapport, extrait.keys()) == extrait
+    # Reproduire la traînée dans la scène réellement pilotée par la coquille.
+    # Le témoin utilise la même atmosphère et le même terrain sans libellule.
+    demos = subprocess.check_output(
+        [banc, "--largeur", "160", "--hauteur", "90", "--fils", "1", "--echauffement", "0", "--mesures", "400",
+         "--interactions", "cycle-eau", "--scenes", "survol-sec,survol-sec-temoin,paroi-froide,averse"], text=True)
+    diagnostics = lignes(demos)
+    assert len(diagnostics) == 12
+    for r in diagnostics:
+        pluie, rosee = int(r["pluie déposée"]), int(r["rosée"])
+        if r["scène"] == "survol-sec-temoin":
+            assert pluie == rosee == int(r["condensation"]) == 0, r
+        elif r["scène"] == "survol-sec" and r["moteur"] != "principal":
+            assert pluie == 0, r
+        elif r["scène"] == "paroi-froide":
+            assert rosee > 0, r
+        elif r["scène"] == "averse":
+            assert pluie > 0, r
     with tempfile.TemporaryDirectory() as dossier:
         copie, climat = rapport_bouton(executable, Path(dossier))
     assert reference == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
@@ -218,9 +258,10 @@ def verifier(build):
         [banc, "--scenes", "u-ferme", "--interactions", "absorption", *protocole,
          "--largeur", "96", "--hauteur", "54"], text=True
     )
-    ligne_repos, = lignes(repos)
-    assert ligne_repos["eau retenue début"] == ligne_repos["eau retenue fin"]
-    assert "Aucune variation de mouillage" in ligne_repos["remarque"], ligne_repos
+    verifier_temoin(repos)
+    for ligne_repos in lignes(repos):
+        assert ligne_repos["eau retenue début"] == ligne_repos["eau retenue fin"]
+        assert "Aucune variation de mouillage" in ligne_repos["remarque"], ligne_repos
 
     scenes = ["chute", "nuage", "confluence-temoin"]
     choix = subprocess.check_output([banc, "--moteurs", "principal", "--interactions", "temoin", "--scenes", ",".join(scenes), *protocole], text=True)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "air_regions.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <set>
@@ -37,6 +39,7 @@ public:
     void visit(unsigned step, int period, const Quiet& quiet, const Span& span, const Dense& dense) {
         ++pass_;
         visited_ = 0;
+        denseVisited_ = 0;
         // A tile sleeps only after a proof of equilibrium for every site. An
         // unlucky random draw or a slow pore is never evidence of equilibrium.
         if (step % 32 == 0) {
@@ -65,7 +68,7 @@ public:
         if (allAwake()) {
             // A storm visits whole rows without consulting an index per tile.
             const int updated = first < height_ ? ((height_ - 1 - first) / Side + 1) * columns_ : 0;
-            visited_ = updated;
+            visited_ = denseVisited_ = updated;
             // The physical pass covers this prefix. A sleep check may also
             // have visited tiles in a short last band with no scheduled row.
             if (step % 32 == 0) {
@@ -94,6 +97,45 @@ public:
         }
     }
 
+    // Gas mixes once per 16 steps. Partition shifts permit transport across
+    // window borders. Gather before running: a changed edge can wake a tile.
+    void windows(unsigned step, int side, std::vector<AirWindow>& jobs) {
+        jobs.clear();
+        if (active_.empty()) return;
+        const unsigned epoch = step / 16;
+        const int sx = (epoch & 1u) ? side / 2 : 0;
+        const int sy = ((epoch ^ (epoch >> 1)) & 1u) ? side / 2 : 0;
+        const int phase = int(step & 15u);
+        auto gather = [&](int xmin, int ymin, int xmax, int ymax, int owner) {
+            const int lastX = (xmax - 1 + sx) / side;
+            for (int by = (ymin + sy) / side; by <= (ymax - 1 + sy) / side; ++by) {
+                int bx = (xmin + sx) / side;
+                bx += (phase - (3 * by + bx)) & 15;
+                for (; bx <= lastX; bx += 16) {
+                    const int x = bx * side - sx, y = by * side - sy;
+                    const AirWindow region{std::max(0, x), std::max(0, y),
+                                           std::min(width_, x + side), std::min(height_, y + side)};
+                    int first = -1;
+                    for (int ty = region.y0 / Side; ty <= (region.y1 - 1) / Side; ++ty)
+                        for (int tx = region.x0 / Side; tx <= (region.x1 - 1) / Side; ++tx) {
+                            const int id = ty * columns_ + tx;
+                            if (awake_[id] && first < 0) first = id;
+                            if (id >= denseVisited_) countVisit(id);
+                        }
+                    if (owner < 0 || first == owner) jobs.push_back(region);
+                }
+            }
+        };
+        if (allAwake()) { gather(0, 0, width_, height_, -1); return; }
+        for (const int id : active_) {
+            const int x = (id % columns_) * Side, y = (id / columns_) * Side;
+            gather(x, y, std::min(width_, x + Side), std::min(height_, y + Side), id);
+        }
+        std::sort(jobs.begin(), jobs.end(), [](const AirWindow& a, const AirWindow& b) {
+            return a.y0 == b.y0 ? a.x0 < b.x0 : a.y0 < b.y0;
+        });
+    }
+
     bool allAwake() const { return int(active_.size()) == total(); }
     int visited() const { return visited_; }
     int total() const { return int(awake_.size()); }
@@ -114,7 +156,7 @@ private:
         return false;
     }
 
-    int width_ = 0, height_ = 0, columns_ = 0, rows_ = 0, visited_ = 0;
+    int width_ = 0, height_ = 0, columns_ = 0, rows_ = 0, visited_ = 0, denseVisited_ = 0;
     std::set<int> active_;
     std::vector<std::uint8_t> awake_;
     std::vector<std::uint64_t> lastVisit_;

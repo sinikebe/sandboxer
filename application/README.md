@@ -25,7 +25,11 @@ Activer **Absorption** dans Confluence, observer le bord du gué ou déposer de 
 
 Activer **Empreintes** et suivre les pieds de l’humain sur la berge et la réception de la grenouille après un bond. La charge déplace ou tasse le sable sous leurs appuis. Mettre la simulation en pause et avancer d’un pas permet de comparer le relief avant et après le contact. La libellule survole le terrain.
 
-Activer **Cycle eau (C)** sur Confluence. Zoomer sur la rive gauche pour suivre le séchage du sable préhumide, puis au-dessus du gué à droite pour voir la vapeur du front humide se condenser. La brume claire et les gouttes bleues représentent la quantité de liquide présente dans l’air. Le liseré turquoise signale un film liquide déposé. Survoler un pixel affiche sa température en °C, son humidité relative (HR) et son condensat en fractions de pixel d’eau, ou la saturation de ses pores pour le sable. La pause et le pas unique permettent de suivre une goutte. La pluie utilise les réserves de la scène. Les bords de Confluence sont fermés.
+Activer **Cycle eau (C)** sur Confluence. Zoomer sur la rive gauche pour suivre le séchage du sable préhumide, puis au-dessus du gué à droite pour voir la vapeur du front humide se condenser. La brume en suspension apparaît en gris clair et les gouttes en chute en bleu. Le liseré turquoise signale un film liquide déposé. Survoler un pixel affiche sa température en °C, son humidité relative (HR) et son condensat en fractions de pixel d’eau, ou la saturation de ses pores pour le sable. La pause et le pas unique permettent de suivre une goutte. La pluie utilise les réserves de la scène. Les bords de Confluence sont fermés.
+
+Sur cette branche, ouvrir **Réglages** et cliquer sur **Climat** pour passer de **Pixel** à **Zone 8 × 8** puis **Zone 16 × 16**. Le changement recharge la scène. Les zones mélangent l’air qui communique par les côtés tous les 16 pas. Une paroi coupe le mélange. L’humidité excédentaire forme d’abord de la brume. Quand la brume persiste et devient assez dense, des gouttes commencent à tomber. La rosée, l’évaporation et le contact avec le sol restent locaux. Les stocks de chaque pixel restent disponibles dans l’inspecteur.
+
+Trois scènes activent le cycle à leur ouverture. Dans **Survol sec**, suivre la libellule dans un air stable. Dans **Paroi froide**, regarder où la rosée se dépose sur le panneau. Dans **Averse**, l’air chargé en vapeur surplombe un sol sec. Comparer le délai entre la formation de la brume et l’arrivée de la pluie au sol.
 
 ## Utilisation
 
@@ -34,9 +38,9 @@ Activer **Cycle eau (C)** sur Confluence. Zoomer sur la rive gauche pour suivre 
 - Cliquer ou glisser dans la vue dépose le matériau choisi. La molette règle le zoom. Espace met en pause et N avance d’un pas.
 - Le bas de la fenêtre montre le pixel survolé (matériau, température, humidité) et la version : branche, numéro de build, commit.
 - « À propos » affiche la version et le commit (lien vers GitHub), un lien vers la note de mise à jour de la release, et l’historique des commits avec la note de chacun (clic pour la déplier). L’historique est intégré au binaire et se lit hors ligne.
-- **Mesurer** rejoue Confluence avec les huit combinaisons des trois réglages, témoin compris, quelle que soit la scène ou la sélection affichée. Le rapport est copié dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. En cas d’échec, le rapport indique les lignes concernées.
+- **Mesurer** rejoue Confluence avec les huit combinaisons d’interactions pour chacun des trois climats, soit 24 mesures, quelle que soit la scène ou la sélection affichée. Le rapport est copié dans le presse-papiers. Pour reproduire la mesure en ligne de commande, utiliser `--echauffement 100 --mesures 300` avec la taille, la graine et le nombre de fils du rapport. En cas d’échec, le rapport indique les lignes concernées.
 
-Le bouton **Banc climat** mesure le cycle de l’eau seul en air sec, dans un petit bassin qui s’évapore et sous une pluie généralisée. Il conserve la largeur de 192 pixels et porte la hauteur de 192 à 768 puis 3 072 pixels. Le bassin garde ainsi les mêmes voisins et les mêmes tirages. Le rapport donne le p95, la moyenne des tuiles dont le moteur vérifie l’équilibre ou calcule les échanges à chaque pas et la mémoire résidente de tout le processus sur Android, Linux et Windows. Une empreinte du climat dans la fenêtre de 128 × 128 pixels autour du bassin et les bilans vérifient que le bassin évolue de la même façon. La commande `sandboxer-banc --echelle-cycle --fils 1 --echauffement 100 --mesures 300` reproduit le protocole sur un fil.
+Le bouton **Banc climat** mesure le cycle de l’eau seul en air sec, dans un petit bassin qui s’évapore et sous une pluie généralisée. Il couvre les trois climats en 27 mesures. Il conserve la largeur de 192 pixels et porte la hauteur de 192 à 768 puis 3 072 pixels. Le bassin garde ainsi les mêmes voisins et les mêmes tirages. Le rapport donne le p95, la moyenne des tuiles dont le moteur vérifie l’équilibre ou calcule les échanges à chaque pas et la mémoire résidente de tout le processus sur Android, Linux et Windows. Une empreinte du climat dans la fenêtre de 128 × 128 pixels autour du bassin et les bilans vérifient que le bassin évolue de la même façon. La commande `sandboxer-banc --echelle-cycle --fils 1 --echauffement 100 --mesures 300` reproduit le protocole sur un fil.
 
 Ligne de commande : `sandboxer [--moteur principal] [--scene id] [--taille 960X540] [--fils N] [--a-propos] [--version] [--smoke-test]`. Le lanceur ajoute `--donnees`, `--temoin` et `--lanceur`.
 
@@ -64,7 +68,7 @@ Les APK sont signés par une clé privée gardée dans les secrets de l’intég
 
 ## Banc de mesure
 
-`sandboxer-banc` mesure par défaut les huit combinaisons du moteur principal sur Confluence en 960 × 540, avec la graine 1, 200 pas d’échauffement et 1 000 pas mesurés hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas ainsi que l’empreinte finale de la grille.
+`sandboxer-banc` mesure par défaut les 24 combinaisons du moteur principal sur Confluence en 960 × 540, avec la graine 1, 200 pas d’échauffement et 1 000 pas mesurés hors rendu. Il donne la médiane, le 95e percentile et la moyenne du temps par pas ainsi que l’empreinte finale de la grille.
 
 ```sh
 sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1000] \
@@ -72,7 +76,7 @@ sandboxer-banc [--largeur 960] [--hauteur 540] [--echauffement 200] [--mesures 1
                [--interactions temoin,cycle-eau,absorption+empreintes+cycle-eau] [--fils N] [--graine 1] [--liste]
 ```
 
-`--liste` affiche le moteur, ses réglages disponibles, les scènes et les noms acceptés par `--interactions`. Sans filtre, la CLI et le bouton produisent les mêmes huit lignes à protocole identique. `--matrice` reste disponible pour les scripts. Le rapport donne l’empreinte, les temps par pas et le nombre de lignes attendues ou manquantes. La CLI renvoie un code d’échec pour une mesure manquante ou en erreur.
+`--liste` affiche le moteur, ses réglages disponibles, les scènes et les noms acceptés par `--interactions`. Sans filtre, la CLI et le bouton produisent les mêmes 24 lignes à protocole identique. `--matrice` reste disponible pour les scripts. Le rapport donne l’empreinte, les temps par pas et le nombre de lignes attendues ou manquantes. La CLI renvoie un code d’échec pour une mesure manquante ou en erreur.
 
 L’option `--scenes` remplace la sélection par défaut. Utiliser `--scenes chute,nuage` pour comparer un ancien relevé, `--scenes confluence-temoin,confluence` pour mesurer le coût des trois personnages dans le même décor, ou `--scenes personnages-temoin,personnages` pour le mesurer sur la berge. Pour comparer les anciens relevés, sélectionner aussi `--interactions temoin`.
 

@@ -54,19 +54,25 @@ void remplirBerge(Scene& s, int hauteur) {
     }
 }
 
+SbxPoint auPourcent(const Scene& s, int hauteur, int x, int y) {
+    return {(s.largeur - 1) * x / 100, (hauteur - 1) * y / 100};
+}
+
+SbxParcours volLibellule(const Scene& s, int hauteur, const SbxPoint (&volEnPourcent)[4]) {
+    SbxParcours vol{SBX_LIBELLULE, std::max(1, hauteur * 8 / 100), std::max(1, hauteur * 4 / 100), 4, 2, {}};
+    for (int i = 0; i < vol.nb_points; ++i)
+        vol.points[i] = auPourcent(s, hauteur, volEnPourcent[i].x, volEnPourcent[i].y);
+    return vol;
+}
+
 void ajouterParcoursBerge(Scene& s, int hauteur, int departGrenouille,
                          const SbxPoint (&volEnPourcent)[4]) {
-    const auto point = [&](int x, int y) {
-        return SbxPoint{(s.largeur - 1) * x / 100, (hauteur - 1) * y / 100};
-    };
     const auto taille = [&](int pourcent) { return std::max(1, hauteur * pourcent / 100); };
-    SbxParcours libellule{SBX_LIBELLULE, taille(8), taille(4), 4, 2, {}};
-    for (int i = 0; i < libellule.nb_points; ++i)
-        libellule.points[i] = point(volEnPourcent[i].x, volEnPourcent[i].y);
+    const auto point = [&](int x, int y) { return auPourcent(s, hauteur, x, y); };
     s.parcours = {
         {SBX_HUMAIN, taille(4), taille(10), 2, -1, {point(10, 67), point(90, 67)}},
         {SBX_GRENOUILLE, taille(6), taille(4), 2, -1, {point(departGrenouille, 67), point(83, 67)}},
-        libellule,
+        volLibellule(s, hauteur, volEnPourcent),
     };
 }
 
@@ -221,6 +227,56 @@ void pluieEtendue(Scene& s) {
     s.climat = std::move(climat);
 }
 
+// Des enceintes identiques permettent de distinguer la trace d'un survol,
+// le dépôt sur une surface froide et la pluie d'un nuage déjà humide.
+void solClimat(Scene& s) {
+    for (int y = s.hauteur * 9 / 10; y < s.hauteur; ++y)
+        std::fill_n(s.materiaux.begin() + std::size_t(y) * s.largeur, s.largeur, SBX_ROCHE);
+}
+
+void libelluleAuSec(Scene& s) {
+    solClimat(s);
+    s.parcours.push_back(volLibellule(s, s.hauteur, {{15, 42}, {71, 20}, {82, 61}, {39, 68}}));
+}
+
+template<class Vapeur>
+void initialiserAir(Scene& s, Vapeur vapeur) {
+    airSec(s);
+    auto climat = std::make_shared<ClimatInitial>();
+    climat->vapeur.resize(s.materiaux.size());
+    for (int y = 0; y < s.hauteur; ++y) for (int x = 0; x < s.largeur; ++x) {
+        const auto i = std::size_t(y) * s.largeur + x;
+        if (s.materiaux[i] == SBX_AIR) climat->vapeur[i] = vapeur(x, y);
+    }
+    climat->conditions.vapor = climat->vapeur.data();
+    s.climat = std::move(climat);
+}
+
+void atmosphereStable(Scene& s) { initialiserAir(s, [](int, int) { return 4; }); }
+
+void panneauFroid(Scene& s) {
+    solClimat(s);
+    for (int y = s.hauteur / 3; y < s.hauteur * 9 / 10; ++y)
+        for (int x = s.largeur / 2; x < std::min(s.largeur, s.largeur / 2 + std::max(1, s.largeur / 20)); ++x)
+            s.materiaux[std::size_t(y) * s.largeur + x] = SBX_ROCHE;
+}
+
+void atmosphereParoi(Scene& s) {
+    initialiserAir(s, [](int, int) { return 12; });
+    for (int y = 0; y < s.hauteur * 9 / 10; ++y) for (int x = 0; x < s.largeur; ++x) {
+        const auto i = std::size_t(y) * s.largeur + x;
+        if (s.materiaux[i] == SBX_ROCHE) s.temperature[i] = -100;
+    }
+}
+
+void frontHumide(Scene& s) {
+    initialiserAir(s, [&](int x, int y) {
+        const bool front = x >= s.largeur / 4 && x < s.largeur * 3 / 4 &&
+                           y >= s.hauteur / 5 && y <= s.hauteur * 4 / 5;
+        return front ? 80 : 12;
+    });
+}
+
 } // namespace
 
 unsigned Scene::materiauxPresents() const {
@@ -245,6 +301,18 @@ const std::vector<DefinitionScene>& scenes() {
     return liste;
 }
 
+const std::vector<DefinitionScene>& scenesJouables() {
+    static const DefinitionScene temoinSec{"survol-sec-temoin", "SURVOL TEMOIN", solClimat, nullptr, atmosphereStable};
+    static const std::vector<DefinitionScene> liste = [] {
+        auto defs = scenes();
+        defs.push_back({"survol-sec", "SURVOL SEC", libelluleAuSec, &temoinSec, atmosphereStable, SBX_CYCLE_EAU});
+        defs.push_back({"paroi-froide", "PAROI FROIDE", panneauFroid, nullptr, atmosphereParoi, SBX_CYCLE_EAU});
+        defs.push_back({"averse", "AVERSE", solClimat, nullptr, frontHumide, SBX_CYCLE_EAU});
+        return defs;
+    }();
+    return liste;
+}
+
 const std::vector<DefinitionScene>& scenesClimat() {
     static const std::vector<DefinitionScene> liste = {
         {"air-sec", "AIR SEC", sansTerrain, nullptr, airSec},
@@ -255,12 +323,12 @@ const std::vector<DefinitionScene>& scenesClimat() {
 }
 
 const DefinitionScene* trouverScene(const std::string& id) {
-    for (const auto& d : scenes()) if (id == d.id) return &d;
+    for (const auto& d : scenesJouables()) if (id == d.id) return &d;
     return nullptr;
 }
 
 const DefinitionScene* trouverSceneBanc(const std::string& id) {
-    for (const auto& d : scenes())
+    for (const auto& d : scenesJouables())
         if (d.temoin && id == d.temoin->id) return d.temoin;
     for (const auto& d : scenesClimat()) if (id == d.id) return &d;
     return trouverScene(id);
