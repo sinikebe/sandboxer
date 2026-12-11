@@ -4,7 +4,7 @@
 #   sandboxer::common     code partagé par les moteurs (corps, sillage, fils)
 #   sandboxer::gpu        socle GPU facultatif (moteurs pipes, grid et pbf)
 #   sandboxer::<moteur>   principal, margolus, pixels, lbm, mpm, liquidfun,
-#                         cfd_dem, gic, lgca, pipes, grid, pbf
+#                         cfd_dem, gic, lgca, pipes, grid, pbf, multiscale
 #
 # Un jeu lie le moteur qu'il a choisi et appelle sbx_<moteur>_engine().
 # Ce dossier se construit seul (cmake -S engines) ou par add_subdirectory.
@@ -35,7 +35,7 @@ option(SBX_OPENMP "Fils de calcul OpenMP si disponibles" ON)
 option(SBX_SHARED "Construire chaque moteur en bibliothèque partagée" OFF)
 option(SBX_EXAMPLES "Construire l'exemple minimal de chaque moteur" ${SBX_ENGINES_SEULS})
 
-set(SBX_ENGINES principal margolus pixels lbm mpm liquidfun cfd_dem gic lgca pipes grid pbf
+set(SBX_ENGINES principal margolus pixels lbm mpm liquidfun cfd_dem gic lgca pipes grid pbf multiscale
     CACHE INTERNAL "Moteurs disponibles")
 
 # ---- Contrat public ----
@@ -214,6 +214,7 @@ sbx_engine(grid SOURCES grid/grid.cpp grid/contract.cpp LIBS sandboxer_gpu)
 target_include_directories(sandboxer_grid PRIVATE grid)
 sbx_engine(pbf SOURCES pbf/pbf.cpp pbf/contract.cpp LIBS sandboxer_gpu)
 target_include_directories(sandboxer_pbf PRIVATE pbf)
+sbx_engine(multiscale SOURCES multiscale/multiscale.cpp multiscale/contract.cpp)
 
 # ---- Exemple minimal : un programme C par moteur, lié à ce seul moteur ----
 if(SBX_EXAMPLES)

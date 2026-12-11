@@ -123,7 +123,11 @@ add_executable(sandboxer-banc banc_cli.cpp)
 target_link_libraries(sandboxer-banc PRIVATE sbx_moteurs)
 # Les outils de non-régression conservent les références du SDK historique.
 if(NOT EMSCRIPTEN)
-  ajouter_registre(sbx_moteurs_essais ${SBX_ENGINES})
+  # Le moteur multi-échelle (#79) a ses propres essais : il n'a ni corps ni
+  # empreintes de référence, et ne figure pas dans le SDK historique.
+  set(SBX_MOTEURS_ESSAIS ${SBX_ENGINES})
+  list(REMOVE_ITEM SBX_MOTEURS_ESSAIS multiscale)
+  ajouter_registre(sbx_moteurs_essais ${SBX_MOTEURS_ESSAIS})
   add_executable(sandboxer-regression regression_cli.cpp)
   target_link_libraries(sandboxer-regression PRIVATE sbx_moteurs_essais)
   add_executable(sandboxer-empreintes empreintes_cli.cpp)
@@ -137,6 +141,9 @@ endif()
 # Essais physiques propres à chaque moteur enregistré.
 include(CTest)
 if(BUILD_TESTING AND NOT EMSCRIPTEN)
+  add_executable(essai-multi-echelle essais/multi_echelle.cpp)
+  target_link_libraries(essai-multi-echelle PRIVATE sandboxer::multiscale)
+  add_test(NAME multi-echelle COMMAND essai-multi-echelle)
   add_executable(essai-cycle-eau essais/cycle_eau.cpp)
   target_link_libraries(essai-cycle-eau PRIVATE sandboxer::principal)
   add_test(NAME cycle-eau COMMAND essai-cycle-eau)

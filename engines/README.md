@@ -16,6 +16,7 @@ Chaque moteur de simulation est une bibliothèque à part : un jeu choisit le si
 | `sandboxer::pipes` | `<sandboxer/pipes.h>` | `sbx_pipes_engine()` | eau peu profonde, vue de dessus (identifiant `tuyaux`) |
 | `sandboxer::grid` | `<sandboxer/grid.h>` | `sbx_grid_engine()` | fluide incompressible sur grille (identifiant `grille`) |
 | `sandboxer::pbf` | `<sandboxer/pbf.h>` | `sbx_pbf_engine()` | eau en particules Position Based Fluids |
+| `sandboxer::multiscale` | `<sandboxer/multiscale.h>` | `sbx_multiscale_engine()` | monde à plusieurs niveaux de détail pour les grandes cartes (identifiant `multi-echelle`) |
 
 ## Le contrat
 
@@ -57,6 +58,33 @@ Le modèle résout un volume d’air par pixel. La vapeur diffuse entre pixels d
 
 La frontière est fermée par défaut. `open_top` expose les pixels d’air du haut à la température et à l’humidité du réservoir extérieur. Un corps ou le pinceau qui occupe la dernière case d’une poche ouverte sur ce bord peut en expulser le gaz. Les entrées et sorties d’eau, d’air sec et d’énergie sont suivies séparément. `water_cycle_add_heat` applique une quantité signée de chaleur à un pixel. Pour mesurer un intervalle, soustraire les compteurs relevés aux deux extrémités. [Spécification et critères physiques](https://github.com/sinikebe/sandboxer/issues/77)
 
+## Moteur multi-échelle
+
+`sandboxer::multiscale` vise les grandes cartes : le coût et la mémoire suivent ce qui est regardé et ce qui bouge, pas la surface de la carte. Conception, limites et étapes suivantes : issue [#79](https://github.com/sinikebe/sandboxer/issues/79).
+
+Le monde est découpé en régions de 64 × 64 pixels. Le jeu donne des rectangles d’intérêt (caméra, joueurs) avec `sbx_multiscale_set_focus`. Une région de la zone d’intérêt est simulée pixel par pixel avec la règle de blocs du principal, et s’endort après 96 pas sans mouvement vertical. Hors de la zone, une région au repos est gelée (pixels exacts compressés, aucun coût par pas), une région d’un seul matériau n’occupe rien, et une région où la matière bouge est simulée en mailles de 8 × 8 pixels qui portent une quantité de sable et d’eau, mises à jour tous les 8 pas. Chaque changement de niveau conserve exactement le nombre de pixels de chaque matériau. Le retour d’une région gelée rend ses pixels à l’identique ; le retour d’une région en mailles remplit chaque maille par le bas.
+
+```c
+#include <sandboxer/multiscale.h>
+
+sbx_focus camera = { x, y, 1920, 1080 };
+sbx_world *world = sbx_multiscale_world_create(width, height, seed, my_source, my_data, &camera, 1, NULL);
+const sbx_engine *engine = sbx_multiscale_engine();
+camera.x += 8;
+sbx_multiscale_set_focus(world, &camera, 1);
+engine->step(world, 1);
+sbx_multiscale_read_region(world, camera.x, camera.y, 1920, 1080, pixels);
+```
+
+- `sbx_multiscale_world_create` construit le monde sans tableau de la taille de la carte : `my_source` fournit les matériaux région par région. `world_create` du contrat commun reste disponible ; la zone d’intérêt est alors le monde entier.
+- La zone d’intérêt change au prochain tour des niveaux, tous les 8 pas. Une région devient fine à moins d’une région d’un rectangle et cesse de l’être à plus de deux.
+- `read_materials` lit tout le monde, `sbx_multiscale_read_region` un rectangle. `read_shades` assombrit les régions gelées et, davantage, les régions en mailles.
+- `water_mass` et `sand_mass` comptent des pixels et sont exacts à tous les niveaux. `sbx_multiscale_statistics` donne le nombre de régions par niveau et la mémoire.
+- Réglages : `focus` (`tout`, `centre`, `aucun`, `hote`) et `sommeil`. Préréglages : `multi-echelle`, `multi-echelle-centre`, `multi-echelle-lointain`.
+- Même résultat quel que soit le nombre de fils.
+
+Première tranche : la zone fine n’a ni les passes de surface et de flux du principal, ni état local, ni cycle de l’eau, ni corps. Loin de la zone, l’eau ne remonte pas dans un siphon. Ce moteur n’est pas encore proposé dans l’application de test ; ses essais sont dans `application/essais/multi_echelle.cpp` (`essai-multi-echelle --banc` pour les mesures).
+
 ## Construire
 
 ```sh
@@ -77,6 +105,7 @@ Options : `SBX_OPENMP` (fils de calcul, activé), `SBX_SHARED` (bibliothèques p
 |---|---|
 | `include/sandboxer/` | le contrat public, seul visible d’un jeu |
 | `common/` | code partagé : volumes des corps, sillage, fils, blocs 2 × 2 (`blocks/`), traduction vers le contrat (`contract.hpp`) |
+| `multiscale/` | moteur multi-échelle : règle de blocs (`rule.hpp`), régions et niveaux (`multiscale.cpp`) |
 | `multiphase/` | socle des moteurs à grains et à particules (mpm, liquidfun, cfd_dem, gic, lgca) |
 | `gpu/` | socle GPU facultatif des moteurs `pipes`, `grid` et `pbf` ; sans carte ni pilote, ils calculent sur le processeur |
 | `third_party/liquidfun/` | LiquidFun 1.1.0 (licence zlib), lié par `liquidfun`, `cfd_dem` et `gic` |
