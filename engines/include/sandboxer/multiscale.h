@@ -8,8 +8,14 @@
  * keeps the amount of each material exactly.
  *
  * The engine fills the common sbx_engine table. With the default focus (the
- * whole world) it behaves like a plain pixel engine. The functions below are
- * specific to this engine; `world` must come from this engine. */
+ * whole world) every region is simulated in pixels, and regions at rest
+ * sleep. With the `sommeil` setting off it gives the same grid as a dense
+ * grid of the same rule; that mode visits every region at each step and is
+ * meant for checks. The functions below are specific to this engine; `world`
+ * must come from this engine.
+ *
+ * No function throws. If memory runs out during a step, the world may have
+ * lost matter and should be destroyed. */
 #ifndef SANDBOXER_MULTISCALE_H
 #define SANDBOXER_MULTISCALE_H
 #include "sandboxer.h"
@@ -35,10 +41,13 @@ SBX_API int sbx_multiscale_set_focus(sbx_world *world, const sbx_focus *rectangl
  * the initial world, row by row. Called once per region at creation. */
 typedef void (*sbx_multiscale_source)(void *user, int x, int y, int width, int height, uint8_t *out);
 
-/* Creates a world without a map-sized array: `source` provides the initial
- * materials region by region. `rectangles` is the initial focus (count 0: no
- * fine zone); only what it covers is expanded to pixels. setting_values as in
- * sbx_engine.world_create. Returns NULL on failure. */
+/* Creates a world without an array of the area of the map: `source` provides
+ * the initial materials region by region. Loading holds two rows of regions
+ * in pixels at a time (128 bytes per pixel of width). `rectangles` is the
+ * initial focus (count 0: no fine zone); only what it covers is expanded to
+ * pixels. setting_values as in sbx_engine.world_create, except that the
+ * `focus` setting is always "hote" here. Width and height are at most 2^30
+ * and the world at most 2^26 regions. Returns NULL on failure. */
 SBX_API sbx_world *sbx_multiscale_world_create(int width, int height, uint32_t seed,
                                                sbx_multiscale_source source, void *user,
                                                const sbx_focus *rectangles, int count,

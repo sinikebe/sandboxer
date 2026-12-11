@@ -175,6 +175,7 @@ void essaiSommeilEtGel() {
 struct Carte {
     int w, h;
     std::uint32_t graine;
+    bool calme = false; // sans lacs ni blocs suspendus : rien ne bouge hors de la zone fine
     int sol(int x) const { // hauteur du sol rocheux, collines lentes
         const int a = int(hacher(std::uint32_t(x / 512) ^ graine) % 200u), b = int(hacher(std::uint32_t(x / 512 + 1) ^ graine) % 200u);
         const int t = x % 512;
@@ -185,6 +186,7 @@ struct Carte {
         const int s = sol(x);
         if (y >= s) return ROCK;
         if (y >= s - 24) return SAND;
+        if (calme) return AIR;
         // Lacs dans les creux, sous une ligne d'eau par tranche de carte.
         const int niveau = h - 140 - int(hacher(std::uint32_t(x / 2048) + 99u + graine) % 60u);
         if (y >= niveau) return WATER;
@@ -316,6 +318,98 @@ void essaiLointain() {
     E->world_destroy(monde);
 }
 
+// Rien ne doit rester en l'air quand tout dort : aucun pixel de sable ou
+// d'eau juste au-dessus d'un pixel d'air.
+int suspendus(const std::vector<std::uint8_t>& g, int w, int h) {
+    int n = 0;
+    for (int y = 0; y + 1 < h; ++y)
+        for (int x = 0; x < w; ++x) n += (g[std::size_t(y) * w + x] == SAND || g[std::size_t(y) * w + x] == WATER) && g[std::size_t(y + 1) * w + x] == AIR;
+    return n;
+}
+
+struct Tableau {
+    int w;
+    std::vector<std::uint8_t> m;
+    static void source(void* user, int x, int y, int width, int height, std::uint8_t* out) {
+        const Tableau* t = static_cast<const Tableau*>(user);
+        for (int j = 0; j < height; ++j) std::memcpy(out + std::size_t(j) * width, &t->m[std::size_t(y + j) * t->w + x], std::size_t(width));
+    }
+};
+
+// 6. Bords de la zone fine (revue du commit a92df04). La colonne et la ligne
+//    d'une région fine qui touchent une région qui ne l'est pas suivent la
+//    règle comme les autres, et une région hors zone se vide dans la zone
+//    fine quand celle-ci lui fait de la place.
+void essaiBords() {
+    std::printf("bords de la zone fine\n");
+    const auto repos = [](sbx_world* monde, int limite) {
+        sbx_multiscale_stats s{};
+        int pas = 0;
+        for (; pas < limite; pas += 200) {
+            E->step(monde, 200);
+            sbx_multiscale_statistics(monde, &s);
+            if (s.fine_awake == 0 && s.coarse_awake == 0) break;
+        }
+        VERIFIER(s.fine_awake == 0 && s.coarse_awake == 0, "pas de repos apres %d pas", pas);
+    };
+    { // colonnes de sable sur les quatre bords d'une région fine isolée
+        const int w = 320, h = 320;
+        Tableau t{w, std::vector<std::uint8_t>(std::size_t(w) * h, AIR)};
+        for (int x = 0; x < w; ++x) t.m[std::size_t(h - 1) * w + x] = ROCK;
+        // Régions de stockage : colonnes du monde 63, 127, 191... et lignes de même.
+        for (int y = 20; y < 110; ++y)
+            for (int x : {126, 127, 128, 190, 191}) t.m[std::size_t(y) * w + x] = SAND;
+        for (int x = 100; x < 220; ++x)
+            for (int y : {126, 127, 128, 190, 191}) t.m[std::size_t(y) * w + x] = x % 3 ? WATER : SAND;
+        for (int zone = 0; zone < 3; ++zone) {
+            const sbx_focus f[] = {{130, 130, 60, 60}, {0, 0, 120, 120}, {200, 60, 100, 200}};
+            sbx_world* monde = sbx_multiscale_world_create(w, h, 1, Tableau::source, &t, &f[zone], 1, nullptr);
+            repos(monde, 20000);
+            std::vector<std::uint8_t> g(t.m.size());
+            E->read_materials(monde, g.data());
+            VERIFIER(suspendus(g, w, h) == 0, "zone %d : %d pixels suspendus", zone, suspendus(g, w, h));
+            VERIFIER(compter(g, SAND) == compter(t.m, SAND) && compter(g, WATER) == compter(t.m, WATER), "zone %d : conservation", zone);
+            E->world_destroy(monde);
+        }
+    }
+    { // lac hors zone au-dessus d'un plancher percé dont le dessous est fin
+        const int w = 256, h = 448;
+        Tableau t{w, std::vector<std::uint8_t>(std::size_t(w) * h, AIR)};
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                std::uint8_t& p = t.m[std::size_t(y) * w + x];
+                if (x < 2 || x >= w - 2 || y >= h - 2) p = ROCK;
+                else if (y == 260 && !(x >= 120 && x < 136)) p = ROCK;
+                else if (y < 260) p = WATER;
+            }
+        const sbx_focus f{0, 300, w, 148};
+        sbx_world* monde = sbx_multiscale_world_create(w, h, 1, Tableau::source, &t, &f, 1, nullptr);
+        repos(monde, 200000);
+        std::vector<std::uint8_t> g(t.m.size());
+        E->read_materials(monde, g.data());
+        std::int64_t dessous = 0;
+        for (int y = 261; y < h; ++y)
+            for (int x = 0; x < w; ++x) dessous += g[std::size_t(y) * w + x] == WATER;
+        // Le dessous (185 lignes de 252) se remplit entièrement ; le reste demeure sur le plancher.
+        VERIFIER(dessous == std::int64_t(252) * 185, "%lld pixels d'eau sous le plancher au lieu de %lld", (long long)dessous, (long long)252 * 185);
+        VERIFIER(suspendus(g, w, h) == 0, "%d pixels suspendus", suspendus(g, w, h));
+        VERIFIER(compter(g, WATER) == compter(t.m, WATER), "conservation");
+        E->world_destroy(monde);
+    }
+    // Arguments hors limites : un refus, pas un arrêt du programme.
+    Tableau vide{1, {AIR}};
+    VERIFIER(!sbx_multiscale_world_create(2147483647, 1, 1, Tableau::source, &vide, nullptr, 0, nullptr), "largeur hors limite acceptee");
+    VERIFIER(!sbx_multiscale_world_create(1, -5, 1, Tableau::source, &vide, nullptr, 0, nullptr), "hauteur negative acceptee");
+    sbx_world* petit = sbx_multiscale_world_create(1, 1, 1, Tableau::source, &vide, nullptr, 0, nullptr);
+    VERIFIER(petit, "monde 1x1");
+    if (petit) {
+        E->deposit(petit, 10, 10, 2147483647, SBX_SAND);
+        E->step(petit, 20);
+        VERIFIER(E->sand_mass(petit) == 1, "pinceau de rayon maximal");
+        E->world_destroy(petit);
+    }
+}
+
 // ---- banc ----
 double millisecondes() {
     using namespace std::chrono;
@@ -324,33 +418,37 @@ double millisecondes() {
 
 void banc() {
     std::printf("moteur %s, regles %u, %d fil(s)\n", E->id, E->rules_version, sbx_thread_count());
-    std::printf("Activite identique dans une zone fine de 1920x1080 (pinceau de sable et d'eau tous les 16 pas), 2000 pas mesures apres 500 pas.\n");
-    std::printf("%-14s %10s %10s %10s %9s %8s %8s %8s %8s %9s\n", "carte", "creation s", "median ms", "p95 ms", "regions", "fines", "eveil.", "gross.", "gelees", "memoire Mo");
-    for (const auto& taille : {std::pair<int, int>{2048, 1152}, {8192, 2048}, {32768, 4096}, {131072, 8192}}) {
-        Carte carte{taille.first, taille.second, 3};
-        sbx_focus zone{carte.w / 2 - 960, carte.h - 1080 - 100, 1920, 1080};
-        const double t0 = millisecondes();
-        sbx_world* monde = sbx_multiscale_world_create(carte.w, carte.h, 9, Carte::source, &carte, &zone, 1, nullptr);
-        if (!monde) { std::printf("%dx%d : creation impossible\n", carte.w, carte.h); continue; }
-        const double creation = (millisecondes() - t0) / 1000.0;
-        std::vector<double> temps;
-        for (int pas = 0; pas < 2500; ++pas) {
-            if (pas % 16 == 0) {
-                E->deposit(monde, zone.x + 400 + (pas * 7) % 1100, zone.y + 60, 10, SBX_SAND);
-                E->deposit(monde, zone.x + 300 + (pas * 13) % 1300, zone.y + 30, 10, SBX_WATER);
+    std::printf("Zone fine de 1920x1080 au centre, pinceau de sable et d'eau dans la zone tous les 16 pas, 2000 pas mesures apres 500 pas.\n");
+    for (int partout = 0; partout < 2; ++partout) {
+        std::printf(partout ? "\nActivite partout : lacs a niveler et un bloc de sable ou d'eau suspendu tous les 700 pixels sur toute la carte.\n"
+                            : "\nActivite locale : hors de la zone fine, la carte est au repos.\n");
+        std::printf("%-14s %10s %10s %10s %9s %8s %8s %8s %8s %10s\n", "carte", "creation s", "median ms", "p95 ms", "regions", "fines", "eveil.", "gross.", "gelees", "memoire Mo");
+        for (const auto& taille : {std::pair<int, int>{2048, 1152}, {8192, 2048}, {32768, 4096}, {131072, 8192}}) {
+            Carte carte{taille.first, taille.second, 3, !partout};
+            sbx_focus zone{carte.w / 2 - 960, carte.h - 1080 - 100, 1920, 1080};
+            const double t0 = millisecondes();
+            sbx_world* monde = sbx_multiscale_world_create(carte.w, carte.h, 9, Carte::source, &carte, &zone, 1, nullptr);
+            if (!monde) { std::printf("%dx%d : creation impossible\n", carte.w, carte.h); continue; }
+            const double creation = (millisecondes() - t0) / 1000.0;
+            std::vector<double> temps;
+            for (int pas = 0; pas < 2500; ++pas) {
+                if (pas % 16 == 0) {
+                    E->deposit(monde, zone.x + 400 + (pas * 7) % 1100, zone.y + 60, 10, SBX_SAND);
+                    E->deposit(monde, zone.x + 300 + (pas * 13) % 1300, zone.y + 30, 10, SBX_WATER);
+                }
+                const double a = millisecondes();
+                E->step(monde, 1);
+                if (pas >= 500) temps.push_back(millisecondes() - a);
             }
-            const double a = millisecondes();
-            E->step(monde, 1);
-            if (pas >= 500) temps.push_back(millisecondes() - a);
+            std::sort(temps.begin(), temps.end());
+            sbx_multiscale_stats s{};
+            sbx_multiscale_statistics(monde, &s);
+            char nom[32];
+            std::snprintf(nom, sizeof nom, "%dx%d", carte.w, carte.h);
+            std::printf("%-14s %10.2f %10.3f %10.3f %9lld %8lld %8lld %8lld %8lld %10.1f\n", nom, creation, temps[temps.size() / 2], temps[temps.size() * 95 / 100],
+                        (long long)s.regions, (long long)s.fine, (long long)s.fine_awake, (long long)s.coarse, (long long)s.frozen, s.bytes / 1048576.0);
+            E->world_destroy(monde);
         }
-        std::sort(temps.begin(), temps.end());
-        sbx_multiscale_stats s{};
-        sbx_multiscale_statistics(monde, &s);
-        char nom[32];
-        std::snprintf(nom, sizeof nom, "%dx%d", carte.w, carte.h);
-        std::printf("%-14s %10.2f %10.3f %10.3f %9lld %8lld %8lld %8lld %8lld %9.1f\n", nom, creation, temps[temps.size() / 2], temps[temps.size() * 95 / 100],
-                    (long long)s.regions, (long long)s.fine, (long long)s.fine_awake, (long long)s.coarse, (long long)s.frozen, s.bytes / 1048576.0);
-        E->world_destroy(monde);
     }
 }
 
@@ -367,6 +465,7 @@ int main(int argc, char** argv) {
     essaiSommeilEtGel();
     essaiLointain();
     essaiZoneMobile();
+    essaiBords();
     std::printf(echecs ? "%d ECHEC(S)\n" : "tout passe\n", echecs);
     return echecs ? 1 : 0;
 }

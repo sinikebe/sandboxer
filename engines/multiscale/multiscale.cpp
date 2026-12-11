@@ -242,11 +242,11 @@ public:
         if (material != WATER && material != SAND && material != ROCK) return;
         if (radius < 0) return;
         const std::int64_t r2 = std::int64_t(radius) * radius;
-        const int y0 = std::max(y - radius, 0), y1 = std::min(y + radius, h_ - 1);
-        const int x0 = std::max(x - radius, 0), x1 = std::min(x + radius, w_ - 1);
+        const int y0 = int(std::max<std::int64_t>(std::int64_t(y) - radius, 0)), y1 = int(std::min<std::int64_t>(std::int64_t(y) + radius, h_ - 1));
+        const int x0 = int(std::max<std::int64_t>(std::int64_t(x) - radius, 0)), x1 = int(std::min<std::int64_t>(std::int64_t(x) + radius, w_ - 1));
         for (int py = y0; py <= y1; ++py)
             for (int px = x0; px <= x1; ++px) {
-                const std::int64_t dx = px - x, dy = py - y;
+                const std::int64_t dx = std::int64_t(px) - x, dy = std::int64_t(py) - y;
                 if (dx * dx + dy * dy > r2) continue;
                 const int sx = px + 1, sy = py + 1, i = (sy / REGION) * nx_ + sx / REGION;
                 Region& r = regions_[i];
@@ -487,8 +487,13 @@ private:
         Region& r = regions_[i];
         if (r.kind != K_FINE) return;
         std::unique_ptr<std::uint8_t[]> px = std::move(r.pixels);
-        if (r.calm >= CALM_LIMIT) compress(i, px.get());
-        else coarsen(i, px.get());
+        try {
+            if (r.calm >= CALM_LIMIT) compress(i, px.get());
+            else coarsen(i, px.get());
+        } catch (...) {
+            r.pixels = std::move(px); // still fine
+            throw;
+        }
         r.inAwake = false; // the awake list drops it at the next fine step
         wakeCoarse(i);
         forNeighbours(i, [&](int n) { wakeCoarse(n); });
@@ -603,7 +608,12 @@ private:
             const std::uint8_t f = r.flags.exchange(0, std::memory_order_relaxed);
             if (f & F_MOVED) r.calm = 0;
             else if (processed && r.calm < 255) ++r.calm;
-            if (f) wakeCoarse(i);
+            if (f) {
+                // What changed may free room for the coarse cells around it,
+                // or bring matter to the edge of the fine zone.
+                wakeCoarse(i);
+                forNeighbours(i, [&](int n) { if (regions_[n].kind != K_FINE) wakeCoarse(n); });
+            }
             if (r.calm < CALM_LIMIT && !r.inAwake) { r.inAwake = true; awake_.push_back(i); }
         };
         for (int k = 0; k < count; ++k) {
@@ -645,16 +655,21 @@ private:
             }
         }
         if (phase) {
-            // Blocks that straddle the right and bottom edges. A neighbour
-            // that is not fine is a wall. A neighbour that is not processed
-            // at this step is only disturbed by a vertical movement, which
-            // wakes it; water wandering sideways stops at its edge.
-            Region* right = rx + 1 < nx_ ? &regions_[i + 1] : nullptr;
-            Region* below = ry + 1 < ny_ ? &regions_[i + nx_] : nullptr;
-            Region* diagonal = right && below ? &regions_[i + nx_ + 1] : nullptr;
-            if (right && right->kind != K_FINE) right = nullptr;
-            if (below && below->kind != K_FINE) below = nullptr;
-            if (diagonal && diagonal->kind != K_FINE) diagonal = nullptr;
+            // Blocks that straddle regions. A block belongs to the first fine
+            // region among those of its four cells (top left, top right,
+            // bottom left, bottom right): usually the region of its top-left
+            // cell, but a fine region next to a region that is not fine also
+            // steps the blocks on its left and top edges. A cell outside the
+            // fine regions is a wall. A region that is not processed at this
+            // step is only disturbed by a vertical movement, which wakes it;
+            // water wandering sideways stops at its edge.
+            const auto fine = [&](int dx, int dy) -> Region* {
+                const int x = rx + dx, y = ry + dy;
+                if (x < 0 || y < 0 || x >= nx_ || y >= ny_) return nullptr;
+                Region* r = &regions_[y * nx_ + x];
+                return r->kind == K_FINE ? r : nullptr;
+            };
+            Region* const left = fine(-1, 0), *const right = fine(1, 0), *const up = fine(0, -1), *const below = fine(0, 1);
             const auto block = [&](std::uint8_t* const q[4], Region* const owner[4], std::uint32_t salt, std::uint32_t gx) {
                 unsigned s = 0;
                 for (int c = 0; c < 4; ++c) s |= unsigned(q[c] ? *q[c] : std::uint8_t(ROCK)) << (2 * c);
@@ -664,35 +679,53 @@ private:
                 if (r == s) return;
                 const bool vertical = VERTICAL[k] != 0;
                 if (!vertical)
-                    for (int c = 1; c < 4; ++c)
+                    for (int c = 0; c < 4; ++c)
                         if (owner[c] && owner[c]->stamp != stamp) return;
                 for (int c = 0; c < 4; ++c)
                     if (q[c]) *q[c] = (r >> (2 * c)) & 3;
                 const std::uint8_t f = vertical ? F_MOVED | F_CHANGED : F_CHANGED;
                 flags |= f;
-                for (int c = 1; c < 4; ++c)
+                for (int c = 0; c < 4; ++c)
                     if (owner[c] && owner[c] != &region) owner[c]->flags.fetch_or(f, std::memory_order_relaxed);
             };
+            const auto at = [](Region* r, int x, int y) -> std::uint8_t* { return r ? r->pixels.get() + y * REGION + x : nullptr; };
             const int e = REGION - 1;
-            for (int y = 1; y < e; y += 2) { // right edge
-                std::uint8_t* rp = right ? right->pixels.get() : nullptr;
-                std::uint8_t* const q[4] = {px + y * REGION + e, rp ? rp + y * REGION : nullptr,
-                                            px + (y + 1) * REGION + e, rp ? rp + (y + 1) * REGION : nullptr};
-                Region* const owner[4] = {&region, right, &region, right};
-                block(q, owner, rowSalt(stepSalt, gy0 + y), gx0 + e);
+            for (int y = 1; y < e; y += 2) {
+                const std::uint32_t salt = rowSalt(stepSalt, gy0 + y);
+                { // right edge
+                    std::uint8_t* const q[4] = {px + y * REGION + e, at(right, 0, y), px + (y + 1) * REGION + e, at(right, 0, y + 1)};
+                    Region* const owner[4] = {&region, right, &region, right};
+                    block(q, owner, salt, gx0 + e);
+                }
+                if (!left) { // left edge, against a wall
+                    std::uint8_t* const q[4] = {nullptr, px + y * REGION, nullptr, px + (y + 1) * REGION};
+                    Region* const owner[4] = {nullptr, &region, nullptr, &region};
+                    block(q, owner, salt, gx0 - 1);
+                }
             }
-            const std::uint32_t salt = rowSalt(stepSalt, gy0 + e);
-            for (int x = 1; x < e; x += 2) { // bottom edge
-                std::uint8_t* bp = below ? below->pixels.get() : nullptr;
-                std::uint8_t* const q[4] = {px + e * REGION + x, px + e * REGION + x + 1, bp ? bp + x : nullptr, bp ? bp + x + 1 : nullptr};
-                Region* const owner[4] = {&region, &region, below, below};
-                block(q, owner, salt, gx0 + x);
+            for (int x = 1; x < e; x += 2) {
+                { // bottom edge
+                    std::uint8_t* const q[4] = {px + e * REGION + x, px + e * REGION + x + 1, at(below, x, 0), at(below, x + 1, 0)};
+                    Region* const owner[4] = {&region, &region, below, below};
+                    block(q, owner, rowSalt(stepSalt, gy0 + e), gx0 + x);
+                }
+                if (!up) { // top edge, under a wall
+                    std::uint8_t* const q[4] = {nullptr, nullptr, px + x, px + x + 1};
+                    Region* const owner[4] = {nullptr, nullptr, &region, &region};
+                    block(q, owner, rowSalt(stepSalt, gy0 - 1), gx0 + x);
+                }
             }
-            { // corner
-                std::uint8_t* const q[4] = {px + e * REGION + e, right ? right->pixels.get() + e * REGION : nullptr,
-                                            below ? below->pixels.get() + e : nullptr, diagonal ? diagonal->pixels.get() : nullptr};
-                Region* const owner[4] = {&region, right, below, diagonal};
-                block(q, owner, salt, gx0 + e);
+            // The four corner blocks that touch this region, each given by the
+            // offset of the region of its top-left cell.
+            for (int corner = 0; corner < 4; ++corner) {
+                const int ox = (corner & 1) - 1, oy = (corner >> 1) - 1;
+                Region* const owner[4] = {ox || oy ? fine(ox, oy) : &region, ox + 1 || oy ? fine(ox + 1, oy) : &region,
+                                          ox || oy + 1 ? fine(ox, oy + 1) : &region, ox + 1 || oy + 1 ? fine(ox + 1, oy + 1) : &region};
+                int first = 0;
+                while (!owner[first]) ++first;
+                if (owner[first] != &region) continue;
+                std::uint8_t* const q[4] = {at(owner[0], e, e), at(owner[1], 0, e), at(owner[2], e, 0), at(owner[3], 0, 0)};
+                block(q, owner, rowSalt(stepSalt, gy0 + std::uint32_t(oy * REGION + e)), gx0 + std::uint32_t(ox * REGION + e));
             }
         }
         if (flags) region.flags.fetch_or(std::uint8_t(flags), std::memory_order_relaxed);
@@ -987,8 +1020,8 @@ const SbxPrereglage PRESETS[] = {
 
 World* build(int width, int height, std::uint32_t seed, sbx_multiscale_source source, void* user,
              const sbx_focus* rects, int count, bool hostFocus, const int* values) {
-    if (width < 1 || height < 1 || !source) return nullptr;
     // Region indices and cell coordinates are ints.
+    if (width < 1 || height < 1 || width > (1 << 30) || height > (1 << 30) || !source) return nullptr;
     const std::int64_t nx = (std::int64_t(width) + 2 + REGION - 1) / REGION, ny = (std::int64_t(height) + 2 + REGION - 1) / REGION;
     if (nx * ny > (std::int64_t(1) << 26)) return nullptr;
     buildTables();
@@ -998,7 +1031,7 @@ World* build(int width, int height, std::uint32_t seed, sbx_multiscale_source so
         if (hostFocus) world->setFocus(rects, count);
         world->load(source, user);
         return world;
-    } catch (const std::bad_alloc&) {
+    } catch (...) { // memory, or more regions than a vector can hold
     }
     delete world;
     return nullptr;
@@ -1010,23 +1043,41 @@ void sceneSource(void* user, int x, int y, int width, int height, std::uint8_t* 
         std::memcpy(out + std::size_t(row) * width, scene->materiaux + std::size_t(y + row) * scene->largeur + x, std::size_t(width));
 }
 
+// No exception may cross the C contract. After a memory failure inside step
+// the world can only be destroyed: a transfer may have been cut in two.
 void* create(const SbxScene* scene, const int* values) {
     return build(scene->largeur, scene->hauteur, scene->graine, sceneSource, const_cast<SbxScene*>(scene), nullptr, 0, false, values);
 }
 void destroy(void* p) { delete static_cast<World*>(p); }
-void advance(void* p, int steps) { static_cast<World*>(p)->step(steps); }
+void advance(void* p, int steps) {
+    try {
+        static_cast<World*>(p)->step(steps);
+    } catch (...) {
+    }
+}
 void deposit(void* p, int x, int y, int radius, int material) {
     try {
         static_cast<World*>(p)->deposit(x, y, radius, material);
-    } catch (const std::bad_alloc&) {
+    } catch (...) {
     }
 }
 void materials(void* p, std::uint8_t* out) {
     const World* world = static_cast<World*>(p);
-    world->readRegion(0, 0, world->width(), world->height(), out);
+    try {
+        world->readRegion(0, 0, world->width(), world->height(), out);
+    } catch (...) {
+    }
 }
-int inspect(void* p, int x, int y, SbxPixel* pixel) { return static_cast<World*>(p)->inspect(x, y, pixel); }
-void statistics(void* p, char* text, int size) { static_cast<World*>(p)->statistics(text, size); }
+int inspect(void* p, int x, int y, SbxPixel* pixel) {
+    try {
+        return static_cast<World*>(p)->inspect(x, y, pixel);
+    } catch (...) {
+        return 0;
+    }
+}
+void statistics(void* p, char* text, int size) {
+    if (text && size > 0) static_cast<World*>(p)->statistics(text, size);
+}
 int setting(void* p, int index, int value) { return static_cast<World*>(p)->setting(index, value); }
 std::int64_t waterMass(void* p) { return static_cast<World*>(p)->mass(WATER); }
 std::int64_t sandMass(void* p) { return static_cast<World*>(p)->mass(SAND); }
@@ -1051,7 +1102,7 @@ SBX_API int sbx_multiscale_set_focus(sbx_world* world, const sbx_focus* rectangl
     if (!world || count < 0 || (count > 0 && !rectangles)) return 0;
     try {
         return reinterpret_cast<World*>(world)->setFocus(rectangles, count);
-    } catch (const std::bad_alloc&) {
+    } catch (...) {
         return 0;
     }
 }
@@ -1068,7 +1119,7 @@ SBX_API int sbx_multiscale_read_region(sbx_world* world, int x, int y, int width
     try {
         reinterpret_cast<World*>(world)->readRegion(x, y, width, height, out);
         return 1;
-    } catch (const std::bad_alloc&) {
+    } catch (...) {
         return 0;
     }
 }

@@ -76,12 +76,13 @@ engine->step(world, 1);
 sbx_multiscale_read_region(world, camera.x, camera.y, 1920, 1080, pixels);
 ```
 
-- `sbx_multiscale_world_create` construit le monde sans tableau de la taille de la carte : `my_source` fournit les matériaux région par région. `world_create` du contrat commun reste disponible ; la zone d’intérêt est alors le monde entier.
+- `sbx_multiscale_world_create` construit le monde sans tableau de la surface de la carte : `my_source` fournit les matériaux région par région. Le chargement garde deux rangées de régions en pixels à la fois, soit 128 octets par pixel de largeur. Le réglage `focus` y vaut toujours `hote`. `world_create` du contrat commun reste disponible ; la zone d’intérêt est alors le monde entier.
 - La zone d’intérêt change au prochain tour des niveaux, tous les 8 pas. Une région devient fine à moins d’une région d’un rectangle et cesse de l’être à plus de deux.
-- `read_materials` lit tout le monde, `sbx_multiscale_read_region` un rectangle. `read_shades` assombrit les régions gelées et, davantage, les régions en mailles.
+- `read_materials` lit tout le monde, `sbx_multiscale_read_region` un rectangle. `read_shades` distingue les niveaux : 255 pour une région fine éveillée, 235 pour une région fine endormie, 205 pour une région gelée ou uniforme, 170 pour une région en mailles.
 - `water_mass` et `sand_mass` comptent des pixels et sont exacts à tous les niveaux. `sbx_multiscale_statistics` donne le nombre de régions par niveau et la mémoire.
-- Réglages : `focus` (`tout`, `centre`, `aucun`, `hote`) et `sommeil`. Préréglages : `multi-echelle`, `multi-echelle-centre`, `multi-echelle-lointain`.
+- Réglages : `focus` (`tout`, `centre`, `aucun`, `hote`) et `sommeil`. Avec le sommeil coupé et la zone d’intérêt sur tout le monde, la grille est celle d’une grille dense de la même règle ; ce mode de vérification parcourt toutes les régions à chaque pas, son coût suit donc la taille de la carte. Préréglages : `multi-echelle`, `multi-echelle-centre`, `multi-echelle-lointain`.
 - Même résultat quel que soit le nombre de fils.
+- Aucune fonction ne lève d’exception. Si la mémoire manque pendant un pas, le monde peut avoir perdu de la matière : le détruire.
 
 Première tranche : la zone fine n’a ni les passes de surface et de flux du principal, ni état local, ni cycle de l’eau, ni corps. Loin de la zone, l’eau ne remonte pas dans un siphon. Ce moteur n’est pas encore proposé dans l’application de test ; ses essais sont dans `application/essais/multi_echelle.cpp` (`essai-multi-echelle --banc` pour les mesures).
 
