@@ -287,6 +287,10 @@ class WaterCycle {
         return true;
     }
 
+    void beginSearch() {
+        if (++visit_ == 0) { std::fill(seen_.begin(), seen_.end(), 0); ++visit_; }
+    }
+
     template<class After>
     std::pair<int,int> pushLiquidInterface(const After& after, bool body = true) {
         // A body can press a trapped bubble against mobile water. The gas
@@ -294,7 +298,7 @@ class WaterCycle {
         // surface of the same four-connected basin. Rock, grains and the
         // initial and proposed body interiors transmit no such displacement.
         if (seen_.empty()) seen_.resize(cells_.size());
-        if (++visit_ == 0) { std::fill(seen_.begin(), seen_.end(), 0); ++visit_; }
+        beginSearch();
         waterSearch_.clear();
         const int L = g_.ligne;
         const int offsets[] = {-L, 1, -1, L};
@@ -322,6 +326,41 @@ class WaterCycle {
             }
         }
         return {-1, -1};
+    }
+
+    // A proposed body can cover every pixel of an old gas pocket. Reserving
+    // different destinations for the displaced grains cannot vent that pocket
+    // if its entire boundary is solid or covered by the body as well. Any
+    // uncovered old water is a possible relief interface; the full solver
+    // determines whether that water can actually reach a free surface.
+    template<class GridIndex>
+    bool sealsGasPocket(const std::vector<int>& entries, const GridIndex& at) {
+        beginSearch();
+        const int stride = g_.ligne;
+        for (const int p : entries) {
+            const int start = at(p);
+            if (g_.c[start] != AIR || !cells_[start].mobile() || seen_[start] == visit_) continue;
+            bool hasOutlet = false;
+            queue_.assign(1, start);
+            seen_[start] = visit_;
+            for (std::size_t next = 0; next < queue_.size(); ++next) {
+                const int k = queue_[next];
+                if (open_ && k / stride == 1) hasOutlet = true;
+                for (const int d : {1, -1, stride, -stride}) {
+                    const int j = k + d;
+                    if (g_.c[j] != AIR && g_.c[j] != EAU) continue;
+                    // Among old gas and water pixels, only a new body entry
+                    // can become rock in the preview, for every material plan.
+                    if (preview_[j] != ROCHE) hasOutlet = true;
+                    else if (g_.c[j] == AIR && seen_[j] != visit_) {
+                        seen_[j] = visit_;
+                        queue_.push_back(j);
+                    }
+                }
+            }
+            if (!hasOutlet) return true;
+        }
+        return false;
     }
 
     // Stochastic rounding only of an odd *spatial flux*. Equal states
@@ -845,7 +884,7 @@ public:
     }
 
     template<class GridIndex>
-    bool prepareBody(DeplacementVolume& body, const GridIndex& at) {
+    bool prepareBody(DeplacementVolume& body, const GridIndex& at, bool localRefusal) {
         if (!active()) return true;
         if (preview_.empty()) {
             preview_.assign(cells_.size(), -1);
@@ -871,7 +910,7 @@ public:
             const int k = touched_[t++];
             if (g_.c[k] != AIR || !cells_[k].mobile()) continue;
             if (after(k) == AIR) { ventRoutes_.emplace_back(k, k); continue; }
-            if (++visit_ == 0) { std::fill(seen_.begin(), seen_.end(), 0); ++visit_; }
+            beginSearch();
             queue_.assign(1, k); seen_[k] = visit_;
             int dest = -1;
             for (std::size_t i = 0; i < queue_.size() && dest < 0; ++i) {
@@ -915,6 +954,11 @@ public:
             }
             ventRoutes_.emplace_back(k, dest);
         }
+        // A failed attempt can propose reserving an alternate sand/water
+        // outlet. Only then pay for a local proof, once per body proposal.
+        if (localRefusal && alternativeOutlet_ >= 0 && savedOutlets_.empty() &&
+            sealsGasPocket(body.volume.entrees, at))
+            alternativeOutlet_ = -1;
         for (const int k : touched_) preview_[k] = -1;
         return possible;
     }

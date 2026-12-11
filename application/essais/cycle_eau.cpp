@@ -11,6 +11,7 @@
 
 namespace {
 const sbx_engine& moteur = *sbx_principal_engine();
+int modePose = 0;
 
 void verifier(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -48,8 +49,9 @@ struct Monde {
         const sbx_cycle_setup climat{e.pores.data(), e.vapeur.data(), e.gouttes.data(), e.ouverte,
                                      e.temperatureDehors, e.humiditeDehors};
         const sbx_scene s{w, h, e.mat.data(), e.temperature.data(), nullptr, 1, options, &climat};
-        monde.reset(moteur.world_create(&s, nullptr));
+        monde.reset(moteur.world_create(&s, modePose ? &modePose : nullptr));
         verifier(monde != nullptr, "création du monde");
+        verifier(moteur.setting(monde.get(), 0, -1) == modePose, "réglage de pose du monde");
         initial = budget();
     }
     sbx_cycle_budget budget() const {
@@ -656,6 +658,28 @@ void lignesClimatiquesActives(bool ouverte, int fils) {
     }
 }
 
+void pocheCondamneeEtAutreSortie() {
+    Enceinte e(13, 8);
+    e.rectangle(0, 0, e.w, e.h, SBX_ROCK);
+    e.mat[e.i(3, 3)] = SBX_SAND;
+    e.mat[e.i(3, 2)] = SBX_AIR;             // première destination, gaz isolé
+    e.rectangle(3, 4, 4, 6, SBX_AIR);       // autre destination qui peut respirer
+    e.mat[e.i(9, 3)] = SBX_AIR;             // autre poche, entièrement couverte
+    e.vapeur[e.i(3, 2)] = 6;
+    e.vapeur[e.i(9, 3)] = 11;
+    Monde m(e);
+    const sbx_span corps[] = {{3, 3, 4, SBX_SPAN_MOVING}, {3, 9, 10, SBX_SPAN_MOVING}};
+    const auto avant = signatureClimat(m);
+    verifier(!moteur.occupy(m.monde.get(), corps, 2), "pose qui condamne la deuxième poche");
+    verifier(signatureClimat(m) == avant, "un refus doit être sans effet sur la scène");
+    verifier(moteur.occupy(m.monde.get(), corps, 1), "pose possible en gardant la deuxième poche ouverte");
+    std::vector<uint8_t> materiaux(e.mat.size());
+    moteur.read_materials(m.monde.get(), materiaux.data());
+    verifier(materiaux[e.i(3, 4)] == SBX_SAND && m.local(3, 2).vapor == 6 &&
+             m.local(9, 3).vapor == 11, "recherche de l'autre sortie après une pose refusée");
+    m.bilan();
+}
+
 void poseSurPlusieursBulles() {
     Enceinte e(16, 11);
     e.rectangle(0, 0, e.w, e.h, SBX_ROCK);
@@ -710,7 +734,9 @@ void visitesDerniereBande() {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "--poses-locales")) modePose = 1;
+    else if (argc != 1) return 2;
     try {
         verifier(moteur.water_cycle_budget && moteur.water_cycle_cell && moteur.water_cycle_add_heat &&
                  moteur.read_cycle_layers, "API du cycle manquante");
@@ -722,7 +748,7 @@ int main() {
         for (bool ouverte : {false, true}) for (bool pinceau : {false, true}) evacuationParLeHaut(ouverte, pinceau);
         reveilDesTuiles(false); reveilDesTuiles(true);
         continuiteDuGaz(); chuteDansUnTube(); deuxBacs(false); deuxBacs(true);
-        poseSurPlusieursBulles();
+        pocheCondamneeEtAutreSortie(); poseSurPlusieursBulles();
         for (bool ouverte : {false, true}) for (int fils : {1, 4}) lignesClimatiquesActives(ouverte, fils);
         for (int fils : {1, 4}) climatPresquePartout(fils);
         visitesDerniereBande();

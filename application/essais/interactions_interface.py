@@ -37,7 +37,7 @@ def verifier_interactions(fenetre):
     commande("windowfocus", fenetre)
     attendre_boutons(interactions, False, False)
     commande("key", "n")  # la simulation reste en pause, quel que soit le pas de démarrage
-    cliquer(30, 92)  # Confluence avec la graine initiale
+    cliquer(30, 128)  # Confluence, sous la rangée du réglage de pose
 
     def simuler():
         # Le changement de pinceau visible confirme que la coquille a traité
@@ -71,7 +71,7 @@ def verifier_interactions(fenetre):
     commande("key", "c")
     assert simuler() == temoin, "Couper le cycle doit rétablir le témoin"
     commande("key", "a")
-    cliquer(960, 92)  # retour à l'affichage Personnages pour l'essai du bouton Mesurer
+    cliquer(960, 128)  # retour à l'affichage Personnages pour l'essai du bouton Mesurer
     attendre_boutons(interactions, True, False)
     for _ in range(4):  # recharger aux quatre tailles, puis retrouver 320 × 180
         cliquer(555, 22)

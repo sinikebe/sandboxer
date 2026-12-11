@@ -38,6 +38,18 @@ def lignes(rapport):
     return list(csv.DictReader(table.splitlines(), delimiter="\t"))
 
 
+def verifier_poses(rapport):
+    paires = {}
+    for r in lignes(rapport):
+        mesures = {k: v for k, v in r.items() if not k.endswith(" ms") and
+                   k not in ("moteur", "réglages", "mémoire résidente Kio")}
+        par_mode = paires.setdefault((r["scène"], r["interactions"]), {})
+        assert r["réglages"] not in par_mode
+        par_mode[r["réglages"]] = mesures
+    for cle, paire in paires.items():
+        assert paire["principal poses=reference"] == paire["principal poses=locales"], cle
+
+
 def empreintes(rapport, attendus):
     resultat = {}
     for ligne in lignes(rapport):
@@ -141,8 +153,10 @@ def rapport_bouton(executable, dossier):
 
 
 def echelle_cycle(rapport):
-    resultats = {r["scène"]: r for r in lignes(rapport)}
-    assert len(resultats) == 9 and "9 lignes attendues, 0 manquantes" in rapport
+    verifier_poses(rapport)
+    mesures = lignes(rapport)
+    assert len(mesures) == 18 and "18 lignes attendues, 0 manquantes" in rapport
+    resultats = {r["scène"]: r for r in mesures if r["moteur"] == "principal"}
     empreintes = []
     for h in (192, 768, 3072):
         def ligne(nom):
@@ -177,10 +191,13 @@ def verifier(build):
                  "--echauffement", "100", "--mesures", "300"]
     attendus = couples_attendus(banc)
     cli = subprocess.check_output([banc, *protocole], text=True)
+    verifier_poses(cli)
     reference = empreintes(cli, attendus)
-    for options in (["--matrice"], ["--moteurs", "principal"]):
-        rapport = subprocess.check_output([banc, *options, *protocole], text=True)
-        assert empreintes(rapport, attendus) == reference
+    assert empreintes(subprocess.check_output([banc, "--matrice", *protocole], text=True), attendus) == reference
+    for moteur in ("principal", "principal:poses=locales"):
+        extrait = {cle: r for cle, r in reference.items() if r["moteur"] == moteur}
+        rapport = subprocess.check_output([banc, "--moteurs", moteur, *protocole], text=True)
+        assert empreintes(rapport, extrait.keys()) == extrait
     with tempfile.TemporaryDirectory() as dossier:
         copie, climat = rapport_bouton(executable, Path(dossier))
     assert reference == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
@@ -218,9 +235,10 @@ def verifier(build):
         [banc, "--scenes", "u-ferme", "--interactions", "absorption", *protocole,
          "--largeur", "96", "--hauteur", "54"], text=True
     )
-    ligne_repos, = lignes(repos)
-    assert ligne_repos["eau retenue début"] == ligne_repos["eau retenue fin"]
-    assert "Aucune variation de mouillage" in ligne_repos["remarque"], ligne_repos
+    verifier_poses(repos)
+    for ligne_repos in lignes(repos):
+        assert ligne_repos["eau retenue début"] == ligne_repos["eau retenue fin"]
+        assert "Aucune variation de mouillage" in ligne_repos["remarque"], ligne_repos
 
     scenes = ["chute", "nuage", "confluence-temoin"]
     choix = subprocess.check_output([banc, "--moteurs", "principal", "--interactions", "temoin", "--scenes", ",".join(scenes), *protocole], text=True)
