@@ -27,6 +27,7 @@
 #include "rule.hpp"
 #include "sandboxer/multiscale.h"
 #include "sillage_pixels.hpp"
+#include "volumes.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -37,6 +38,7 @@
 #include <new>
 #include <cmath>
 #include <numeric>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -86,9 +88,10 @@ struct Region {
     std::atomic<std::uint8_t> flags{0};       // F_* raised during a fine step
     std::uint8_t kind = K_UNIFORM, uniform = ROCK, calm = 0;
     std::uint16_t bodies = 0;                 // pixels held by the host's bodies: the region stays fine
-    std::uint32_t seenTick = 0;               // basin levelling: cells visited at this coarse update
+    std::uint32_t seenTick = 0;               // basin levelling: cells visited in this round
     std::uint64_t seen = 0;
     bool inBasin = false;
+    bool cutHeld = false;                     // fine because of a cell cut in two beside it (cutPair), until it rests
     std::uint32_t summaryTick = 0;            // FINE: `summary` counts the pixels as they are during this basin levelling
     // Heat, in units of 1/256 of a tenth of a degree. One value for the whole
     // region, or one per pixel (FINE), or one sum per cell (the other levels).
@@ -155,7 +158,39 @@ void decodeRuns(const std::vector<std::uint8_t>& runs, std::uint8_t* px) {
     }
 }
 
+// Pixels of a cell are bits: bit y * 8 + x.
+// The pixels of `within` connected to `seeds` by their sides.
+std::uint64_t spread(std::uint64_t seeds, std::uint64_t within) {
+    std::uint64_t reached = seeds & within, before;
+    do {
+        before = reached;
+        reached |= (reached << 8 | reached >> 8 | (reached << 1 & 0xfefefefefefefefeull) | (reached >> 1 & 0x7f7f7f7f7f7f7f7full)) & within;
+    } while (reached != before);
+    return reached;
+}
+// The pixels of the next cell in direction d (up, left, right, down) that touch the pixels `reached` of a cell.
+std::uint64_t across(std::uint64_t reached, int d) {
+    return d == 0 ? (reached & 0xffull) << 56 : d == 1 ? (reached & 0x0101010101010101ull) << 7
+         : d == 2 ? (reached & 0x8080808080808080ull) >> 7 : reached >> 56;
+}
+
+// Does a wall cut a cell of these pixels in two? Amounts per cell cannot
+// tell the two sides apart: a region with such a cell keeps exact pixels
+// (frozen at rest, fine otherwise) and is never stored as amounts.
+bool cutBits(std::uint64_t open) { return open && spread(open & (~open + 1), open) != open; }
+bool cut(const std::uint8_t* px) {
+    for (int cy = 0; cy < CELLS; ++cy)
+        for (int cx = 0; cx < CELLS; ++cx) {
+            std::uint64_t open = 0;
+            for (int y = 0; y < CELL; ++y)
+                for (int x = 0; x < CELL; ++x) open |= std::uint64_t(px[(cy * CELL + y) * REGION + cx * CELL + x] != ROCK) << (y * CELL + x);
+            if (cutBits(open)) return true;
+        }
+    return false;
+}
+
 struct Range { int x0, y0, x1, y1; }; // regions, x1 and y1 excluded
+struct AirStep { int distance, cell; std::uint64_t reached; }; // search of airEscapes
 
 class World {
 public:
@@ -172,7 +207,8 @@ public:
     // Loads the initial materials region by region, one row of regions
     // behind, so that the blocks that straddle two regions can be tested.
     // A region of the focus starts fine. Elsewhere a region at rest under
-    // the pixel rule is kept exact, and any other starts coarse.
+    // the pixel rule is kept exact; any other is exact too until the first
+    // step (the host may place its bodies before), then becomes coarse.
     void load(sbx_multiscale_source source, void* user) {
         focusRanges(want_, MARGIN_IN);
         focusRanges(keep_, MARGIN_OUT);
@@ -194,11 +230,9 @@ public:
                     r.calm = CALM_LIMIT;
                     wakeFine(i, 0);
                     wakeCoarse(i);
-                } else if (flags[rx]) {
-                    coarsen(i, px);
-                    wakeCoarse(i);
                 } else {
                     compress(i, px);
+                    if (flags[rx]) fresh_.push_back(i);
                 }
             }
         };
@@ -265,6 +299,14 @@ public:
         for (int i = 0; i < steps; ++i) {
             if (step_ % COARSE_PERIOD == 0) {
                 updateLevels();
+                if (!fresh_.empty()) { // loaded while matter could move, and still outside the focus
+                    for (int f : fresh_) {
+                        makeCoarse(f);
+                        if (regions_[f].kind == K_FINE) wakeFine(f, 0); // in the focus by now, or a wall cuts one of its cells
+                        wakeCoarse(f);
+                    }
+                    fresh_ = {};
+                }
                 coarseUpdate();
             }
             if (step_ % HEAT_PERIOD == 0) lastThermal_ = 0; // regions of the four turns of a period
@@ -334,8 +376,10 @@ public:
 
     int inspect(int x, int y, SbxPixel* pixel) const {
         if (x < 0 || y < 0 || x >= w_ || y >= h_) return 0;
-        std::uint8_t m = AIR;
-        readRegion(x, y, 1, 1, &m);
+        std::uint8_t m = pixelAt(x + 1, y + 1);
+        const Region& r = regions_[regionOfPixel(x + 1, y + 1)];
+        if (r.kind == K_COARSE) readRegion(x, y, 1, 1, &m); // amounts per cell: as read_materials lays them out
+        else if (m == ROCK && r.bodies && std::binary_search(body_.begin(), body_.end(), pack(x + 1, y + 1))) m = SBX_BODY;
         const int tenths = int(std::floor(double(temperatureAt(x + 1, y + 1)) / HEAT_UNIT + 0.5));
         *pixel = SbxPixel{m, 1, std::int16_t(std::clamp(tenths, -32768, 32767)), 0, 0};
         return 1;
@@ -470,104 +514,121 @@ public:
             return sleep_ ? 0 : 1;
         }
         if (index == 2) {
-            if (value == 0 && !level_) basinAll_ = true; // what rested without levelling is examined again
+            if (value == 0 && !level_) { // what rested without levelling is examined again
+                basinAll_ = true;
+                basin_.active = false;
+            }
             if (value == 0 || value == 1) level_ = value == 0;
             return level_ ? 0 : 1;
         }
         return -1;
     }
 
-    // Replaces the union of the host's bodies. Matter in the pixels the
-    // bodies enter moves to the pixels they leave, then to the nearest air.
-    // Returns 0, with nothing changed, when some matter has no place.
+    // Replaces the union of the host's bodies. The water and the sand in the
+    // pixels the bodies enter move as in the other pixel engines (common
+    // volumes.hpp): within their own sheet of water, to the free surface or
+    // to the pixels the bodies leave; nothing crosses a wall. Returns 0, with
+    // nothing changed, when some matter has no place.
+    //
+    // The search works in a window around the bodies, widened when a pose is
+    // refused, and reads the regions outside the fine zone without changing
+    // them: they become fine only when the pose is accepted.
     int occupy(const sbx_span* spans, int count) {
-        std::vector<std::int64_t> proposed;
+        Box box; // world pixels proposed or held
         for (int k = 0; k < count; ++k) {
             const sbx_span& b = spans[k];
-            if (b.y < 0 || b.y >= h_) continue;
-            for (int x = std::max(b.x0, 0); x < std::min(b.x1, w_); ++x) {
-                const std::int64_t key = pack(x + 1, b.y + 1);
-                const int i = regionOfPixel(x + 1, b.y + 1);
+            if (b.y < 0 || b.y >= h_ || std::max(b.x0, 0) >= std::min(b.x1, w_)) continue;
+            box.add(std::max(b.x0, 0), b.y);
+            box.add(std::min(b.x1, w_) - 1, b.y);
+        }
+        for (std::int64_t key : body_) box.add(unpackX(key) - 1, unpackY(key) - 1);
+        if (box.empty()) return 1;
+        struct Forget { // the regions read through peek are kept for one call only
+            World& world;
+            ~Forget() { world.peeked_.clear(); world.peekRegions_.clear(); }
+        } forget{*this};
+        try {
+            std::vector<SbxBande> local;
+            bool again = false, acceptUnder = false;
+            for (int margin = BODY_MARGIN;; margin *= 4) {
+                bool whole = frameBodies(box, margin);
+                if (!window_.w && again) { // no taller window can be made: the plan of the last one is taken as it was
+                    acceptUnder = true;
+                    margin /= 4;
+                    whole = frameBodies(box, margin);
+                }
+                const Window win = window_;
+                if (!win.w) return 0;
+                peekX_ = (win.x + 1) >> 6;
+                peekY_ = win.y >> 6; // from the row above the window
+                peekWidth_ = ((win.x + win.w) >> 6) - peekX_ + 1;
+                peekRegions_.assign(std::size_t(peekWidth_) * std::size_t(((win.y + win.h) >> 6) - peekY_ + 1), nullptr);
+                local.clear();
+                for (int k = 0; k < count; ++k) { // clipped to the world first: the host may pass any coordinates
+                    SbxBande b = spans[k];
+                    if (b.y < 0 || b.y >= h_ || std::max(b.x0, 0) >= std::min(b.x1, w_)) continue;
+                    b.y -= win.y;
+                    b.x0 = std::max(b.x0, 0) - win.x;
+                    b.x1 = std::min(b.x1, w_) - win.x;
+                    local.push_back(b);
+                }
+                const auto read = [&](int p) { return int(peek(win.x + (p & (win.w - 1)) + 1, win.y + (p >> win.shift) + 1)); };
+                const auto rock = [&](int p) { return read(p) == ROCK; };
+                const bool last = whole || margin >= BODY_MARGIN_MAX || acceptUnder;
+                if (solver_.preparer(win.w, win.h, local.data(), int(local.size()), read, rock, [](bool possible) { return possible; })) {
+                    // The top row of the window passes for a free surface. Water taken there
+                    // while more water lies above would leave a bubble inside the sheet: the
+                    // pose is planned again in a taller window (the widest one is kept as it is).
+                    bool under = false;
+                    if (win.y > 0 && !last)
+                        for (const auto& move : solver_.mouvements)
+                            under = under || (move.first < win.w && peek(win.x + move.first + 1, win.y) == WATER);
+                    if (!under) break;
+                    window_ = Window{}; // the solver holds the pose: it starts again from body_
+                    again = true;
+                    continue;
+                }
+                if (last) return 0;
+            }
+            if (!solver_.change) return 1;
+            const Window win = window_;
+            const auto region = [&](int p) { return regionOfPixel(win.x + (p & (win.w - 1)) + 1, win.y + (p >> win.shift) + 1); };
+            const auto at = [&](int p) { return pixel(win.x + (p & (win.w - 1)) + 1, win.y + (p >> win.shift) + 1); };
+            // Everything that can fail comes before the first pixel written.
+            std::vector<int> touched;
+            for (int p : solver_.volume.sorties) touched.push_back(region(p));
+            for (int p : solver_.volume.entrees) touched.push_back(region(p));
+            for (const auto& move : solver_.mouvements) { touched.push_back(region(move.first)); touched.push_back(region(move.second)); }
+            std::sort(touched.begin(), touched.end());
+            touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+            std::vector<std::int64_t> held;
+            held.reserve(solver_.volume.pixels().size());
+            for (int p : solver_.volume.pixels()) held.push_back(pack(win.x + (p & (win.w - 1)) + 1, win.y + (p >> win.shift) + 1));
+            for (int i : touched)
                 if (regions_[i].kind != K_FINE) {
                     promote(i);
                     if (!regions_[i].inStray) { regions_[i].inStray = true; stray_.push_back(i); }
                 }
-                // Native rock stays in the solver; a body keeps what it holds.
-                if (*pixel(x + 1, b.y + 1) == ROCK && !std::binary_search(body_.begin(), body_.end(), key)) continue;
-                proposed.push_back(key);
+            for (int i : touched) {
+                wakeFine(i, 0);
+                wakeCoarse(i);
+                forNeighbours(i, [&](int n) { if (regions_[n].kind == K_FINE) wakeFine(n, 0); });
             }
-        }
-        std::sort(proposed.begin(), proposed.end());
-        proposed.erase(std::unique(proposed.begin(), proposed.end()), proposed.end());
-        if (proposed == body_) return 1;
-        std::vector<std::int64_t> entering, leaving;
-        std::set_difference(proposed.begin(), proposed.end(), body_.begin(), body_.end(), std::back_inserter(entering));
-        std::set_difference(body_.begin(), body_.end(), proposed.begin(), proposed.end(), std::back_inserter(leaving));
-        const auto in = [](const std::vector<std::int64_t>& set, std::int64_t key) { return std::binary_search(set.begin(), set.end(), key); };
-
-        // Plan first: nothing is written before every displaced pixel has a
-        // place. The pixels the bodies leave take what they enter; what is
-        // left over goes to the nearest air reached through water (through
-        // sand too when sand is displaced), in one search for all of it.
-        std::vector<std::pair<std::int64_t, std::uint8_t>> moves; // destination, material
-        std::size_t freed = 0;
-        bool sand = false;
-        std::vector<std::uint8_t> surplus;
-        for (std::int64_t e : entering) {
-            const std::uint8_t material = *pixel(unpackX(e), unpackY(e));
-            if (material != WATER && material != SAND) continue;
-            if (freed < leaving.size()) moves.emplace_back(leaving[freed++], material);
-            else { surplus.push_back(material); sand |= material == SAND; }
-        }
-        if (!surplus.empty()) {
-            // Sand first: it takes the nearest places.
-            std::sort(surplus.begin(), surplus.end(), std::greater<std::uint8_t>());
-            std::unordered_set<std::int64_t> visited(entering.begin(), entering.end());
-            std::vector<std::int64_t> queue(entering.begin(), entering.end());
-            std::size_t placed = 0;
-            for (std::size_t j = 0; j < queue.size() && placed < surplus.size() && queue.size() < BODY_SEARCH; ++j) {
-                const int qx = unpackX(queue[j]), qy = unpackY(queue[j]);
-                const int dx[4] = {0, -1, 1, 0}, dy[4] = {-1, 0, 0, 1};
-                for (int d = 0; d < 4 && placed < surplus.size(); ++d) {
-                    const int sx = qx + dx[d], sy = qy + dy[d];
-                    const std::uint8_t* q = pixel(sx, sy);
-                    if (!q) continue; // outside the fine zone: a wall
-                    const std::int64_t key = pack(sx, sy);
-                    if (!visited.insert(key).second) continue;
-                    if (in(body_, key)) continue; // kept by a body, or already given above
-                    if (*q == ROCK || (*q == SAND && !sand)) continue;
-                    if (*q == AIR) moves.emplace_back(key, surplus[placed++]);
-                    else queue.push_back(key);
-                }
+            for (int p : solver_.volume.sorties) {
+                *at(p) = AIR;
+                --regions_[region(p)].bodies;
             }
-            if (placed < surplus.size()) return 0;
+            for (const auto& move : solver_.mouvements) std::swap(*at(move.first), *at(move.second));
+            for (int p : solver_.volume.entrees) {
+                *at(p) = ROCK;
+                ++regions_[region(p)].bodies;
+            }
+            body_.swap(held);
+            return 1;
+        } catch (...) {
+            window_ = Window{}; // the solver is rebuilt from body_ at the next call
+            throw;
         }
-        std::vector<int> touched;
-        touched.reserve(entering.size() + leaving.size() + moves.size()); // nothing may fail once pixels are written
-        const auto touch = [&](std::int64_t key) { touched.push_back(regionOfPixel(unpackX(key), unpackY(key))); };
-        for (std::int64_t e : entering) {
-            *pixel(unpackX(e), unpackY(e)) = ROCK;
-            ++regions_[regionOfPixel(unpackX(e), unpackY(e))].bodies;
-            touch(e);
-        }
-        for (std::int64_t l : leaving) {
-            *pixel(unpackX(l), unpackY(l)) = AIR;
-            --regions_[regionOfPixel(unpackX(l), unpackY(l))].bodies;
-            touch(l);
-        }
-        for (const auto& move : moves) {
-            *pixel(unpackX(move.first), unpackY(move.first)) = move.second;
-            touch(move.first);
-        }
-        std::sort(touched.begin(), touched.end());
-        touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
-        for (int i : touched) {
-            wakeFine(i, 0);
-            wakeCoarse(i);
-            forNeighbours(i, [&](int n) { if (regions_[n].kind == K_FINE) wakeFine(n, 0); });
-        }
-        body_.swap(proposed);
-        return 1;
     }
 
     // A body moving through water pushes the surface ahead of it (same rule
@@ -591,7 +652,102 @@ public:
     int height() const { return h_; }
 
 private:
-    enum { BODY_SEARCH = 4096 };
+    enum { BODY_MARGIN = 192, BODY_MARGIN_MAX = 3072, BODY_NEIGHBOURHOOD = 2048, BODY_WINDOW = 1 << 24 };
+    struct Box {
+        int x0 = 1, y0 = 1, x1 = 0, y1 = 0; // inclusive
+        bool empty() const { return x1 < x0; }
+        void add(int x, int y) {
+            if (empty()) { x0 = x1 = x; y0 = y1 = y; return; }
+            x0 = std::min(x0, x); x1 = std::max(x1, x);
+            y0 = std::min(y0, y); y1 = std::max(y1, y);
+        }
+    };
+    // World pixels. The width is a power of two (pixel p of the window is
+    // column p & (w - 1) of row p >> shift); what lies beyond the world
+    // reads as rock.
+    struct Window { int x = 0, y = 0, w = 0, h = 0, shift = 0; };
+    // Makes the window of the body solver hold `box` and `margin` pixels
+    // around it (64 are enough when a window is already there). A new window
+    // starts a new solver, which is told the pixels the bodies hold. True
+    // when no wider window is possible: it is the whole world or the
+    // largest allowed. Bodies too far apart for any window leave none.
+    bool frameBodies(const Box& box, int margin) {
+        const auto clipped = [&](int around) {
+            Window win;
+            win.x = int(std::max<std::int64_t>(std::int64_t(box.x0) - around, 0));
+            win.y = int(std::max<std::int64_t>(std::int64_t(box.y0) - around, 0));
+            win.w = int(std::min<std::int64_t>(std::int64_t(box.x1) + around + 1, w_)) - win.x;
+            win.h = int(std::min<std::int64_t>(std::int64_t(box.y1) + around + 1, h_)) - win.y;
+            return win;
+        };
+        const auto holds = [](const Window& a, const Window& b) {
+            return a.w > 0 && a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
+        };
+        Window wanted = clipped(margin);
+        const bool first = margin == BODY_MARGIN;
+        // A window much larger than needed, left by a pose that had to search far, is given back.
+        const bool oversized = first && std::int64_t(window_.w) * window_.h > 16 * std::int64_t(wanted.w) * wanted.h;
+        if (!holds(window_, first ? clipped(64) : wanted) || oversized) {
+            while ((1 << wanted.shift) < wanted.w) ++wanted.shift;
+            wanted.w = 1 << wanted.shift;
+            if (std::int64_t(wanted.w) * wanted.h > BODY_WINDOW) { // the search keeps 14 bytes per pixel of the window
+                if (!first) return true; // no wider search
+                wanted = clipped(64);
+                wanted.shift = 0;
+                while ((1 << wanted.shift) < wanted.w) ++wanted.shift;
+                wanted.w = 1 << wanted.shift;
+                if (std::int64_t(wanted.w) * wanted.h > BODY_WINDOW) {
+                    window_ = Window{};
+                    return true;
+                }
+            }
+            solver_ = sbx::DeplacementVolume();
+            solver_.limite = BODY_NEIGHBOURHOOD;
+            window_ = Window{};
+            std::vector<SbxBande> held;
+            for (std::size_t k = 0; k < body_.size();) { // one span per run of pixels
+                std::size_t end = k + 1;
+                while (end < body_.size() && body_[end] == body_[end - 1] + 1) ++end;
+                held.push_back(SbxBande{unpackY(body_[k]) - 1 - wanted.y, unpackX(body_[k]) - 1 - wanted.x,
+                                        unpackX(body_[end - 1]) - wanted.x, SBX_BANDE_FIXE});
+                k = end;
+            }
+            if (!held.empty()) {
+                solver_.volume.preparer(wanted.w, wanted.h, held.data(), int(held.size()), [](int) { return false; });
+                solver_.volume.terminer(true);
+            }
+            window_ = wanted;
+        }
+        return window_.x == 0 && window_.y == 0 && window_.w >= w_ && window_.h >= h_;
+    }
+    // Material at storage coordinates, whatever the level of the region,
+    // for the searches of occupy (they read the same pixels many times).
+    // Outside the fine zone the pixels are those the region would get if it
+    // became fine now; beyond the world, rock. The regions of the window are
+    // found once per call (peekRegions_, emptied by occupy).
+    std::uint8_t peek(int sx, int sy) {
+        const std::uint8_t*& px = peekRegions_[std::size_t(((sy >> 6) - peekY_) * peekWidth_ + ((sx >> 6) - peekX_))];
+        if (!px) px = peekRegion(sx >> 6, sy >> 6);
+        return px[(sy & (REGION - 1)) * REGION + (sx & (REGION - 1))];
+    }
+    const std::uint8_t* peekRegion(int rx, int ry) {
+        static const struct Blocks {
+            std::uint8_t of[4][PIXELS];
+            Blocks() { for (int m = 0; m < 4; ++m) std::memset(of[m], m, PIXELS); }
+        } uniform;
+        if (rx >= nx_ || ry >= ny_) return uniform.of[ROCK];
+        const int i = ry * nx_ + rx;
+        const Region& r = regions_[i];
+        if (r.kind == K_FINE) return r.pixels.get();
+        if (r.kind == K_UNIFORM) return uniform.of[r.uniform & 3];
+        std::unique_ptr<std::uint8_t[]>& px = peeked_[i];
+        if (!px) {
+            px.reset(new std::uint8_t[PIXELS]);
+            materialize(r, px.get());
+        }
+        return px.get();
+    }
+
     // Storage pixel packed so that sorting gives rows, then columns.
     static std::int64_t pack(int sx, int sy) { return std::int64_t(sy) << 32 | std::uint32_t(sx); }
     static int unpackX(std::int64_t key) { return int(std::uint32_t(key)); }
@@ -672,19 +828,26 @@ private:
         r.kind = K_COARSE;
     }
 
-    // Makes a region writable by the coarse update.
+    // Makes a region writable by the coarse update: amounts per cell, or
+    // fine pixels when a wall cuts one of its cells.
     void makeCoarse(int i) {
         Region& r = regions_[i];
         if (r.kind == K_COARSE || r.kind == K_FINE) return;
         if (decoded_ == i) decoded_ = -1;
         std::uint8_t px[PIXELS];
         materialize(r, px);
+        if (cut(px)) { // stays exact: the transfer takes and puts pixels
+            promote(i);
+            if (!r.inStray) { r.inStray = true; stray_.push_back(i); }
+            return;
+        }
         coarsen(i, px);
     }
 
     void promote(int i) {
         Region& r = regions_[i];
         if (r.kind == K_FINE) return;
+        if (decoded_ == i) decoded_ = -1;
         std::unique_ptr<std::uint8_t[]> px(new std::uint8_t[PIXELS]);
         materialize(r, px.get());
         // Cells filled from the bottom must settle. Exact pixels were at
@@ -749,10 +912,13 @@ private:
     void demote(int i) {
         Region& r = regions_[i];
         if (r.kind != K_FINE) return;
-        if (r.bodies) { // a body of the host is here: retried at each update
+        // A body of the host is here, or matter moves beside a wall that
+        // cuts a cell: retried at each update.
+        if (r.bodies || (r.calm < CALM_LIMIT && (r.cutHeld || cut(r.pixels.get())))) {
             if (!r.inStray) { r.inStray = true; stray_.push_back(i); }
             return;
         }
+        r.cutHeld = false;
         std::unique_ptr<std::uint8_t[]> px = std::move(r.pixels);
         try {
             if (r.calm >= CALM_LIMIT) compress(i, px.get());
@@ -1282,6 +1448,28 @@ private:
         return false;
     }
 
+    // A cell that a wall cuts in two (only where pixels are exact).
+    bool cutCell(int gx, int gy) const {
+        if (!validCell(gx, gy)) return false;
+        const std::uint8_t kind = regions_[regionOfCell(gx, gy)].kind;
+        if (kind != K_FINE && kind != K_FROZEN) return false;
+        const int rock = info(gx, gy).rock;
+        return rock != 0 && rock != CELL * CELL && cutBits(cellBits(gx, gy, true));
+    }
+    // Amounts never pass through a cell cut in two, where they could change
+    // sides: the regions of the pair become fine and follow the pixel rule.
+    bool cutPair(int ax, int ay, int bx, int by) {
+        if (!validCell(bx, by) || (!cutCell(ax, ay) && !cutCell(bx, by))) return false;
+        for (const int i : {regionOfCell(ax, ay), regionOfCell(bx, by)}) {
+            // Both stay fine until they rest: amounts would ask for the same transfer again.
+            regions_[i].cutHeld = true;
+            if (regions_[i].kind == K_FINE) continue;
+            promote(i);
+            if (!regions_[i].inStray) { regions_[i].inStray = true; stray_.push_back(i); }
+        }
+        return true;
+    }
+
     Info info(int gx, int gy) const {
         Info r;
         if (!validCell(gx, gy)) return r;
@@ -1327,8 +1515,9 @@ private:
 
     // Turns `amount` pixels of one material of a cell into another (air
     // included): the two halves of a transfer. In a fine region, pixels are
-    // chosen from the bottom or from the top of the cell.
-    void change(int gx, int gy, int from, int to, int amount, bool bottomFirst) {
+    // chosen from the bottom or from the top of the cell, among the pixels
+    // of `among` (bit y * 8 + x). Returns the pixels changed.
+    int change(int gx, int gy, int from, int to, int amount, bool bottomFirst, std::uint64_t among = ~std::uint64_t(0)) {
         const int i = regionOfCell(gx, gy);
         makeCoarse(i);
         Region& region = regions_[i];
@@ -1338,9 +1527,12 @@ private:
             int left = amount;
             for (int k = 0; k < CELL && left; ++k) {
                 std::uint8_t* row = base + (bottomFirst ? CELL - 1 - k : k) * REGION;
+                const int y = bottomFirst ? CELL - 1 - k : k;
                 for (int x = 0; x < CELL && left; ++x)
-                    if (row[x] == from) { row[x] = std::uint8_t(to); --left; }
+                    if (row[x] == from && (among >> (y * CELL + x) & 1u)) { row[x] = std::uint8_t(to); --left; }
             }
+            amount -= left;
+            if (!amount) return 0;
             region.summaryTick = 0;
             wakeFine(i, 0);
         } else {
@@ -1360,6 +1552,7 @@ private:
         if (dx) wake(rx + dx, ry);
         if (dy) wake(rx, ry + dy);
         if (dx && dy) wake(rx + dx, ry + dy);
+        return amount;
     }
 
     // One cell gives matter to its neighbours. Returns the pixels moved.
@@ -1369,7 +1562,9 @@ private:
         int moved = 0;
         Info d = info(gx, gy + 1);
         const bool openDown = (a.down & d.up) != 0;
-        if (openDown && !skipPair(gx, gy, gx, gy + 1)) {
+        // cutPair is asked only where something would move: it makes regions fine.
+        if (openDown && !skipPair(gx, gy, gx, gy + 1) && ((a.sand > 0 && d.space() + d.water > 0) || (a.water > 0 && d.space() > 0)) &&
+            !cutPair(gx, gy, gx, gy + 1)) {
             int m = std::min(a.sand, d.space()); // sand falls
             if (m) {
                 change(gx, gy, SAND, AIR, m, true); change(gx, gy + 1, AIR, SAND, m, false);
@@ -1397,7 +1592,8 @@ private:
             // rule seen at cell scale. A pile at rest in pixels stays at rest.
             if (a.sand > 0 && sandBlocked && e.space() + e.water > 0) {
                 Info g = info(gx + side, gy + 1);
-                if ((e.down & g.up) && !skipPair(gx, gy, gx + side, gy + 1) && a.sand - g.sand >= 2) {
+                if ((e.down & g.up) && !skipPair(gx, gy, gx + side, gy + 1) && a.sand - g.sand >= 2 && g.space() + g.water > 0 &&
+                    !cutPair(gx, gy, gx + side, gy) && !cutPair(gx, gy, gx + side, gy + 1)) {
                     int quota = (a.sand - g.sand) / 2;
                     int m = std::min(quota, g.space());
                     if (m) {
@@ -1417,7 +1613,7 @@ private:
                 const int difference = a.level() - e.level();
                 if (difference >= (border ? int(LEVEL_BORDER) : int(LEVEL_COARSE))) {
                     const int m = std::min({difference / 2, a.water, e.space()});
-                    if (m) {
+                    if (m && !cutPair(gx, gy, gx + side, gy)) {
                         change(gx, gy, WATER, AIR, m, false); change(gx + side, gy, AIR, WATER, m, true);
                         a.water -= m; moved += m;
                     }
@@ -1485,104 +1681,302 @@ private:
     // between them (a lake, two arms of a siphon). Works on cells at every
     // level; in a fine region it takes and puts pixels. A film of water that
     // runs down a slope has no full cell and is left to the other rules.
-    enum { BASIN_CELLS = 2048, BASIN_BUDGET = 4096, BASIN_PAIRS = 8, BASIN_STEP = 16, BASIN_MIN_WATER = 16 };
+    //
+    // Two cells are connected only through water pixels that touch: in a cell
+    // that also holds rock or sand, the traversal follows the water it
+    // entered by (a wall one pixel thick inside a cell separates two basins).
+    // A basin is traversed whole, over several updates when it is larger than
+    // the budget of one update (basin_), and its surfaces are compared at the
+    // end. What changes during a long traversal is seen at the next one.
+    enum { BASIN_SLICE = 2048, BASIN_LIMIT = 1 << 18, BASIN_BUDGET = 4096, BASIN_PAIRS = 8, BASIN_STEP = 16, BASIN_MIN_WATER = 16 };
     bool fullCell(const Info& c) const { return c.space() == 0 && c.water >= BASIN_MIN_WATER; }
     // Height of the content of a cell above the bottom of the world, in pixels of one cell (64 per row of cells).
     int altitude(int gy, const Info& c) const { return (ny_ * CELLS - 1 - gy) * (CELL * CELL) + c.level(); }
 
-    // Water rises in a cell only if its air can leave: a path of cells that
-    // are not full, open to each other, up to the row of the surface that
-    // pushes. A bubble under a ceiling stays, as with the pixel rule.
-    bool airEscapes(int gx, int gy, int row) const {
-        enum { AIR_SEARCH = 96 };
-        int cells[AIR_SEARCH], count = 1;
-        cells[0] = gy * (nx_ * CELLS) + gx;
+    // The pixels of a cell that hold water (or, with `open`, anything but
+    // rock), one bit per pixel: bit y * 8 + x. Amounts per cell are laid out
+    // as materialize does.
+    std::uint64_t cellBits(int gx, int gy, bool open) const {
+        const Region& r = regions_[regionOfCell(gx, gy)];
+        const int cx = gx % CELLS, cy = gy % CELLS, c = cy * CELLS + cx;
+        const auto wanted = [open](std::uint8_t m) { return open ? m != ROCK : m == WATER; };
+        std::uint64_t bits = 0;
+        if (r.kind == K_UNIFORM) return wanted(r.uniform) ? ~std::uint64_t(0) : 0;
+        if (r.kind == K_FINE) {
+            const std::uint8_t* base = r.pixels.get() + cy * CELL * REGION + cx * CELL;
+            for (int y = 0; y < CELL; ++y)
+                for (int x = 0; x < CELL; ++x) bits |= std::uint64_t(wanted(base[y * REGION + x])) << (y * CELL + x);
+        } else if (r.kind == K_FROZEN) {
+            for (int y = 0; y < CELL; ++y)
+                for (int x = 0; x < CELL; ++x) bits |= std::uint64_t(wanted(pixelAt(gx * CELL + x, gy * CELL + y))) << (y * CELL + x);
+        } else {
+            const Summary& s = *r.summary;
+            int sand = s.sand[c], water = s.water[c];
+            for (int y = CELL - 1; y >= 0; --y)
+                for (int x = 0; x < CELL; ++x) {
+                    const bool rock = r.rockRows ? ((r.rockRows[cy * CELL + y] >> (cx * CELL + x)) & 1u) != 0 : s.rock[c] != 0;
+                    std::uint8_t m = AIR;
+                    if (rock) m = ROCK;
+                    else if (sand) { m = SAND; --sand; }
+                    else if (water) { m = WATER; --water; }
+                    bits |= std::uint64_t(wanted(m)) << (y * CELL + x);
+                }
+        }
+        return bits;
+    }
+    // Water and air change places: water rises in a cell only if its air can
+    // reach the surface that the water leaves, through pixels that are not
+    // rock, in cells that are not full. A bubble under a ceiling stays, as
+    // with the pixel rule. The usual path is tried first: straight up from
+    // both surfaces, then across at the highest row that both reach (the
+    // open sky). Otherwise a search goes towards the other surface; when it
+    // finds no path within AIR_SEARCH cells the transfer waits.
+    enum { AIR_SEARCH = 4096, AIR_RUN = 1 << 16, AIR_SEARCHES = 4 };
+    bool airEscapes(int gx, int gy, int tx, int ty) {
+        if (airOverhead(gx, gy, tx, ty)) return true;
+        if (airSearches_ >= AIR_SEARCHES) return false; // enough searches for this basin at this update
+        ++airSearches_;
+        return airSearch(gx, gy, tx, ty);
+    }
+    // Moves to the next cell in direction d (up, left, right, down) if the air reached so far passes.
+    bool airStep(int& x, int& y, int d, std::uint64_t& reached) {
+        const int dx[4] = {0, -1, 1, 0}, dy[4] = {-1, 0, 0, 1};
+        const int ox = x + dx[d], oy = y + dy[d];
+        const std::uint64_t seeds = across(reached, d);
+        if (!seeds || !validCell(ox, oy)) return false;
+        const Info o = countedInfo(ox, oy);
+        if (o.space() == 0) return false;
+        const std::uint64_t found = o.rock ? spread(seeds, cellBits(ox, oy, true)) : ~std::uint64_t(0);
+        if (!found) return false;
+        x = ox;
+        y = oy;
+        reached = found;
+        return true;
+    }
+    bool airOverhead(int ax, int ay, int bx, int by) {
+        if (std::abs(ax - bx) > AIR_RUN) return false;
+        if (airAcross(ax, ay, bx, by, std::min(ay, by))) return true; // two surfaces of one lake
+        const auto climb = [&](int x, int y, std::vector<std::uint64_t>& rows) { // the air reached in each row, upwards
+            std::uint64_t reached = ~std::uint64_t(0); // a surface cell holds only air and water
+            rows.assign(1, reached);
+            while (airStep(x, y, 0, reached)) rows.push_back(reached);
+            return y;
+        };
+        const int row = std::max(climb(ax, ay, climbA_), climb(bx, by, climbB_));
+        if (row > ay || row > by || row == std::min(ay, by)) return false;
+        return airAcross(ax, ay, bx, by, row);
+    }
+    // The same path with its crossing at a given row.
+    bool airAcross(int ax, int ay, int bx, int by, int row) {
+        const auto climb = [&](int x, int y, std::uint64_t& reached) {
+            reached = ~std::uint64_t(0);
+            while (y > row)
+                if (!airStep(x, y, 0, reached)) return false;
+            return true;
+        };
+        std::uint64_t reached = 0, arrival = 0;
+        if (!climb(ax, ay, reached) || !climb(bx, by, arrival)) return false;
+        int x = ax, y = row;
+        const int d = bx > ax ? 2 : 1;
+        bool clear = reached == ~std::uint64_t(0);
+        while (x != bx) {
+            // A run of cells without rock already crossed for this basin is not walked again.
+            if (clear && row == skyRow_ && x >= skyFirst_ && x <= skyLast_ && (d == 2 ? x < skyLast_ : x > skyFirst_)) {
+                x = d == 2 ? std::min(bx, skyLast_) : std::max(bx, skyFirst_);
+                continue;
+            }
+            if (!airStep(x, y, d, reached)) return false;
+            clear = clear && reached == ~std::uint64_t(0);
+        }
+        if (!(reached & arrival)) return false;
+        if (clear) {
+            const int first = std::min(ax, bx), last = std::max(ax, bx);
+            if (row == skyRow_ && first <= skyLast_ && last >= skyFirst_) {
+                skyFirst_ = std::min(skyFirst_, first);
+                skyLast_ = std::max(skyLast_, last);
+            } else {
+                skyRow_ = row;
+                skyFirst_ = first;
+                skyLast_ = last;
+            }
+        }
+        return true;
+    }
+    bool airSearch(int gx, int gy, int tx, int ty) {
         const int width = nx_ * CELLS;
-        for (int j = 0; j < count; ++j) {
-            const int x = cells[j] % width, y = cells[j] / width;
-            if (y <= row) return true;
-            const Info c = info(x, y);
-            const int dx[3] = {0, -1, 1}, dy[3] = {-1, 0, 0};
-            for (int d = 0; d < 3; ++d) {
+        const auto distance = [&](int x, int y) { return std::abs(x - tx) + std::abs(y - ty); };
+        airSeen_.clear();
+        airHeap_.clear();
+        const auto later = [](const AirStep& a, const AirStep& b) { return a.distance != b.distance ? a.distance > b.distance : a.cell > b.cell; };
+        airSeen_[gy * width + gx] = ~std::uint64_t(0); // a surface cell holds only air and water
+        airHeap_.push_back(AirStep{distance(gx, gy), gy * width + gx, ~std::uint64_t(0)});
+        while (!airHeap_.empty()) {
+            std::pop_heap(airHeap_.begin(), airHeap_.end(), later);
+            const AirStep step = airHeap_.back();
+            airHeap_.pop_back();
+            if (step.distance == 0) return true;
+            const int x = step.cell % width, y = step.cell / width;
+            const int dx[4] = {0, -1, 1, 0}, dy[4] = {-1, 0, 0, 1};
+            for (int d = 0; d < 4; ++d) {
                 const int ox = x + dx[d], oy = y + dy[d];
-                if (!validCell(ox, oy)) continue;
-                const Info o = info(ox, oy);
-                const bool open = d == 0 ? (c.up & o.down) : d == 1 ? (c.left & o.right) : (c.right & o.left);
-                if (!open || o.space() == 0) continue;
+                const std::uint64_t seeds = across(step.reached, d);
+                if (!seeds || !validCell(ox, oy)) continue;
+                const Info o = countedInfo(ox, oy);
+                if (o.space() == 0) continue;
+                const std::uint64_t found = o.rock ? spread(seeds, cellBits(ox, oy, true)) : ~std::uint64_t(0);
+                if (!found) continue;
                 const int key = oy * width + ox;
-                if (std::find(cells, cells + count, key) != cells + count) continue;
-                if (count == AIR_SEARCH) return true; // a large volume of air: taken as open
-                cells[count++] = key;
+                const auto known = airSeen_.find(key);
+                if (known != airSeen_.end()) {
+                    if (!(found & ~known->second)) continue;
+                    known->second |= found;
+                } else {
+                    if (airSeen_.size() >= AIR_SEARCH) return false;
+                    airSeen_[key] = found;
+                }
+                airHeap_.push_back(AirStep{distance(ox, oy), key, found});
+                std::push_heap(airHeap_.begin(), airHeap_.end(), later);
             }
         }
         return false;
     }
 
-    int levelBasin(int gx, int gy, std::uint32_t tick, int& budget) {
-        struct Surface { int altitude, gx, gy; };
-        std::vector<int>& queue = basinQueue_;
+    struct Surface { int altitude, gx, gy; };
+    // The traversal of one basin: the cells full of water reached so far,
+    // each with the water pixels it was reached by, and the free surfaces
+    // found above them.
+    struct Basin {
+        std::vector<int> cells;
+        std::vector<std::uint64_t> reach;
+        std::size_t next = 0;
         std::vector<Surface> surfaces;
-        const auto see = [&](int x, int y) { // true the first time
-            Region& r = regions_[regionOfCell(x, y)];
-            countFine(r);
-            if (r.seenTick != tick) { r.seenTick = tick; r.seen = 0; }
-            const std::uint64_t bit = std::uint64_t(1) << ((y % CELLS) * CELLS + x % CELLS);
-            if (r.seen & bit) return false;
-            r.seen |= bit;
-            return true;
-        };
-        if (!see(gx, gy)) return 0;
+        struct Mixed { std::uint64_t water = 0, reached = 0; bool read = false; };
+        std::unordered_map<int, Mixed> mixed; // the cells that are not water only: their water, and what was reached of it
+        bool active = false;
+    };
+    bool seeCell(int x, int y) { // true the first time in this round of traversals
+        Region& r = regions_[regionOfCell(x, y)];
+        if (r.seenTick != basinEpoch_) { r.seenTick = basinEpoch_; r.seen = 0; }
+        const std::uint64_t bit = std::uint64_t(1) << ((y % CELLS) * CELLS + x % CELLS);
+        if (r.seen & bit) return false;
+        r.seen |= bit;
+        return true;
+    }
+    Info countedInfo(int gx, int gy) {
+        if (validCell(gx, gy)) countFine(regions_[regionOfCell(gx, gy)]);
+        return info(gx, gy);
+    }
+
+    bool startBasin(int gx, int gy) {
+        if (!seeCell(gx, gy)) return false;
+        Basin& b = basin_;
+        b.cells.clear();
+        b.reach.clear();
+        b.surfaces.clear();
+        b.mixed.clear();
+        b.next = 0;
+        std::uint64_t reached = ~std::uint64_t(0);
+        const int key = gy * (nx_ * CELLS) + gx;
+        if (info(gx, gy).water != CELL * CELL) { // one of its bodies of water
+            const std::uint64_t water = cellBits(gx, gy, false);
+            reached = spread(water & (~water + 1), water);
+            b.mixed[key] = Basin::Mixed{water, reached, true};
+        }
+        b.cells.push_back(key);
+        b.reach.push_back(reached);
+        b.active = true;
+        return true;
+    }
+
+    // Goes on with the traversal within the budget. True when it is complete.
+    bool exploreBasin(int& budget) {
+        Basin& b = basin_;
         const int width = nx_ * CELLS;
-        queue.assign(1, gy * width + gx);
-        for (std::size_t j = 0; j < queue.size() && int(queue.size()) < BASIN_CELLS; ++j) {
-            const int x = queue[j] % width, y = queue[j] / width;
-            const Info c = info(x, y);
+        while (b.next < b.cells.size()) {
+            if (budget <= 0) return false;
+            --budget;
+            const int x = b.cells[b.next] % width, y = b.cells[b.next] / width;
+            std::uint64_t reached = b.reach[b.next];
+            ++b.next;
+            const Info c = countedInfo(x, y);
+            if (!fullCell(c)) continue; // it has changed since it was reached
+            if (c.water != CELL * CELL) { // read again: the traversal may have waited since it was reached
+                const std::uint64_t water = cellBits(x, y, false);
+                reached = spread(reached & water, water);
+            }
             const int dx[4] = {0, -1, 1, 0}, dy[4] = {-1, 0, 0, 1};
             for (int d = 0; d < 4; ++d) {
                 const int ox = x + dx[d], oy = y + dy[d];
-                if (!validCell(ox, oy)) continue;
-                const Info o = info(ox, oy);
-                const bool open = d == 0 ? (c.up & o.down) : d == 1 ? (c.left & o.right) : d == 2 ? (c.right & o.left) : (c.down & o.up);
-                if (!open) continue;
-                if (fullCell(o)) {
-                    if (see(ox, oy)) queue.push_back(oy * width + ox);
-                } else if (d == 0 && o.rock + o.sand == 0) {
-                    surfaces.push_back(Surface{altitude(oy, o), ox, oy}); // free surface above a full cell
+                const std::uint64_t seeds = across(reached, d);
+                if (!seeds || !validCell(ox, oy)) continue;
+                const Info o = countedInfo(ox, oy);
+                const int key = oy * width + ox;
+                if (!fullCell(o)) {
+                    if (d == 0 && o.rock + o.sand == 0) b.surfaces.push_back(Surface{altitude(oy, o), ox, oy}); // free surface above a full cell
+                    continue;
                 }
+                std::uint64_t found = ~std::uint64_t(0);
+                if (o.water == CELL * CELL) {
+                    if (!seeCell(ox, oy)) continue;
+                } else {
+                    Basin::Mixed& known = b.mixed[key];
+                    if (!known.read) {
+                        known.water = cellBits(ox, oy, false);
+                        known.read = true;
+                    }
+                    if (!(seeds & known.water & ~known.reached)) continue; // nothing new enters by this side
+                    found = spread(seeds, known.water);
+                    known.reached |= found;
+                    seeCell(ox, oy);
+                }
+                if (b.cells.size() >= BASIN_LIMIT) continue; // a larger basin is levelled in parts
+                b.cells.push_back(key);
+                b.reach.push_back(found);
             }
         }
-        budget -= int(queue.size());
-        if (surfaces.size() < 2) return 0;
-        std::sort(surfaces.begin(), surfaces.end(), [](const Surface& a, const Surface& b) {
-            return a.altitude != b.altitude ? a.altitude < b.altitude : a.gy != b.gy ? a.gy < b.gy : a.gx < b.gx;
+        return true;
+    }
+
+    // The highest surfaces of the basin give to the lowest ones that can take water.
+    void settleBasin() {
+        Basin& b = basin_;
+        b.active = false;
+        airSearches_ = 0;
+        skyRow_ = -1;
+        std::vector<Surface>& surfaces = b.surfaces;
+        if (surfaces.size() < 2) return;
+        std::sort(surfaces.begin(), surfaces.end(), [](const Surface& a, const Surface& c) {
+            return a.altitude != c.altitude ? a.altitude < c.altitude : a.gy != c.gy ? a.gy < c.gy : a.gx < c.gx;
         });
-        surfaces.erase(std::unique(surfaces.begin(), surfaces.end(), [](const Surface& a, const Surface& b) { return a.gx == b.gx && a.gy == b.gy; }),
+        surfaces.erase(std::unique(surfaces.begin(), surfaces.end(), [](const Surface& a, const Surface& c) { return a.gx == c.gx && a.gy == c.gy; }),
                        surfaces.end());
-        int moved = 0;
-        // The highest surfaces give to the lowest ones that can take water.
+        const int width = nx_ * CELLS;
+        const std::size_t allowed = BASIN_PAIRS * (1 + b.cells.size() / BASIN_SLICE);
         std::size_t low = 0, high = surfaces.size() - 1;
-        for (int pairs = 0; low < high && pairs < BASIN_PAIRS; ++pairs, ++low, --high) {
+        for (std::size_t pairs = 0; low < high && pairs < allowed; ++pairs, ++low, --high) {
             Surface from = surfaces[high];
-            Info a = info(from.gx, from.gy);
+            Info a = countedInfo(from.gx, from.gy);
             const int top = altitude(from.gy, a);
+            std::uint64_t source = ~std::uint64_t(0);
             if (a.water == 0) { // the surface is the top of the full cell below
                 ++from.gy;
-                a = info(from.gx, from.gy);
+                a = countedInfo(from.gx, from.gy);
+                const auto known = b.mixed.find(from.gy * width + from.gx);
+                if (known != b.mixed.end()) source = known->second.reached;
             }
             // A pocket of air under a ceiling is skipped.
-            while (low < high && top - surfaces[low].altitude >= BASIN_STEP && !airEscapes(surfaces[low].gx, surfaces[low].gy, surfaces[high].gy)) ++low;
+            while (low < high && top - surfaces[low].altitude >= BASIN_STEP &&
+                   !airEscapes(surfaces[low].gx, surfaces[low].gy, surfaces[high].gx, surfaces[high].gy)) ++low;
             if (low >= high) break;
             const Surface& to = surfaces[low];
-            const Info b = info(to.gx, to.gy);
-            const int difference = top - altitude(to.gy, b);
+            const Info c = countedInfo(to.gx, to.gy);
+            const int difference = top - altitude(to.gy, c);
             if (difference < BASIN_STEP) break;
-            const int m = std::min({difference / 2, a.water, b.space(), CELL * CELL / 2});
+            int m = std::min({difference / 2, a.water, c.space(), CELL * CELL / 2});
             if (m <= 0) continue;
-            change(from.gx, from.gy, WATER, AIR, m, false);
-            change(to.gx, to.gy, AIR, WATER, m, true);
-            moved += m;
+            m = change(from.gx, from.gy, WATER, AIR, m, false, source);
+            if (m > 0) change(to.gx, to.gy, AIR, WATER, m, true);
         }
-        return moved;
     }
 
     // The cells of a fine region are counted once for the whole levelling.
@@ -1593,46 +1987,55 @@ private:
         r.summaryTick = basinTick_;
     }
 
-    // The regions examined at this update, then those still waiting from
-    // the updates before (a large world starts with every region that holds
-    // water), within a budget of cells per update.
+    // Levelling works by rounds. A round takes the regions that asked for
+    // it since the round before (a large world starts with every region
+    // that holds water) and traverses each of their basins once, within a
+    // budget of cells per update; a traversal that the budget interrupts
+    // goes on at the next update. The regions that a transfer changes ask
+    // for the next round, so a basin is traversed again until it rests.
     void levelBasins(const std::vector<int>& list) {
         const auto wait = [&](int i) {
             Region& region = regions_[i];
             if (region.inBasin || region.kind == K_UNIFORM) return; // a uniform region has no surface
             region.inBasin = true;
-            basinPending_.push_back(i);
+            basinNext_.push_back(i);
         };
         if (basinAll_) {
             basinAll_ = false;
             for (int i = 0; i < int(regions_.size()); ++i) wait(i);
         }
         for (int i : list) wait(i);
-        const std::uint32_t tick = step_ / COARSE_PERIOD + 1;
         struct Counted { // info() reads the counts of fine regions only inside this function
             std::uint32_t& tick;
             ~Counted() { tick = 0; }
         } counted{basinTick_};
-        basinTick_ = tick;
+        basinTick_ = step_ / COARSE_PERIOD + 1;
         int budget = BASIN_BUDGET;
-        while (basinHead_ < basinPending_.size() && budget > 0) {
-            const int i = basinPending_[basinHead_++];
-            regions_[i].inBasin = false;
-            if (regions_[i].kind == K_UNIFORM) continue;
-            const int rx = i % nx_, ry = i / nx_;
-            budget -= CELLS * CELLS;
-            countFine(regions_[i]);
-            for (int c = 0; c < CELLS * CELLS; ++c) {
-                const int gx = rx * CELLS + c % CELLS, gy = ry * CELLS + c / CELLS;
-                if (fullCell(info(gx, gy))) levelBasin(gx, gy, tick, budget);
-            }
+        if (basin_.active) {
+            if (!exploreBasin(budget)) return;
+            settleBasin();
         }
-        if (basinHead_ == basinPending_.size()) {
-            basinPending_.clear();
-            basinHead_ = 0;
-        } else if (basinHead_ > 4096) {
-            basinPending_.erase(basinPending_.begin(), basinPending_.begin() + std::ptrdiff_t(basinHead_));
-            basinHead_ = 0;
+        while (budget > 0) {
+            if (basinHead_ == basinPending_.size()) { // next round
+                if (basinNext_.empty()) break;
+                basinPending_.clear();
+                basinPending_.swap(basinNext_);
+                basinHead_ = 0;
+                for (int i : basinPending_) regions_[i].inBasin = false;
+                ++basinEpoch_;
+            }
+            const int i = basinPending_[basinHead_];
+            if (regions_[i].kind != K_UNIFORM) {
+                const int rx = i % nx_, ry = i / nx_;
+                budget -= CELLS * CELLS;
+                for (int c = 0; c < CELLS * CELLS; ++c) {
+                    const int gx = rx * CELLS + c % CELLS, gy = ry * CELLS + c / CELLS;
+                    if (!fullCell(countedInfo(gx, gy)) || !startBasin(gx, gy)) continue;
+                    if (!exploreBasin(budget)) return; // this region is examined again once the traversal is over
+                    settleBasin();
+                }
+            }
+            ++basinHead_;
         }
     }
 
@@ -1691,7 +2094,13 @@ private:
     const std::uint32_t seed_;
     std::uint32_t step_ = 0;
     std::vector<Region> regions_;
-    std::vector<int> awake_, run_, coarseList_, stray_, basinQueue_, basinPending_;
+    std::vector<int> awake_, run_, coarseList_, stray_, fresh_, basinPending_, basinNext_;
+    Basin basin_;
+    std::uint32_t basinEpoch_ = 0; // round of levelling (seenTick of the regions)
+    std::unordered_map<int, std::uint64_t> airSeen_;
+    std::vector<AirStep> airHeap_;
+    std::vector<std::uint64_t> climbA_, climbB_;
+    int airSearches_ = 0, skyRow_ = -1, skyFirst_ = 0, skyLast_ = 0;
     std::vector<int> thermal_, heatRun_, heatWork_;
     std::vector<std::uint8_t> activeHeat_;
     int lastThermal_ = 0;
@@ -1701,6 +2110,11 @@ private:
     std::vector<Range> want_, keep_;
     std::vector<sbx_focus> hostFocus_;
     std::vector<std::int64_t> body_; // pixels held by the host's bodies, sorted
+    sbx::DeplacementVolume solver_;  // plans the moves of occupy, in window_
+    Window window_;
+    std::unordered_map<int, std::unique_ptr<std::uint8_t[]>> peeked_;
+    std::vector<const std::uint8_t*> peekRegions_; // pixels of the regions of the window, null until read
+    int peekX_ = 0, peekY_ = 0, peekWidth_ = 0;
     int focusMode_ = FOCUS_ALL;
     bool sleep_ = true, level_ = true, focusDirty_ = true;
     int lastFine_ = 0, lastCoarse_ = 0;

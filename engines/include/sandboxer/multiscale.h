@@ -5,7 +5,11 @@
  * inside the focus are simulated pixel by pixel; regions outside it are kept
  * as exact compressed pixels while at rest, or simulated as coarse 8 x 8
  * cells of sand and water amounts while matter moves. Every change of level
- * keeps the amount of each material exactly.
+ * keeps the amount of each material exactly. A region where a wall thinner
+ * than a cell cuts a cell in two is never turned into amounts, which could
+ * not tell the two sides apart: it is simulated in pixels while matter moves
+ * there. A region loaded while matter can move keeps its exact pixels until
+ * the first step.
  *
  * The engine fills the common sbx_engine table. With the default focus (the
  * whole world) every region is simulated in pixels, and regions at rest
@@ -16,14 +20,35 @@
  *
  * Water levelling (`niveau` setting, on by default): every 8 steps, the free
  * surfaces above one connected body of water move towards the same height,
- * whatever the path between them (a siphon), at every level of detail. Only
- * surfaces in cells of water and air alone take part, and a pocket of air
- * under a ceiling is not filled. A large world is examined little by little.
+ * whatever the path between them (a siphon), at every level of detail. Two
+ * places belong to the same body of water only if water pixels that touch
+ * join them: a wall one pixel thick separates two basins. Only surfaces in
+ * cells of water and air alone take part. Water and air change places, so
+ * water rises somewhere only if the air there has a path to the surface
+ * that goes down: a closed pocket of air is not filled, and neither is a
+ * tube closed at the top. That path is looked for straight up and across,
+ * then by a search of 4,096 cells at most (four such searches per body of
+ * water and per update); when none is found the transfer waits. A large body of
+ * water is traversed over several updates (4,096 cells per update, up to
+ * 262,144 cells per traversal).
  *
- * Bodies of the host (sbx_engine.occupy and stir_water): the regions a body
- * touches are simulated in pixels for as long as it stays, wherever the
- * focus is. Matter in the pixels the bodies enter goes to the pixels they
- * leave, then to the nearest air. Body pixels read as SBX_BODY.
+ * Bodies of the host (sbx_engine.occupy and stir_water): the regions where a
+ * body is are simulated in pixels for as long as it stays, wherever the
+ * focus is; a region where a pose only moved matter is in pixels for that
+ * pose and follows the focus again at the next update. The water and the sand in the pixels the
+ * bodies enter move as in the other pixel engines: within their own sheet
+ * of water, to its free surface or to the pixels the bodies leave, never
+ * through rock, and water never through sand. occupy returns 0 and changes
+ * nothing, at any level of detail, when some matter has no such place. The
+ * search works in one window around all the bodies (192 pixels around
+ * them, up to 3,072 when a pose is refused or when the free surface is
+ * above the window); bodies so far apart that this window would exceed 16
+ * million pixels are refused. A body that leaves pixels deeper under the
+ * surface than the tallest window that can be made (3,072 pixels, less
+ * where that would exceed 16 million pixels) leaves air there, which rises
+ * by itself; such a deep pose is planned two or three times (around 0.1 s
+ * once). Only water above the window is looked for, not sand. Body pixels
+ * read as SBX_BODY.
  *
  * No function throws. If memory runs out during a step, the world may have
  * lost matter or heat and should be destroyed.
@@ -74,7 +99,8 @@ SBX_API sbx_world *sbx_multiscale_world_create(int width, int height, uint32_t s
 SBX_API int sbx_multiscale_read_region(sbx_world *world, int x, int y, int width, int height, uint8_t *out);
 
 /* Heat. Every pixel has a temperature (tenths of a degree Celsius, from
- * sbx_scene.temperature, otherwise 20 degrees) and the same heat capacity.
+ * sbx_scene.temperature; 20 degrees when that array is NULL and with
+ * sbx_multiscale_world_create) and the same heat capacity.
  * In the focus a pixel that moves keeps its temperature, and heat passes
  * between neighbouring pixels every 16 steps (slowly through air, faster
  * through water and rock). Outside the focus each 8 x 8 cell keeps the sum

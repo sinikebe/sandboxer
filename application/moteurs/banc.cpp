@@ -170,9 +170,18 @@ Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
         }
         return;
     }
-    if (p_.interactions.empty()) {
+    // Sans sélection, chaque configuration reçoit les combinaisons des règles
+    // que son moteur porte : le témoin seul pour un moteur qui n'en a aucune.
+    // Une règle demandée par son nom à un moteur qui ne la porte pas est
+    // signalée dans le rapport, sans chronométrage.
+    const bool choisies = !p_.interactions.empty();
+    if (!choisies) {
         for (const auto& mode : modesBanc()) p_.interactions.push_back(mode.masque);
     }
+    const auto portee = [](const SbxMoteur& m, unsigned masque) {
+        return (!(masque & SBX_ABSORPTION) || m.saturations_sable) && (!(masque & SBX_EMPREINTES) || m.appuyer_sable) &&
+               (!(masque & SBX_CYCLE_EAU) || m.cycle_eau);
+    };
     std::vector<Configuration> configs;
     if (p_.moteurs.empty()) configs = matriceBanc();
     else for (const auto& id : p_.moteurs) {
@@ -190,8 +199,11 @@ Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
     for (const auto& c : configs)
         for (const auto& id : p_.scenes)
             for (unsigned interaction : p_.interactions) {
+                const bool absente = !portee(*c.moteur, interaction);
+                if (absente && !choisies) continue;
                 attendus_.push_back(cle(c.id(), id, interaction));
-                if (auto* s = trouverSceneBanc(id)) taches_.push_back({c, s, interaction, p_.largeur, p_.hauteur, id});
+                if (absente) resultats_.push_back(ligne(c.id(), c.reglages(), id, interaction, std::string("REGLE ABSENTE DE CE MOTEUR : ") + nomInteractions(interaction)));
+                else if (auto* s = trouverSceneBanc(id)) taches_.push_back({c, s, interaction, p_.largeur, p_.hauteur, id});
                 else resultats_.push_back(ligne(c.id(), c.reglages(), id, interaction, "SCENE INCONNUE"));
             }
 }

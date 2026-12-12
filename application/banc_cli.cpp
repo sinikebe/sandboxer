@@ -5,6 +5,9 @@
 //                  [--echelle-cycle] [--fils N] [--graine 1] [--liste]
 // Par défaut, le moteur principal est mesuré sans interaction puis avec chaque
 // combinaison. --matrice conserve cette sélection et --interactions la filtre.
+// Un moteur nommé avec --moteurs reçoit les combinaisons des règles qu'il
+// porte ; une règle qu'il ne porte pas, demandée avec --interactions, est
+// signalée et compte comme un échec.
 // Échec (code 1) si une mesure échoue ou si une ligne attendue manque.
 #include "banc.hpp"
 
@@ -93,6 +96,9 @@ int main(int argc, char** argv) {
         return 2;
     }
     sbx::Banc banc(p);
+    // Ce qui ne peut pas être mesuré est dit avant de chronométrer le reste.
+    for (const auto& r : banc.resultats())
+        std::fprintf(stderr, "%s, %s : %s\n", r.moteur.c_str(), r.scene.c_str(), r.remarque.c_str());
     while (!banc.travailler(1.0)) {
         std::fprintf(stderr, "\r%3d %%  %-40s", int(banc.progression() * 100), banc.etape().c_str());
     }

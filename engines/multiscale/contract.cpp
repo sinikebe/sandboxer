@@ -3,4 +3,6 @@
 // engines, so the engine code is compiled independently of the export.
 #include "contract.hpp"
 extern "C" const SbxMoteur sbx_moteur_multi_echelle;
-SBX_EXPORT_ENGINE(multiscale, sbx_moteur_multi_echelle, 2)
+// A scene without temperatures starts at the engine's default (20 degrees),
+// not at the zeros the common export would supply.
+SBX_EXPORT_ENGINE_ABSENT_STATE(multiscale, sbx_moteur_multi_echelle, 3)
