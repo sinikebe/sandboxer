@@ -22,12 +22,16 @@ def couples_attendus(banc):
         elif champs[0] == "reglage":
             _, moteur, reglage, _, *valeurs = champs
             dimensions[moteur].append([f"{reglage}={v}" for v in valeurs])
-    assert set(dimensions) == {"principal"}, dimensions
+    # Le banc mesure le moteur par défaut ; le multi-échelle se choisit dans
+    # la coquille ou se nomme avec --moteurs.
+    assert set(dimensions) == {"principal", "multi-echelle"}, dimensions
     return {
         (" ".join((moteur, *valeurs)), "confluence", mode)
-        for moteur, axes in dimensions.items()
+        for moteur, axes in dimensions.items() if moteur == "principal"
         for valeurs in itertools.product(*axes)
-        for mode in ("temoin", "absorption", "empreintes", "absorption+empreintes")
+        for taille in range(4)
+        for choix in itertools.combinations(("absorption", "empreintes", "cycle-eau"), taille)
+        for mode in ["+".join(choix) or "temoin"]
     }
 
 
@@ -43,9 +47,22 @@ def empreintes(rapport, attendus):
         assert couple not in resultat, f"Ligne en double {couple}"
         assert re.fullmatch(r"[0-9a-f]{8}", ligne["empreinte"]), ligne
         debut, fin = (int(ligne[f"eau retenue {moment}"]) for moment in ("début", "fin"))
-        assert int(ligne["eau libre début"]) + debut == int(ligne["eau libre fin"]) + fin, ligne
         actives = ligne["interactions"].split("+")
-        assert (fin > debut) == ("absorption" in actives), ligne
+        cycle = "cycle-eau" in actives
+        def total(moment):
+            stocks = ["eau libre", "eau retenue"] + (["vapeur", "condensat"] if cycle else [])
+            return sum(int(ligne[f"{stock} {moment}"]) for stock in stocks)
+        assert total("début") == total("fin"), ligne
+        if cycle:
+            assert ligne["air sec début"] == ligne["air sec fin"], ligne
+            for flux in ("évaporation eau libre", "évaporation pores", "condensation", "pluie déposée"):
+                assert int(ligne[flux]) > 0, (flux, ligne)
+            interne = sum(int(ligne["Δ cycle " + forme]) for forme in ("pesanteur", "cinétique", "surface", "thermique", "latent"))
+            fourni = sum(int(ligne[flux]) for flux in ("chaleur imposée", "travail extérieur cycle", "énergie entrante"))
+            assert interne == fourni - int(ligne["énergie sortante"]), ligne
+        else:
+            assert ligne["vapeur fin"] == ligne["pluie déposée"] == "-", ligne
+            assert (fin > debut) == ("absorption" in actives), ligne
         assert (int(ligne["segments d’appui"]) > 0) == ("empreintes" in actives), ligne
         travail = float(ligne["travail des appuis"])
         assert math.isfinite(travail) and ("empreintes" in actives or travail == 0), ligne
@@ -53,8 +70,9 @@ def empreintes(rapport, attendus):
             assert "travail net nul" in ligne["remarque"], ligne
         energies = [float(ligne[f"Δ {forme}"]) for forme in ("pesanteur", "cinétique", "surface", "thermique")]
         assert all(math.isfinite(e) for e in energies), ligne
-        assert (energies[2] < 0) == ("absorption" in ligne["interactions"]), ligne
-        resultat[couple] = (ligne["moteur"], ligne["empreinte"], ligne["eau retenue fin"], ligne["segments d’appui"])
+        if not cycle:
+            assert (energies[2] < 0) == ("absorption" in actives), ligne
+        resultat[couple] = {k: v for k, v in ligne.items() if not k.endswith(" ms")}
     assert resultat.keys() == attendus, f"Couples manquants ou inattendus {resultat.keys() ^ attendus}"
     return resultat
 
@@ -111,10 +129,40 @@ def rapport_bouton(executable, dossier):
         # La mesure porte sur Confluence, même quand la scène Personnages est affichée.
         attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=1800)
         fichier, = (dossier / "rapports").glob("banc-*.txt")
-        return lire_presse_papiers(application, fichier)
+        confluence = lire_presse_papiers(application, fichier)
+        fichier.unlink()
+        # Bouton Banc climat sur la deuxième rangée. Son essai est indépendant
+        # de la taille et des interactions de la scène affichée.
+        subprocess.run(["xdotool", "mousemove", "--window", fenetre, "780", "58", "click", "1"], check=True)
+        attendre_fichier(application, dossier, "rapports/banc-*.txt", delai=1800)
+        fichier, = (dossier / "rapports").glob("banc-*.txt")
+        return confluence, lire_presse_papiers(application, fichier)
     finally:
         application.terminate()
         application.wait(timeout=10)
+
+
+def echelle_cycle(rapport):
+    resultats = {r["scène"]: r for r in lignes(rapport)}
+    assert len(resultats) == 9 and "9 lignes attendues, 0 manquantes" in rapport
+    empreintes = []
+    for h in (192, 768, 3072):
+        def ligne(nom):
+            r = resultats[f"{nom} (192x{h})"]
+            assert r["interactions"] == "cycle-eau" and float(r["p95 ms"]) >= 0
+            assert int(r["tuiles totales"]) == 6 * (h // 32)
+            assert int(r["mémoire résidente Kio"]) > 0  # cet essai graphique tourne sous Linux
+            return r
+        assert float(ligne("air-sec")["tuiles visitées/pas"]) == 0
+        bassin = ligne("bassin-local")
+        assert int(bassin["évaporation eau libre"]) > 0
+        empreintes.append(bassin["empreinte climat du bassin 128x128"])
+        pluie = ligne("pluie-etendue")
+        assert int(pluie["pluie déposée"]) > 0
+        assert float(pluie["tuiles visitées/pas"]) > 0.8 * int(pluie["tuiles totales"])
+    assert len(set(empreintes)) == 1 and re.fullmatch(r"[a-f0-9]{8}", empreintes[0])
+    assert float(bassin["tuiles visitées/pas"]) < int(bassin["tuiles totales"]) / 4
+    return {scene: (r["empreinte"], r["tuiles visitées/pas"]) for scene, r in resultats.items()}
 
 
 def verifier(build):
@@ -136,9 +184,36 @@ def verifier(build):
         rapport = subprocess.check_output([banc, *options, *protocole], text=True)
         assert empreintes(rapport, attendus) == reference
     with tempfile.TemporaryDirectory() as dossier:
-        copie = rapport_bouton(executable, Path(dossier))
+        copie, climat = rapport_bouton(executable, Path(dossier))
     assert reference == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
+    cli_climat = subprocess.check_output([banc, "--echelle-cycle", "--fils", "1", "--echauffement", "100",
+                                         "--mesures", "300"], text=True)
+    assert echelle_cycle(climat) == echelle_cycle(cli_climat)
+    # Au premier pas le contrôle d'équilibre lit toutes les tuiles. Sous la
+    # pluie la passe physique les relit sans les compter deux fois.
+    for chauffe, mesures in ((0, 1), (1, 1), (0, 2)):
+        rapport = subprocess.check_output([banc, "--echelle-cycle", "--fils", "1",
+                                           "--echauffement", str(chauffe), "--mesures", str(mesures)], text=True)
+        for r in lignes(rapport):
+            total = int(r["tuiles totales"])
+            visites = float(r["tuiles visitées/pas"])
+            if chauffe == 0 and mesures == 1:
+                assert visites == total, r
+            if r["scène"].startswith("air-sec "):
+                assert visites == (0 if chauffe else total / mesures), r
+
     print(f"{len(attendus)} couples distincts et les mêmes empreintes dans le presse-papiers et la CLI")
+
+    # Au format du relevé Android, la pluie et les pieds doivent agir pendant
+    # la même fenêtre. Des contacts pendant l'échauffement ne suffisent pas.
+    modes = ("empreintes+cycle-eau", "absorption+empreintes+cycle-eau")
+    standard = subprocess.check_output(
+        [banc, *protocole, "--largeur", "960", "--hauteur", "540", "--interactions", ",".join(modes)],
+        text=True,
+    )
+    paires = empreintes(standard, {couple for couple in attendus if couple[2] in modes})
+    for ligne in paires.values():
+        assert float(ligne["travail des appuis"]) != 0, ligne
 
     # Le tube en roche, sans sable, permet de distinguer un flux nul d’un bilan absent.
     repos = subprocess.check_output(

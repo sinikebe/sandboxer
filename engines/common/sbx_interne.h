@@ -29,6 +29,7 @@ extern "C" {
 #define SBX_TOUS_MATERIAUX SBX_ALL_MATERIALS
 #define SBX_ABSORPTION SBX_SAND_ABSORPTION
 #define SBX_EMPREINTES SBX_SAND_FOOTPRINTS
+#define SBX_CYCLE_EAU SBX_WATER_CYCLE
 
 /* Parcours des personnages de l'application de test : les moteurs les
  * ignorent, ils ne font pas partie du contrat public.
@@ -66,6 +67,7 @@ typedef struct {
     const SbxParcours *parcours;
     int nb_parcours;
     unsigned interactions;
+    const sbx_cycle_setup *cycle;
 } SbxScene;
 
 typedef struct {
@@ -176,6 +178,10 @@ typedef struct SbxMoteur {
     int (*appuyer_sable)(void *monde, const SbxAppuiSable *appuis, int nombre);
     int (*energie_appuis)(void *monde, SbxEnergieAppui *bilan);
     int (*energie_transport)(void *monde, SbxEnergieTransport *bilan);
+    int (*cycle_eau)(void *monde, sbx_cycle_budget *sortie);
+    int (*cycle_local)(void *monde, int x, int y, sbx_cycle_cell *sortie);
+    int (*cycle_chaleur)(void *monde, int x, int y, int chaleur);
+    void (*cycle_image)(void *monde, uint8_t *condensat, uint8_t *depot);
 } SbxMoteur;
 
 /* Nombre de fils de calcul (OpenMP si disponible, sinon 1). */

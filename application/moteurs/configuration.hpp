@@ -31,5 +31,9 @@ bool lireConfiguration(const std::string& texte, Configuration& sortie, std::str
 std::vector<Configuration> prereglages();
 // Toutes les combinaisons de réglages de tous les moteurs (matrice complète).
 std::vector<Configuration> matrice();
+std::vector<Configuration> matrice(int moteurs); // les `moteurs` premiers du registre
+// Ce que le banc mesure sans sélection : le moteur par défaut, premier du
+// registre, comparé à lui-même. Les autres se mesurent en les nommant.
+std::vector<Configuration> matriceBanc();
 
 } // namespace sbx

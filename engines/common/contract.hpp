@@ -19,24 +19,29 @@
 
 namespace sbx::contract {
 
-template <const SbxMoteur& M> struct Export {
+// AbsentState : le moteur reçoit NULL pour un état initial que le jeu ne
+// donne pas, et choisit sa valeur par défaut.
+template <const SbxMoteur& M, bool AbsentState = false> struct Export {
     static sbx_world* create(const sbx_scene* s, const int* values) {
         if (!s || !s->materials || s->width < 1 || s->height < 1) return nullptr;
-        // Les moteurs attendent toujours un état initial : zéro partout quand
-        // le jeu n'en donne pas.
+        // Les moteurs attendent un état initial : zéro partout quand le jeu
+        // n'en donne pas, sauf ceux qui acceptent son absence.
         std::vector<std::int16_t> temperature;
         std::vector<std::uint8_t> humidity;
         const std::size_t n = std::size_t(s->width) * std::size_t(s->height);
         try {
-            if (!s->temperature) temperature.assign(n, 0);
-            if (!s->humidity) humidity.assign(n, 0);
+            if (!AbsentState && !s->temperature) temperature.assign(n, 0);
+            if (!AbsentState && !s->humidity) humidity.assign(n, 0);
         } catch (...) {
             return nullptr;
         }
+        const unsigned supported = SBX_SAND_ABSORPTION | SBX_SAND_FOOTPRINTS |
+                                   (M.cycle_eau ? unsigned(SBX_WATER_CYCLE) : 0u);
+        const unsigned interactions = s->interactions & supported;
         const SbxScene scene{s->width, s->height, s->materials,
-                             s->temperature ? s->temperature : temperature.data(),
-                             s->humidity ? s->humidity : humidity.data(), s->seed, nullptr, 0,
-                             s->interactions & (SBX_SAND_ABSORPTION | SBX_SAND_FOOTPRINTS)};
+                             s->temperature || AbsentState ? s->temperature : temperature.data(),
+                             s->humidity || AbsentState ? s->humidity : humidity.data(), s->seed, nullptr, 0,
+                             interactions, (interactions & SBX_WATER_CYCLE) ? s->cycle : nullptr};
         return static_cast<sbx_world*>(M.creer(&scene, values));
     }
     static void destroy(sbx_world* w) { M.detruire(w); }
@@ -108,6 +113,19 @@ template <const SbxMoteur& M> struct Export {
         return w && out && M.energie_transport(w, out);
     }
 
+    static int cycleBudget(sbx_world* w, sbx_cycle_budget* out) {
+        return w && out && M.cycle_eau(w, out);
+    }
+    static int cycleCell(sbx_world* w, int x, int y, sbx_cycle_cell* out) {
+        return w && out && M.cycle_local(w, x, y, out);
+    }
+    static int cycleHeat(sbx_world* w, int x, int y, int heat) {
+        return w && M.cycle_chaleur(w, x, y, heat);
+    }
+    static void cycleLayers(sbx_world* w, std::uint8_t* airborne, std::uint8_t* deposited) {
+        if (w && (airborne || deposited)) M.cycle_image(w, airborne, deposited);
+    }
+
     struct Tables {
         std::vector<sbx_setting> settings;
         std::vector<sbx_preset> presets;
@@ -153,6 +171,10 @@ template <const SbxMoteur& M> struct Export {
             e.retained_transport_energy = M.energie_transport ? retainedTransportEnergy : nullptr;
             e.apply_sand_loads = M.appuyer_sable ? applySandLoads : nullptr;
             e.sand_load_energy = M.energie_appuis ? sandLoadEnergy : nullptr;
+            e.water_cycle_budget = M.cycle_eau ? cycleBudget : nullptr;
+            e.water_cycle_cell = M.cycle_local ? cycleCell : nullptr;
+            e.water_cycle_add_heat = M.cycle_chaleur ? cycleHeat : nullptr;
+            e.read_cycle_layers = M.cycle_image ? cycleLayers : nullptr;
         }
     };
     static const sbx_engine* get(std::uint32_t rules) {
@@ -166,4 +188,9 @@ template <const SbxMoteur& M> struct Export {
 #define SBX_EXPORT_ENGINE(name, table, rules)                                  \
     extern "C" SBX_API const sbx_engine* sbx_##name##_engine(void) {           \
         return sbx::contract::Export<table>::get(rules);                       \
+    }
+// Pour un moteur qui distingue un état initial absent d'un état à zéro.
+#define SBX_EXPORT_ENGINE_ABSENT_STATE(name, table, rules)                     \
+    extern "C" SBX_API const sbx_engine* sbx_##name##_engine(void) {           \
+        return sbx::contract::Export<table, true>::get(rules);                 \
     }

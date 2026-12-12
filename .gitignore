@@ -1,0 +1,3 @@
+# Caches de Python laissés par les essais d’interface lancés à la main.
+__pycache__/
+*.pyc

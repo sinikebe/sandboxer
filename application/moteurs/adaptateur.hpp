@@ -32,7 +32,7 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
     static void* creer(const SbxScene* s, const int* valeurs) {
         if (!s) return nullptr;
         const sbx_scene scene{s->largeur, s->hauteur, s->materiaux, s->temperature, s->humidite,
-                              s->graine, s->interactions};
+                              s->graine, s->interactions, (s->interactions & SBX_CYCLE_EAU) ? s->cycle : nullptr};
         return e->world_create(&scene, valeurs);
     }
     static void detruire(void* monde) { e->world_destroy(m(monde)); }
@@ -99,6 +99,17 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
         return e->retained_transport_energy(m(monde), sortie);
     }
 
+    static int cycleEau(void* monde, sbx_cycle_budget* sortie) { return e->water_cycle_budget(m(monde), sortie); }
+    static int cycleLocal(void* monde, int x, int y, sbx_cycle_cell* sortie) {
+        return e->water_cycle_cell(m(monde), x, y, sortie);
+    }
+    static int cycleChaleur(void* monde, int x, int y, int chaleur) {
+        return e->water_cycle_add_heat(m(monde), x, y, chaleur);
+    }
+    static void cycleImage(void* monde, std::uint8_t* condensat, std::uint8_t* depot) {
+        e->read_cycle_layers(m(monde), condensat, depot);
+    }
+
     // Remplit la table de l'application. Faux si la bibliothèque a été
     // construite pour une autre version du contrat.
     static bool remplir(SbxMoteur& t) {
@@ -143,6 +154,10 @@ template <const sbx_engine* (*Obtenir)()> struct Adaptateur {
         t.saturations_sable = e->read_sand_saturation ? saturationsSable : nullptr;
         t.energie_mouillage = e->wetting_energy ? energieMouillage : nullptr;
         t.energie_transport = e->retained_transport_energy ? energieTransport : nullptr;
+        t.cycle_eau = e->water_cycle_budget ? cycleEau : nullptr;
+        t.cycle_local = e->water_cycle_cell ? cycleLocal : nullptr;
+        t.cycle_chaleur = e->water_cycle_add_heat ? cycleChaleur : nullptr;
+        t.cycle_image = e->read_cycle_layers ? cycleImage : nullptr;
         t.appuyer_sable = e->apply_sand_loads ? appuyerSable : nullptr;
         t.energie_appuis = e->sand_load_energy ? energieAppuis : nullptr;
         return true;

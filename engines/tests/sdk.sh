@@ -2,7 +2,7 @@
 # Vérifie le paquet des moteurs comme un jeu l'utilise (issue 72) :
 #   - hôte en C seul, hôte en C++ seul et module partagé, contre le paquet installé ;
 #   - jeu qui a son propre Box2D, jeu compilé par Clang ;
-#   - hôtes en C++ seul et en C seul (les 12 moteurs) qui ajoutent engines/ par
+#   - hôtes en C++ seul et en C seul (tous les moteurs) qui ajoutent engines/ par
 #     add_subdirectory, et jeu avec son propre Box2D depuis un chemin avec une espace ;
 #   - paquet partagé : seuls les symboles du contrat (sbx_*) sont exportés.
 # Usage : engines/tests/sdk.sh <paquet statique installé> [<paquet partagé installé>]
