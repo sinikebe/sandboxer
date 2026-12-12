@@ -943,6 +943,147 @@ void essaiPersonnages() {
         E->world_destroy(avec);
         E->world_destroy(sans);
     }
+
+    // Des corps loin les uns des autres sur une grande carte : chaque groupe
+    // a sa propre fenêtre. Deux corps aux coins opposés d'un lac entrent dans
+    // l'eau, se rejoignent au milieu puis s'éloignent ; chaque pose est
+    // acceptée, l'eau est conservée et les corps sont où l'hôte les a mis.
+    {
+        const int gw = 8192, gh = 4096, surface = 2000;
+        std::vector<std::uint8_t> lac(std::size_t(gw) * gh, AIR), lue(lac.size());
+        for (int y = surface; y < gh; ++y)
+            for (int x = 0; x < gw; ++x) lac[std::size_t(y) * gw + x] = y < gh - 8 ? WATER : ROCK;
+        const long long eau = compter(lac, WATER);
+        sbx_world* grand = creer(lac, gw, gh, nullptr);
+        const auto poser = [&](int xa, int xb, int y) {
+            std::vector<sbx_span> corps;
+            for (int k = 0; k < 24; ++k) {
+                corps.push_back(sbx_span{y + k, xa, xa + 12, SBX_SPAN_FIXED});
+                if (xb >= xa + 12) corps.push_back(sbx_span{y + k, xb, xb + 12, SBX_SPAN_FIXED});
+            }
+            return E->occupy(grand, corps.data(), int(corps.size())) == 1;
+        };
+        bool accepte = poser(4, gw - 16, 4);                                             // en l'air, aux deux coins
+        accepte = accepte && poser(4, gw - 16, gh - 40);                                 // puis au fond, sous 2 000 px d'eau
+        VERIFIER(accepte, "corps aux coins d'une grande carte refuses");
+        E->read_materials(grand, lue.data());
+        VERIFIER(compter(lue, WATER) == eau && compter(lue, SBX_BODY) == 2 * 24 * 12 && lue[std::size_t(gh - 30) * gw + 6] == SBX_BODY &&
+                     lue[std::size_t(gh - 30) * gw + gw - 10] == SBX_BODY,
+                 "corps aux coins : %lld px d'eau sur %lld, %lld px de corps", (long long)compter(lue, WATER), eau, (long long)compter(lue, SBX_BODY));
+        int refus = 0;
+        for (int pas = 0; pas <= 420; ++pas) { // 4 px d'eau en moins entre eux à chaque pose, jusqu'à se toucher
+            const int ecart = std::abs(820 - 4 * pas) + 12;
+            refus += !poser(gw / 2 - ecart / 2 - 6, gw / 2 + (ecart + 1) / 2 - 6, surface - 12);
+            if (pas % 7 == 0) E->step(grand, 1);
+        }
+        refus += !poser(40, gw - 60, surface - 12); // d'un coup à 8 000 px l'un de l'autre
+        VERIFIER(refus == 0, "%d poses refusees quand deux corps se rejoignent et s'eloignent", refus);
+        E->step(grand, 1);
+        E->read_materials(grand, lue.data());
+        VERIFIER(compter(lue, WATER) == eau && compter(lue, SBX_BODY) == 2 * 24 * 12 && lue[std::size_t(surface) * gw + 45] == SBX_BODY &&
+                     lue[std::size_t(surface) * gw + gw - 55] == SBX_BODY,
+                 "corps eloignes : %lld px d'eau sur %lld, %lld px de corps", (long long)compter(lue, WATER), eau, (long long)compter(lue, SBX_BODY));
+        E->world_destroy(grand);
+    }
+
+    // Tout ou rien entre groupes : un corps accepté d'un côté, un autre refusé
+    // dans une cuve pleine à 3 000 px. La demande est refusée, rien ne change,
+    // et la demande suivante est acceptée. Dans ce bassin ouvert, le monde suit
+    // alors celui qui n'a jamais reçu la demande refusée ; ce n'est pas garanti
+    // partout, la fenêtre de recherche refaite après un refus pouvant envoyer
+    // l'eau chassée à un autre endroit de la même nappe.
+    {
+        const int gw = 4096, gh = 512;
+        std::vector<std::uint8_t> carte(std::size_t(gw) * gh, AIR);
+        for (int y = 300; y < gh; ++y)
+            for (int x = 0; x < 1000; ++x) carte[std::size_t(y) * gw + x] = WATER; // bassin ouvert à gauche
+        for (int y = 0; y < gh; ++y) carte[std::size_t(y) * gw + 1000] = ROCK;
+        for (int y = 200; y < 260; ++y)
+            for (int x = 3400; x < 3460; ++x) carte[std::size_t(y) * gw + x] = x >= 3404 && x < 3456 && y >= 204 && y < 256 ? WATER : ROCK; // cuve pleine
+        sbx_world* avec = creer(carte, gw, gh, nullptr);
+        sbx_world* sans = creer(carte, gw, gh, nullptr);
+        const auto pose = [&](sbx_world* monde, int x, bool cuve) {
+            std::vector<sbx_span> corps;
+            for (int k = 0; k < 20; ++k) corps.push_back(sbx_span{310 + k, x, x + 10, SBX_SPAN_FIXED});
+            if (cuve)
+                for (int k = 0; k < 8; ++k) corps.push_back(sbx_span{220 + k, 3420, 3430, SBX_SPAN_FIXED});
+            return E->occupy(monde, corps.data(), int(corps.size()));
+        };
+        std::vector<std::uint8_t> a(carte.size()), b(carte.size());
+        VERIFIER(pose(avec, 100, false) == 1 && pose(sans, 100, false) == 1, "pose refusee dans le bassin ouvert");
+        VERIFIER(pose(avec, 104, true) == 0, "pose acceptee alors qu'un groupe est dans une cuve pleine");
+        E->read_materials(avec, a.data());
+        E->read_materials(sans, b.data());
+        VERIFIER(a == b, "le refus d'un groupe a change la grille d'un autre");
+        VERIFIER(pose(avec, 108, false) == 1 && pose(sans, 108, false) == 1, "pose refusee apres le refus d'un groupe");
+        E->step(avec, 40);
+        E->step(sans, 40);
+        E->read_materials(avec, a.data());
+        E->read_materials(sans, b.data());
+        VERIFIER(a == b, "apres le refus d'un groupe, le monde ne suit plus le temoin");
+        E->world_destroy(avec);
+        E->world_destroy(sans);
+    }
+
+    // Une fenêtre qui s'élargit rencontre celle d'un autre groupe. Le corps de
+    // gauche entre dans un tunnel plein d'eau, fermé à gauche, dont la sortie
+    // est à 500 px : sa première fenêtre ne la voit pas. Un autre corps se
+    // tient en l'air après la sortie, dans la fenêtre élargie.
+    {
+        const int gw = 4096, gh = 384;
+        std::vector<std::uint8_t> carte(std::size_t(gw) * gh, AIR), lue(carte.size());
+        for (int y = 150; y < 170; ++y)
+            for (int x = 0; x < 700; ++x) carte[std::size_t(y) * gw + x] = ROCK;
+        for (int y = 158; y < 162; ++y)
+            for (int x = 100; x < 700; ++x) carte[std::size_t(y) * gw + x] = WATER; // le tunnel, ouvert à droite
+        for (int y = 162; y < gh; ++y)
+            for (int x = 700; x < 760; ++x) carte[std::size_t(y) * gw + x] = y < 200 ? AIR : ROCK;
+        for (int y = 100; y < gh; ++y) carte[std::size_t(y) * gw + 760] = ROCK; // l'eau qui sort reste devant la sortie
+        for (int y = 200; y < gh; ++y)
+            for (int x = 0; x < 760; ++x) carte[std::size_t(y) * gw + x] = ROCK;
+        const long long eau = compter(carte, WATER);
+        sbx_world* monde = creer(carte, gw, gh, nullptr);
+        int refus = 0;
+        for (int pas = 0; pas < 40; ++pas) {
+            std::vector<sbx_span> corps;
+            for (int k = 0; k < 4; ++k) corps.push_back(sbx_span{158 + k, 100, 104 + 2 * pas, SBX_SPAN_FIXED}); // avance dans le tunnel
+            for (int k = 0; k < 20; ++k) corps.push_back(sbx_span{120 + k, 800 + pas, 810 + pas, SBX_SPAN_FIXED});
+            for (int k = 0; k < 20; ++k) corps.push_back(sbx_span{20 + k, 3000 - 5 * pas, 3010 - 5 * pas, SBX_SPAN_FIXED}); // un troisième, loin
+            refus += E->occupy(monde, corps.data(), int(corps.size())) != 1;
+            E->step(monde, 2);
+        }
+        E->read_materials(monde, lue.data());
+        VERIFIER(refus == 0 && compter(lue, WATER) == eau && compter(lue, SBX_BODY) == 4 * 82 + 2 * 200,
+                 "tunnel : %d refus, %lld px d'eau sur %lld, %lld px de corps", refus, (long long)compter(lue, WATER), eau, (long long)compter(lue, SBX_BODY));
+        E->world_destroy(monde);
+    }
+
+    // Beaucoup de groupes : plus de fenêtres que le moteur n'en garde d'un
+    // appel à l'autre. Cent vingt corps espacés de 500 px marchent dans une
+    // nappe peu profonde.
+    {
+        const int gw = 61000, gh = 320, n = 120;
+        std::vector<std::uint8_t> carte(std::size_t(gw) * gh, AIR), lue(carte.size());
+        for (int y = 200; y < gh; ++y)
+            for (int x = 0; x < gw; ++x) carte[std::size_t(y) * gw + x] = y < 230 ? WATER : ROCK;
+        const long long eau = compter(carte, WATER);
+        sbx_world* monde = creer(carte, gw, gh, nullptr);
+        int refus = 0;
+        for (int pas = 0; pas < 30; ++pas) {
+            std::vector<sbx_span> corps;
+            for (int i = 0; i < n; ++i)
+                for (int k = 0; k < 30; ++k) {
+                    const int x = 200 + 500 * i + (i % 2 ? 3 * pas : -3 * pas);
+                    corps.push_back(sbx_span{190 + k, x, x + 10, SBX_SPAN_FIXED});
+                }
+            refus += E->occupy(monde, corps.data(), int(corps.size())) != 1;
+            E->step(monde, 1);
+        }
+        E->read_materials(monde, lue.data());
+        VERIFIER(refus == 0 && compter(lue, WATER) == eau && compter(lue, SBX_BODY) == n * 300,
+                 "foule : %d refus, %lld px d'eau sur %lld, %lld px de corps", refus, (long long)compter(lue, WATER), eau, (long long)compter(lue, SBX_BODY));
+        E->world_destroy(monde);
+    }
 }
 
 // 9. Chaleur : le total ne change jamais, la matière emporte sa température,

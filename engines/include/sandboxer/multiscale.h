@@ -40,10 +40,25 @@
  * of water, to its free surface or to the pixels the bodies leave, never
  * through rock, and water never through sand. occupy returns 0 and changes
  * nothing, at any level of detail, when some matter has no such place. The
- * search works in one window around all the bodies (192 pixels around
- * them, up to 3,072 when a pose is refused or when the free surface is
- * above the window); bodies so far apart that this window would exceed 16
- * million pixels are refused. A body that leaves pixels deeper under the
+ * bodies are handled in groups, wherever they are on the map: bodies less
+ * than 256 pixels apart are always one group, bodies further apart may be
+ * separate ones (cells of 256 pixels that touch, corners included, are one
+ * group, and so is everything that fits in a window of 1 million pixels).
+ * Each group is searched in its own window (192 pixels around its bodies,
+ * up to 3,072 when its pose is refused or when the free surface is above
+ * the window); the windows never share a pixel, and a window that grows
+ * takes in the groups it meets. One refused group refuses the whole call.
+ * A single group whose window would exceed 16 million pixels is refused:
+ * one body that large, a crowd that dense over that area, or a window
+ * that would have to grow past that size with the groups it meets. After
+ * a refused call the water a later call moves may go to another place of
+ * the same sheet than if the refused call had not been made. A body
+ * moving in water costs around 0.3 ms per call; past 16 million pixels of
+ * windows in all (of the order of 100 groups, depending on the size of
+ * their windows) the windows of the other groups are made again at each
+ * call and the cost grows: up to 0.4 ms per body for 200 bodies, around
+ * 0.5 s per call for 1,000 bodies and 1 s for 2,000 (more at the first
+ * call). A body that leaves pixels deeper under the
  * surface than the tallest window that can be made (3,072 pixels, less
  * where that would exceed 16 million pixels) leaves air there, which rises
  * by itself; such a deep pose is planned two or three times (around 0.1 s

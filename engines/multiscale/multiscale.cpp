@@ -530,80 +530,66 @@ public:
     // to the pixels the bodies leave; nothing crosses a wall. Returns 0, with
     // nothing changed, when some matter has no place.
     //
-    // The search works in a window around the bodies, widened when a pose is
-    // refused, and reads the regions outside the fine zone without changing
-    // them: they become fine only when the pose is accepted.
+    // Bodies far from each other are handled in groups. Each group has its
+    // own window, widened when its pose is refused; the windows never share a
+    // pixel, so the groups are planned one after the other on the same world
+    // and written together once every one of them is accepted. The searches
+    // read the regions outside the fine zone without changing them: they
+    // become fine only when the pose is accepted.
     int occupy(const sbx_span* spans, int count) {
-        Box box; // world pixels proposed or held
+        std::vector<SbxBande> wanted; // clipped to the world first: the host may pass any coordinates
         for (int k = 0; k < count; ++k) {
-            const sbx_span& b = spans[k];
+            SbxBande b = spans[k];
             if (b.y < 0 || b.y >= h_ || std::max(b.x0, 0) >= std::min(b.x1, w_)) continue;
-            box.add(std::max(b.x0, 0), b.y);
-            box.add(std::min(b.x1, w_) - 1, b.y);
+            b.x0 = std::max(b.x0, 0);
+            b.x1 = std::min(b.x1, w_);
+            wanted.push_back(b);
         }
-        for (std::int64_t key : body_) box.add(unpackX(key) - 1, unpackY(key) - 1);
-        if (box.empty()) return 1;
+        if (wanted.empty() && body_.empty()) return 1;
         struct Forget { // the regions read through peek are kept for one call only
             World& world;
             ~Forget() { world.peeked_.clear(); world.peekRegions_.clear(); }
         } forget{*this};
         try {
-            std::vector<SbxBande> local;
-            bool again = false, acceptUnder = false;
-            for (int margin = BODY_MARGIN;; margin *= 4) {
-                bool whole = frameBodies(box, margin);
-                if (!window_.w && again) { // no taller window can be made: the plan of the last one is taken as it was
-                    acceptUnder = true;
-                    margin /= 4;
-                    whole = frameBodies(box, margin);
+            groupBodies(wanted);
+            bool change = false;
+            for (std::size_t g = 0; g < groups_.size(); ++g) {
+                if (groups_[g]->dead) continue;
+                if (!planGroup(*groups_[g])) {
+                    // A solver that took its new pose no longer matches body_. The refused
+                    // group is given back too: its window was widened as far as it goes.
+                    const Group* refused = groups_[g].get();
+                    groups_.erase(std::remove_if(groups_.begin(), groups_.end(), [&](const std::unique_ptr<Group>& group) {
+                        return group.get() == refused || group->dead || !group->built || (group->planned && group->solver.change);
+                    }), groups_.end());
+                    return 0;
                 }
-                const Window win = window_;
-                if (!win.w) return 0;
-                peekX_ = (win.x + 1) >> 6;
-                peekY_ = win.y >> 6; // from the row above the window
-                peekWidth_ = ((win.x + win.w) >> 6) - peekX_ + 1;
-                peekRegions_.assign(std::size_t(peekWidth_) * std::size_t(((win.y + win.h) >> 6) - peekY_ + 1), nullptr);
-                local.clear();
-                for (int k = 0; k < count; ++k) { // clipped to the world first: the host may pass any coordinates
-                    SbxBande b = spans[k];
-                    if (b.y < 0 || b.y >= h_ || std::max(b.x0, 0) >= std::min(b.x1, w_)) continue;
-                    b.y -= win.y;
-                    b.x0 = std::max(b.x0, 0) - win.x;
-                    b.x1 = std::min(b.x1, w_) - win.x;
-                    local.push_back(b);
-                }
-                const auto read = [&](int p) { return int(peek(win.x + (p & (win.w - 1)) + 1, win.y + (p >> win.shift) + 1)); };
-                const auto rock = [&](int p) { return read(p) == ROCK; };
-                const bool last = whole || margin >= BODY_MARGIN_MAX || acceptUnder;
-                if (solver_.preparer(win.w, win.h, local.data(), int(local.size()), read, rock, [](bool possible) { return possible; })) {
-                    // The top row of the window passes for a free surface. Water taken there
-                    // while more water lies above would leave a bubble inside the sheet: the
-                    // pose is planned again in a taller window (the widest one is kept as it is).
-                    bool under = false;
-                    if (win.y > 0 && !last)
-                        for (const auto& move : solver_.mouvements)
-                            under = under || (move.first < win.w && peek(win.x + move.first + 1, win.y) == WATER);
-                    if (!under) break;
-                    window_ = Window{}; // the solver holds the pose: it starts again from body_
-                    again = true;
-                    continue;
-                }
-                if (last) return 0;
+                change = change || groups_[g]->solver.change;
+                keepGroup(*groups_[g]);
             }
-            if (!solver_.change) return 1;
-            const Window win = window_;
-            const auto region = [&](int p) { return regionOfPixel(win.x + (p & (win.w - 1)) + 1, win.y + (p >> win.shift) + 1); };
-            const auto at = [&](int p) { return pixel(win.x + (p & (win.w - 1)) + 1, win.y + (p >> win.shift) + 1); };
+            groups_.erase(std::remove_if(groups_.begin(), groups_.end(), [](const std::unique_ptr<Group>& group) {
+                return group->dead || !group->built;
+            }), groups_.end());
+            if (!change) return 1;
+            const auto region = [&](std::int64_t key) { return regionOfPixel(unpackX(key), unpackY(key)); };
+            const auto at = [&](std::int64_t key) { return pixel(unpackX(key), unpackY(key)); };
             // Everything that can fail comes before the first pixel written.
             std::vector<int> touched;
-            for (int p : solver_.volume.sorties) touched.push_back(region(p));
-            for (int p : solver_.volume.entrees) touched.push_back(region(p));
-            for (const auto& move : solver_.mouvements) { touched.push_back(region(move.first)); touched.push_back(region(move.second)); }
+            std::vector<std::int64_t> held;
+            std::size_t pixels = 0;
+            plans_.erase(std::remove_if(plans_.begin(), plans_.end(), [](const Plan& plan) { return !plan.live; }), plans_.end());
+            for (const Plan& plan : plans_) pixels += plan.held.size();
+            if (plans_.size() > 1) held.reserve(pixels);
+            for (Plan& plan : plans_) {
+                for (std::int64_t key : plan.out) touched.push_back(region(key));
+                for (std::int64_t key : plan.in) touched.push_back(region(key));
+                for (const auto& move : plan.moves) { touched.push_back(region(move.first)); touched.push_back(region(move.second)); }
+                if (plans_.size() == 1) held.swap(plan.held); // already in order
+                else held.insert(held.end(), plan.held.begin(), plan.held.end());
+            }
+            if (plans_.size() > 1) std::sort(held.begin(), held.end());
             std::sort(touched.begin(), touched.end());
             touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
-            std::vector<std::int64_t> held;
-            held.reserve(solver_.volume.pixels().size());
-            for (int p : solver_.volume.pixels()) held.push_back(pack(win.x + (p & (win.w - 1)) + 1, win.y + (p >> win.shift) + 1));
             for (int i : touched)
                 if (regions_[i].kind != K_FINE) {
                     promote(i);
@@ -614,19 +600,21 @@ public:
                 wakeCoarse(i);
                 forNeighbours(i, [&](int n) { if (regions_[n].kind == K_FINE) wakeFine(n, 0); });
             }
-            for (int p : solver_.volume.sorties) {
-                *at(p) = AIR;
-                --regions_[region(p)].bodies;
-            }
-            for (const auto& move : solver_.mouvements) std::swap(*at(move.first), *at(move.second));
-            for (int p : solver_.volume.entrees) {
-                *at(p) = ROCK;
-                ++regions_[region(p)].bodies;
+            for (const Plan& plan : plans_) {
+                for (std::int64_t key : plan.out) {
+                    *at(key) = AIR;
+                    --regions_[region(key)].bodies;
+                }
+                for (const auto& move : plan.moves) std::swap(*at(move.first), *at(move.second));
+                for (std::int64_t key : plan.in) {
+                    *at(key) = ROCK;
+                    ++regions_[region(key)].bodies;
+                }
             }
             body_.swap(held);
             return 1;
         } catch (...) {
-            window_ = Window{}; // the solver is rebuilt from body_ at the next call
+            groups_.clear(); // the solvers are rebuilt from body_ at the next call
             throw;
         }
     }
@@ -652,7 +640,14 @@ public:
     int height() const { return h_; }
 
 private:
-    enum { BODY_MARGIN = 192, BODY_MARGIN_MAX = 3072, BODY_NEIGHBOURHOOD = 2048, BODY_WINDOW = 1 << 24 };
+    enum {
+        BODY_MARGIN = 192, BODY_MARGIN_MAX = 3072, BODY_NEIGHBOURHOOD = 2048,
+        BODY_WINDOW = 1 << 24,  // pixels of one window, and of all the windows kept between two calls
+        BODY_SINGLE = 1 << 20,  // bodies that fit in a window of this size are one group, without sorting them
+        BODY_CELL = 8,          // bodies are sorted into groups by cells of 256 pixels
+        BODY_APART = 256,       // two groups stay apart when this many pixels separate their boxes
+        BODY_SLACK = 64,        // a kept window is used again while it holds the bodies and this margin
+    };
     struct Box {
         int x0 = 1, y0 = 1, x1 = 0, y1 = 0; // inclusive
         bool empty() const { return x1 < x0; }
@@ -661,64 +656,349 @@ private:
             x0 = std::min(x0, x); x1 = std::max(x1, x);
             y0 = std::min(y0, y); y1 = std::max(y1, y);
         }
+        void add(const Box& other) {
+            if (other.empty()) return;
+            add(other.x0, other.y0);
+            add(other.x1, other.y1);
+        }
     };
-    // World pixels. The width is a power of two (pixel p of the window is
-    // column p & (w - 1) of row p >> shift); what lies beyond the world
-    // reads as rock.
-    struct Window { int x = 0, y = 0, w = 0, h = 0, shift = 0; };
-    // Makes the window of the body solver hold `box` and `margin` pixels
-    // around it (64 are enough when a window is already there). A new window
-    // starts a new solver, which is told the pixels the bodies hold. True
-    // when no wider window is possible: it is the whole world or the
-    // largest allowed. Bodies too far apart for any window leave none.
-    bool frameBodies(const Box& box, int margin) {
-        const auto clipped = [&](int around) {
-            Window win;
-            win.x = int(std::max<std::int64_t>(std::int64_t(box.x0) - around, 0));
-            win.y = int(std::max<std::int64_t>(std::int64_t(box.y0) - around, 0));
-            win.w = int(std::min<std::int64_t>(std::int64_t(box.x1) + around + 1, w_)) - win.x;
-            win.h = int(std::min<std::int64_t>(std::int64_t(box.y1) + around + 1, h_)) - win.y;
-            return win;
-        };
-        const auto holds = [](const Window& a, const Window& b) {
-            return a.w > 0 && a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
-        };
-        Window wanted = clipped(margin);
-        const bool first = margin == BODY_MARGIN;
-        // A window much larger than needed, left by a pose that had to search far, is given back.
-        const bool oversized = first && std::int64_t(window_.w) * window_.h > 16 * std::int64_t(wanted.w) * wanted.h;
-        if (!holds(window_, first ? clipped(64) : wanted) || oversized) {
-            while ((1 << wanted.shift) < wanted.w) ++wanted.shift;
-            wanted.w = 1 << wanted.shift;
-            if (std::int64_t(wanted.w) * wanted.h > BODY_WINDOW) { // the search keeps 14 bytes per pixel of the window
-                if (!first) return true; // no wider search
-                wanted = clipped(64);
-                wanted.shift = 0;
-                while ((1 << wanted.shift) < wanted.w) ++wanted.shift;
-                wanted.w = 1 << wanted.shift;
-                if (std::int64_t(wanted.w) * wanted.h > BODY_WINDOW) {
-                    window_ = Window{};
-                    return true;
-                }
-            }
-            solver_ = sbx::DeplacementVolume();
-            solver_.limite = BODY_NEIGHBOURHOOD;
-            window_ = Window{};
-            std::vector<SbxBande> held;
-            for (std::size_t k = 0; k < body_.size();) { // one span per run of pixels
+    // World pixels: `cols` columns and h rows from (x, y). The solver sees
+    // rows of w pixels, a power of two (pixel p of the window is column
+    // p & (w - 1) of row p >> shift); the columns from `cols` on, and what
+    // lies beyond the world, read as rock.
+    struct Window {
+        int x = 0, y = 0, w = 0, h = 0, shift = 0, cols = 0;
+        std::int64_t area() const { return std::int64_t(w) * h; }
+        bool meets(const Window& o) const { return cols > 0 && o.cols > 0 && x < o.x + o.cols && o.x < x + cols && y < o.y + o.h && o.y < y + h; }
+        bool holds(const Window& o) const { return cols > 0 && x <= o.x && y <= o.y && x + cols >= o.x + o.cols && y + h >= o.y + o.h; }
+        void add(const Window& o) {
+            const int right = std::max(x + cols, o.x + o.cols), bottom = std::max(y + h, o.y + o.h);
+            x = std::min(x, o.x);
+            y = std::min(y, o.y);
+            cols = right - x;
+            h = bottom - y;
+        }
+        void stride() {
+            shift = 0;
+            while ((1 << shift) < cols) ++shift;
+            w = 1 << shift;
+        }
+    };
+    // What one group of bodies asks of the world, in storage pixels.
+    struct Plan {
+        std::vector<std::int64_t> out, in, held;
+        std::vector<std::pair<std::int64_t, std::int64_t>> moves;
+        bool live = true; // false once its group has joined another one
+    };
+    // Bodies near each other: their box, the spans the host asks for them,
+    // the window their moves are searched in and its solver. The solver is
+    // there (`built`) from the first search to the end of the call, and kept
+    // for the next call while the kept windows fit in BODY_WINDOW.
+    struct Group {
+        Box box;
+        std::vector<SbxBande> spans; // world coordinates
+        Window win;
+        sbx::DeplacementVolume solver;
+        bool built = false, dead = false;
+        bool planned = false; // in this call; its plan is then plans_[plan]
+        std::size_t plan = 0;
+    };
+    Window around(const Box& box, int margin) const {
+        Window win;
+        win.x = int(std::max<std::int64_t>(std::int64_t(box.x0) - margin, 0));
+        win.y = int(std::max<std::int64_t>(std::int64_t(box.y0) - margin, 0));
+        win.cols = int(std::min<std::int64_t>(std::int64_t(box.x1) + margin + 1, w_)) - win.x;
+        win.h = int(std::min<std::int64_t>(std::int64_t(box.y1) + margin + 1, h_)) - win.y;
+        win.stride();
+        return win;
+    }
+    // First window of a group: the usual margin, a small one when that is
+    // too large, none (cols 0) when the bodies alone are too large.
+    Window firstWindow(const Box& box) const {
+        Window win = around(box, BODY_MARGIN);
+        if (win.area() > BODY_WINDOW) win = around(box, BODY_SLACK);
+        if (win.area() > BODY_WINDOW) win = Window{};
+        return win;
+    }
+    // Sorts the spans asked and the pixels held into groups_, each with a
+    // window, no two windows sharing a pixel. A window kept from the last
+    // call is used again, with its solver, when it holds every body near it.
+    void groupBodies(std::vector<SbxBande>& wanted) {
+        struct Cluster { Box box; std::vector<SbxBande> spans; bool taken = false; };
+        std::vector<Cluster> clusters;
+        Box all;
+        for (const SbxBande& b : wanted) { all.add(b.x0, b.y); all.add(b.x1 - 1, b.y); }
+        for (std::int64_t key : body_) all.add(unpackX(key) - 1, unpackY(key) - 1);
+        if (around(all, BODY_MARGIN).area() <= BODY_SINGLE) {
+            clusters.emplace_back();
+            clusters.back().box = all;
+            clusters.back().spans.swap(wanted);
+        } else {
+            // Cells of 256 pixels that hold a body pixel; cells that touch, by a side or a corner, are one group.
+            std::unordered_map<std::int64_t, int> cells;
+            std::vector<int> parent;
+            const auto find = [&](int i) {
+                while (parent[i] != i) i = parent[i] = parent[parent[i]];
+                return i;
+            };
+            const auto cell = [&](int cx, int cy) {
+                const auto found = cells.emplace(std::int64_t(cy) << 32 | std::uint32_t(cx), int(parent.size()));
+                if (found.second) parent.push_back(int(parent.size()));
+                return found.first->second;
+            };
+            const auto mark = [&](int y, int x0, int x1) { // columns x0 to x1 - 1; returns one of its cells
+                const int first = cell(x0 >> BODY_CELL, y >> BODY_CELL);
+                for (int cx = (x0 >> BODY_CELL) + 1; cx <= (x1 - 1) >> BODY_CELL; ++cx) parent[find(cell(cx, y >> BODY_CELL))] = find(first);
+                return first;
+            };
+            struct Run { int y, x0, x1, cell; };
+            std::vector<Run> runs;
+            std::vector<int> spanCell;
+            for (const SbxBande& b : wanted) spanCell.push_back(mark(b.y, b.x0, b.x1));
+            for (std::size_t k = 0; k < body_.size();) { // one run per row of pixels side by side
                 std::size_t end = k + 1;
                 while (end < body_.size() && body_[end] == body_[end - 1] + 1) ++end;
-                held.push_back(SbxBande{unpackY(body_[k]) - 1 - wanted.y, unpackX(body_[k]) - 1 - wanted.x,
-                                        unpackX(body_[end - 1]) - wanted.x, SBX_BANDE_FIXE});
+                Run run{unpackY(body_[k]) - 1, unpackX(body_[k]) - 1, unpackX(body_[end - 1]), 0};
+                run.cell = mark(run.y, run.x0, run.x1);
+                runs.push_back(run);
                 k = end;
             }
-            if (!held.empty()) {
-                solver_.volume.preparer(wanted.w, wanted.h, held.data(), int(held.size()), [](int) { return false; });
-                solver_.volume.terminer(true);
+            static const int side[4][2] = {{1, 0}, {-1, 1}, {0, 1}, {1, 1}};
+            for (const auto& entry : cells) {
+                const int cx = int(std::uint32_t(entry.first)), cy = int(entry.first >> 32);
+                for (const auto& d : side) {
+                    const auto next = cells.find(std::int64_t(cy + d[1]) << 32 | std::uint32_t(cx + d[0]));
+                    if (next != cells.end()) parent[find(next->second)] = find(entry.second);
+                }
             }
-            window_ = wanted;
+            std::vector<int> of(parent.size(), -1); // cluster of each root
+            const auto cluster = [&](int id) -> Cluster& {
+                int& c = of[find(id)];
+                if (c < 0) { c = int(clusters.size()); clusters.emplace_back(); }
+                return clusters[c];
+            };
+            for (std::size_t k = 0; k < wanted.size(); ++k) {
+                Cluster& c = cluster(spanCell[k]);
+                c.box.add(wanted[k].x0, wanted[k].y);
+                c.box.add(wanted[k].x1 - 1, wanted[k].y);
+                c.spans.push_back(wanted[k]);
+            }
+            for (const Run& run : runs) {
+                Cluster& c = cluster(run.cell);
+                c.box.add(run.x0, run.y);
+                c.box.add(run.x1 - 1, run.y);
+            }
         }
-        return window_.x == 0 && window_.y == 0 && window_.w >= w_ && window_.h >= h_;
+        std::vector<std::unique_ptr<Group>> kept;
+        kept.swap(groups_);
+        plans_.clear();
+        const auto join = [](std::vector<SbxBande>& to, std::vector<SbxBande>& from) {
+            if (to.empty()) to.swap(from);
+            else to.insert(to.end(), from.begin(), from.end());
+        };
+        for (std::unique_ptr<Group>& old : kept) {
+            Box box;
+            bool fits = false;
+            for (const Cluster& c : clusters) {
+                const Window near = around(c.box, BODY_SLACK);
+                if (!near.meets(old->win)) continue;
+                fits = old->win.holds(near) && !c.taken;
+                if (!fits) break;
+                box.add(c.box);
+            }
+            // A window much larger than needed, left by a pose that had to search far, is given back.
+            if (!fits || old->win.area() > 16 * std::int64_t(around(box, BODY_MARGIN).cols) * around(box, BODY_MARGIN).h) continue;
+            old->box = box;
+            old->planned = false;
+            old->spans.clear();
+            for (Cluster& c : clusters)
+                if (!c.taken && around(c.box, BODY_SLACK).meets(old->win)) {
+                    c.taken = true;
+                    join(old->spans, c.spans);
+                }
+            groups_.push_back(std::move(old));
+        }
+        for (Cluster& c : clusters) {
+            if (c.taken) continue;
+            groups_.emplace_back(new Group);
+            groups_.back()->box = c.box;
+            groups_.back()->spans.swap(c.spans);
+            groups_.back()->win = firstWindow(c.box);
+        }
+        // Windows that meet: a new one is cut back where its bodies are far
+        // enough from the other group, else the two groups become one.
+        const auto gap = [](int a0, int a1, int b0, int b1) { return std::max(b0 - a1, a0 - b1) - 1; }; // pixels between two intervals
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::size_t i = 0; i < groups_.size(); ++i)
+                for (std::size_t j = i + 1; j < groups_.size(); ++j) {
+                    Group* a = groups_[i].get();
+                    Group* b = groups_[j].get();
+                    if (a->dead || b->dead || !a->win.meets(b->win)) continue;
+                    if (a->built) std::swap(a, b); // of the two, only b may be a kept window
+                    changed = true;
+                    const Box other = b->built ? Box{b->win.x, b->win.y, b->win.x + b->win.cols - 1, b->win.y + b->win.h - 1} : b->box;
+                    const int gx = gap(a->box.x0, a->box.x1, other.x0, other.x1), gy = gap(a->box.y0, a->box.y1, other.y0, other.y1);
+                    const int room = std::max(gx, gy), each = b->built ? room : room / 2;
+                    if (each < (b->built ? int(BODY_SLACK) : BODY_APART / 2)) { // too close: one group, in a new window
+                        a->box.add(b->box);
+                        join(a->spans, b->spans);
+                        a->win = firstWindow(a->box);
+                        b->dead = true;
+                        b->built = false;
+                        b->solver = sbx::DeplacementVolume();
+                        continue;
+                    }
+                    const auto cut = [](Window& win, int line, bool before, bool rows) {
+                        // keeps the side of `line` where the box is: [.., line) when before, [line, ..) else
+                        int& from = rows ? win.y : win.x;
+                        int& size = rows ? win.h : win.cols;
+                        if (before) size = std::min(size, line - from);
+                        else { size -= std::max(line - from, 0); from = std::max(from, line); }
+                    };
+                    const bool rows = gy > gx;
+                    const int a1 = rows ? a->box.y1 : a->box.x1;
+                    const int b0 = rows ? other.y0 : other.x0, b1 = rows ? other.y1 : other.x1;
+                    const bool before = a1 < b0; // a lies before b on that axis
+                    if (b->built) cut(a->win, before ? b0 : b1 + 1, before, rows);
+                    else {
+                        const int line = before ? a1 + 1 + each : b1 + 1 + each;
+                        cut(a->win, line, before, rows);
+                        cut(b->win, line, !before, rows);
+                        b->win.stride();
+                    }
+                    a->win.stride();
+                }
+        }
+        groups_.erase(std::remove_if(groups_.begin(), groups_.end(), [](const std::unique_ptr<Group>& group) { return group->dead; }), groups_.end());
+    }
+    // Starts the solver of a group in its window and tells it the pixels the
+    // bodies hold there.
+    void buildGroup(Group& g) {
+        g.solver = sbx::DeplacementVolume();
+        g.solver.limite = BODY_NEIGHBOURHOOD;
+        g.built = false;
+        const Window& win = g.win;
+        std::vector<SbxBande> held;
+        auto it = std::lower_bound(body_.begin(), body_.end(), pack(win.x + 1, win.y + 1));
+        for (int y = win.y; y < win.y + win.h && it != body_.end(); ++y) { // row by row: other groups may hold pixels of the same rows
+            it = std::lower_bound(it, body_.end(), pack(win.x + 1, y + 1));
+            const auto end = std::lower_bound(it, body_.end(), pack(win.x + win.cols + 1, y + 1));
+            while (it != end) { // one span per run of pixels
+                auto last = it + 1;
+                while (last != end && *last == *(last - 1) + 1) ++last;
+                held.push_back(SbxBande{y - win.y, unpackX(*it) - 1 - win.x, unpackX(*(last - 1)) - win.x, SBX_BANDE_FIXE});
+                it = last;
+            }
+        }
+        if (!held.empty()) {
+            g.solver.volume.preparer(win.w, win.h, held.data(), int(held.size()), [](int) { return false; });
+            g.solver.volume.terminer(true);
+        }
+        g.built = true;
+    }
+    // Gives a group a window with `margin` pixels around its bodies. The
+    // groups whose windows are in the way join it. False, with nothing
+    // changed, when that window would be too large.
+    bool widenGroup(Group& g, int margin) {
+        Window win = around(g.box, margin);
+        if (g.built && g.win.holds(win)) return true;
+        std::vector<Group*> joined;
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const std::unique_ptr<Group>& other : groups_) {
+                if (other.get() == &g || other->dead || !other->win.meets(win)) continue;
+                if (std::find(joined.begin(), joined.end(), other.get()) != joined.end()) continue;
+                joined.push_back(other.get());
+                win.add(other->win);
+                changed = true;
+            }
+        }
+        win.stride();
+        if (win.area() > BODY_WINDOW) return false;
+        for (Group* other : joined) {
+            g.box.add(other->box);
+            g.spans.insert(g.spans.end(), other->spans.begin(), other->spans.end());
+            other->dead = true;
+            other->built = false;
+            other->solver = sbx::DeplacementVolume();
+            if (other->planned) plans_[other->plan].live = false;
+        }
+        g.win = win;
+        g.built = false;
+        g.solver = sbx::DeplacementVolume();
+        return true;
+    }
+    // Plans the pose of one group and records what it asks of the world.
+    // False when some matter has no place.
+    bool planGroup(Group& g) {
+        std::vector<SbxBande> local;
+        bool again = false, acceptUnder = false;
+        for (int margin = BODY_MARGIN;; margin *= 4) {
+            if (margin != BODY_MARGIN && !widenGroup(g, margin)) {
+                if (!again) return false; // refused in the widest window there can be
+                acceptUnder = true;       // no taller window can be made: the plan of the last one is taken as it was
+            }
+            if (!g.win.cols) return false;
+            if (!g.built) buildGroup(g);
+            const Window win = g.win;
+            peekX_ = (win.x + 1) >> 6;
+            peekY_ = win.y >> 6; // from the row above the window
+            peekWidth_ = ((win.x + win.cols) >> 6) - peekX_ + 1;
+            peekRegions_.assign(std::size_t(peekWidth_) * std::size_t(((win.y + win.h) >> 6) - peekY_ + 1), nullptr);
+            local.clear();
+            for (SbxBande b : g.spans) {
+                b.y -= win.y;
+                b.x0 -= win.x;
+                b.x1 -= win.x;
+                local.push_back(b);
+            }
+            const auto read = [&](int p) {
+                const int column = p & (win.w - 1);
+                return column < win.cols ? int(peek(win.x + column + 1, win.y + (p >> win.shift) + 1)) : int(ROCK);
+            };
+            const auto rock = [&](int p) { return read(p) == ROCK; };
+            const bool whole = win.x == 0 && win.y == 0 && win.cols >= w_ && win.h >= h_;
+            const bool last = whole || margin >= BODY_MARGIN_MAX || acceptUnder;
+            if (g.solver.preparer(win.w, win.h, local.data(), int(local.size()), read, rock, [](bool possible) { return possible; })) {
+                // The top row of the window passes for a free surface. Water taken there
+                // while more water lies above would leave a bubble inside the sheet: the
+                // pose is planned again in a taller window (the widest one is kept as it is).
+                bool under = false;
+                if (win.y > 0 && !last)
+                    for (const auto& move : g.solver.mouvements)
+                        under = under || (move.first < win.w && peek(win.x + move.first + 1, win.y) == WATER);
+                if (!under) break;
+                g.built = false; // the solver holds the pose: it starts again from body_
+                again = true;
+                continue;
+            }
+            if (last) return false;
+        }
+        const Window win = g.win;
+        const auto key = [&](int p) { return pack(win.x + (p & (win.w - 1)) + 1, win.y + (p >> win.shift) + 1); };
+        g.planned = true;
+        g.plan = plans_.size();
+        plans_.emplace_back();
+        Plan& plan = plans_.back();
+        plan.held.reserve(g.solver.volume.pixels().size());
+        for (int p : g.solver.volume.pixels()) plan.held.push_back(key(p));
+        if (g.solver.change) {
+            for (int p : g.solver.volume.sorties) plan.out.push_back(key(p));
+            for (int p : g.solver.volume.entrees) plan.in.push_back(key(p));
+            for (const auto& move : g.solver.mouvements) plan.moves.emplace_back(key(move.first), key(move.second));
+        }
+        return true;
+    }
+    // After its plan is recorded, a group keeps its solver for the next call
+    // only while the windows kept so far fit in BODY_WINDOW.
+    void keepGroup(Group& g) {
+        std::int64_t kept = 0;
+        for (const std::unique_ptr<Group>& other : groups_)
+            if (other->built && !other->dead) kept += other->win.area();
+        if (kept <= BODY_WINDOW) return;
+        g.built = false;
+        g.solver = sbx::DeplacementVolume();
     }
     // Material at storage coordinates, whatever the level of the region,
     // for the searches of occupy (they read the same pixels many times).
@@ -2110,8 +2390,8 @@ private:
     std::vector<Range> want_, keep_;
     std::vector<sbx_focus> hostFocus_;
     std::vector<std::int64_t> body_; // pixels held by the host's bodies, sorted
-    sbx::DeplacementVolume solver_;  // plans the moves of occupy, in window_
-    Window window_;
+    std::vector<std::unique_ptr<Group>> groups_; // bodies near each other, their windows and solvers (occupy)
+    std::vector<Plan> plans_;                    // of the call in progress, one per group
     std::unordered_map<int, std::unique_ptr<std::uint8_t[]>> peeked_;
     std::vector<const std::uint8_t*> peekRegions_; // pixels of the regions of the window, null until read
     int peekX_ = 0, peekY_ = 0, peekWidth_ = 0;
