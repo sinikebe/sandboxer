@@ -299,8 +299,11 @@ class DeplacementVolume {
         return true;
     }
 
+    // Pour réessayer la même pose, le moteur peut fournir le préfixe des
+    // destinations de sable encore valides. Une pose nouvelle part à vide.
     template <class Lire, class Roche, class Valider>
-    bool preparer(int w, int h, const SbxBande* b, int n, Lire lire, Roche roche, Valider valider) {
+    bool preparer(int w, int h, const SbxBande* b, int n, Lire lire, Roche roche, Valider valider,
+                  std::vector<int>* destinationsSable = nullptr) {
         change = false;
         if (n < 0 || (n > 0 && !b)) return false;
         change = volume.preparer(w, h, b, n, roche);
@@ -318,13 +321,17 @@ class DeplacementVolume {
         }
         mouvements.clear();
         bool accepte = true;
+        std::size_t grain = 0;
         for (int i : volume.entrees) {
             if (lire(i) != SBX_SABLE) continue;
-            const int dest = place(i, SBX_SABLE, w, h, lire);
+            const bool connue = destinationsSable && grain < destinationsSable->size();
+            const int dest = connue ? (*destinationsSable)[grain] : place(i, SBX_SABLE, w, h, lire);
             if (dest < 0) {
                 accepte = false;
                 break;
             }
+            if (destinationsSable && !connue) destinationsSable->push_back(dest);
+            ++grain;
             pris[dest] = 1;
             mouvements.emplace_back(i, dest);
         }

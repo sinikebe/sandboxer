@@ -15,7 +15,7 @@ struct Silhouette {
 // Petits sprites dans la texture du monde : zoom, recadrage et rotation de
 // l'écran utilisent exactement la même transformation que les matériaux.
 inline Silhouette silhouette(const sbx::Personnage& a, unsigned pas) {
-    const bool phase = (pas / 7) % 2;
+    const bool phase = (a.pasDePose.value_or(pas) / 7) % 2;
     if (a.vueDessus) {
         // Les zones « p » sont les semelles et les pattes vues du dessus.
         // Le même dessin fournit leur aire au sol et leur couleur à l'écran.

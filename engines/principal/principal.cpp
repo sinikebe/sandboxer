@@ -7,9 +7,9 @@
 // surface (issue #14) et l'eau se met à niveau par bassin (« flux », issue #24).
 //
 // Ce moteur part du cœur de margolus.cpp avec les réglages état, tuiles,
-// surface et flux, et n'a pas de réglage : c'est lui qu'on règle et qu'on
-// accélère désormais, margolus.cpp reste le point de comparaison. Tant que la
-// règle n'est pas changée volontairement, il donne la même grille que le
+// surface et flux. Le climat règle la portée des échanges dans l'air.
+// Les poses locales détectent plus tôt les déplacements impossibles.
+// Tant que la règle n'est pas changée volontairement, il donne la même grille que le
 // préréglage cpp-flux-tuile (vérifié par essais/principal.cpp).
 //
 // Stockage : un octet de matériau par pixel (bord de roche) et, dans un
@@ -22,6 +22,7 @@ using std::size_t;
 #include "blocks/sand_loads.hpp"
 #include "sillage_pixels.hpp"
 #include "volumes.hpp"
+#include "water_cycle.hpp"
 
 #include <algorithm>
 #include <array>
@@ -29,6 +30,7 @@ using std::size_t;
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <new>
 #include <string>
 #include <utility>
@@ -148,18 +150,31 @@ public:
     virtual void materiaux(std::uint8_t* sortie) = 0;
     virtual int inspecter(int x, int y, SbxPixel* p) = 0;
     virtual SbxEauSable bilanEau() const = 0;
+    virtual bool bilanCycle(sbx_cycle_budget&) const = 0;
+    virtual bool celluleCycle(int, int, sbx_cycle_cell&) const = 0;
+    virtual bool chaleurCycle(int, int, int) = 0;
+    virtual void imageCycle(std::uint8_t*, std::uint8_t*, std::uint8_t*) const = 0;
     virtual SbxEnergieMouillage energieMouillage() const = 0;
     virtual SbxEnergieTransport energieTransport() const = 0;
     virtual int appuyer(const SbxAppuiSable*, int n) = 0;
     virtual SbxEnergieAppui energieAppuis() const = 0;
     virtual void saturations(std::uint8_t* sortie) const = 0;
     virtual void statistique(char* texte, int taille) = 0;
+    virtual int reglage(int indice) const = 0;
 };
 
 class Coeur final : public Monde {
     static constexpr bool Etat = true, Tuiles = true;
 public:
+    Coeur(int climat, bool refusLocal) : climat_(climat), refusLocal_(refusLocal) {}
+    int reglage(int indice) const override {
+        if (indice == 0) return climat_;
+        if (indice == 1) return refusLocal_ ? 1 : 0;
+        return -1;
+    }
+
     bool initialiser(const SbxScene& s) override {
+        if (!sbx::principal::WaterCycle::validSetup(s)) return false;
         const std::size_t n = std::size_t(TAILLE_GRILLE(s.largeur, s.hauteur));
         mem_.resize(n);
         leve_.assign(n, 0);
@@ -178,10 +193,12 @@ public:
                 const std::uint8_t m = s.materiaux[i] & 3;
                 const int c = indice(x, y);
                 g_.c[c] = m;
-                if (Etat) etat_[c] = emballer(s.temperature[i], s.humidite[i]);
+                if (Etat) etat_[c] = emballer(s.temperature ? s.temperature[i] : 0, s.humidite ? s.humidite[i] : 0);
                 if (Tuiles && m != AIR) reveiller(x + 1, y + 1);
             }
-        eauPoreuse_.initialize(g_, s, Tuiles ? changements_.size() : std::size_t(g_.hp));
+        eauPoreuse_.initialize(g_, s, Tuiles ? changements_.size() : std::size_t(g_.hp),
+                               (s.interactions & SBX_CYCLE_EAU) != 0);
+        cycle_.initialize(s, climat_ == 0 ? 0 : (climat_ == 1 ? 8 : 16));
         appuis_.initialize(g_, s);
         graine_ = s.graine ? s.graine : 1;
         inverseLargeur_ = (std::uint64_t(1) << 44) / std::uint64_t(s.largeur) + 1;
@@ -196,9 +213,12 @@ public:
             const std::uint32_t sel = sel_du_pas(graine_, pas);
             const int phase = int(pas & 1u);
             if (!fileFlux_.empty()) fluxLocal();
-            const long cas = (eauPoreuse_.active() || appuis_.active()) ? blocs<true>(sel, phase) : blocs<false>(sel, phase);
+            const long cas = cycle_.active() ? blocs<true, true>(sel, phase)
+                             : (eauPoreuse_.active() || appuis_.active()) ? blocs<true>(sel, phase) : blocs<false>(sel, phase);
             if (cas) placerEauSoulevee(pas);
-            if (eauPoreuse_.active()) eauPoreuse_.resolveImpacts(g_);
+            if (eauPoreuse_.active()) eauPoreuse_.resolveImpacts(g_, [&](int c) {
+                if (cycle_.active()) cycle_.wake(c);
+            });
             // Au repos, la passe est suspendue : une passe qui n'a rien déplacé
             // ne déplacera rien non plus tant qu'aucun pixel n'a changé de ligne.
             // Une passe de sûreté reste faite tous les NIVEAU_PERIODE_CALME pas.
@@ -211,6 +231,10 @@ public:
                 }
                 compteFlux_ = derniersTransferts_ ? FLUX_PERIODE_ACTIVE : FLUX_PERIODE_REPOS;
             }
+            if (cycle_.active()) cycle_.step(pas, sel, [&](int c) {
+                reveiller(c % g_.ligne, c / g_.ligne);
+                calme_ = false;
+            }, [&](int eau, int air) { echangerMatiereEauAir(eau, air); });
         }
     }
 
@@ -222,6 +246,7 @@ public:
                 if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) continue;
                 const int c = indice(x, y);
                 if (g_.c[c] != AIR) continue;
+                if (cycle_.active() && !cycle_.brush(c, m, m == SBX_SABLE ? 220 : 180)) continue;
                 g_.c[c] = std::uint8_t(m);
                 if (m == EAU && eauPoreuse_.active()) eauPoreuse_.depositWater(c, 180);
                 if (Etat) etat_[c] = emballer(m == SBX_SABLE ? 220 : 180, 0);
@@ -241,11 +266,33 @@ public:
         const std::uint8_t* const c = g_.c;
         const auto lire = [&](int p) { return int(c[caseMonde(p)]); };
         const auto roche = [&](int p) { return c[caseMonde(p)] == ROCHE; };
-        if (!corps_.preparer(g_.w, g_.h, b, n, lire, roche, [](bool possible) { return possible; })) return 0;
+        const auto valider = [&](bool possible) {
+            return possible && cycle_.prepareBody(corps_, [&](int p) { return caseMonde(p); }, refusLocal_);
+        };
+        std::vector<int> destinationsSable;
+        auto* sable = cycle_.active() ? &destinationsSable : nullptr;
+        if (cycle_.active()) cycle_.beginPlacement();
+        bool accepte = corps_.preparer(g_.w, g_.h, b, n, lire, roche, valider, sable);
+        while (!accepte && cycle_.retryPlacement()) {
+            // Une bulle vient d'interdire une ancienne case d'air hors du
+            // corps. Le sable aurait choisi cette case dès sa rencontre.
+            // Seuls ce grain et les suivants doivent rechercher leur place.
+            const auto premiereInterdite = std::find_if(destinationsSable.begin(), destinationsSable.end(),
+                [&](int p) { return cycle_.savedOutlet(caseMonde(p)); });
+            destinationsSable.erase(premiereInterdite, destinationsSable.end());
+            const auto liquide = [&](int p) {
+                const int k = caseMonde(p);
+                return cycle_.savedOutlet(k) ? int(ROCHE) : int(c[k]);
+            };
+            accepte = corps_.preparer(g_.w, g_.h, b, n, liquide, roche, valider, sable);
+        }
+        if (!accepte) return 0;
         if (!corps_.change) return 1;
+        if (cycle_.active()) cycle_.evacuateBodyGas();
         for (const int p : corps_.volume.sorties) { g_.c[caseMonde(p)] = AIR; edition(p); }
         for (const auto& [de, vers] : corps_.mouvements) {
             const int a = caseMonde(de), d = caseMonde(vers);
+            if (cycle_.active()) cycle_.swap(a, d, true);
             std::swap(g_.c[a], g_.c[d]);
             std::swap(etat_[a], etat_[d]);
             eauPoreuse_.imposedSwap(a, d, g_.c[d], g_.c[a], g_.ligne);
@@ -254,6 +301,7 @@ public:
             edition(vers);
         }
         for (const int p : corps_.volume.entrees) { g_.c[caseMonde(p)] = ROCHE; edition(p); }
+        if (cycle_.active()) cycle_.finishBodyGas();
         return 1;
     }
     void sillage(SbxContactEau c) override {
@@ -264,7 +312,7 @@ public:
                 return p.materiau;
             },
             [&](int x, int y, int nx, int ny) {
-                echangerEauAir(indice(x, y), indice(nx, ny));
+                if (!echangerEauAir(indice(x, y), indice(nx, ny), true)) return;
                 calme_ = false;
                 compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE);
             });
@@ -278,10 +326,25 @@ public:
     int appuyer(const SbxAppuiSable* charges, int n) override {
         return appuis_.apply(g_, Etat ? etat_.data() : nullptr, eauPoreuse_, charges, n,
             [&](int x, int y) { return aDesCorps_ && corps_.volume.contient(y * g_.w + x); },
-            [&](int k) { edition((k / g_.ligne - 1) * g_.w + k % g_.ligne - 1); });
+            [&](int k) { edition((k / g_.ligne - 1) * g_.w + k % g_.ligne - 1); },
+            [&](int a, int b) { if (cycle_.active()) cycle_.swap(a, b, true); },
+            [&](int k, double avant, double apres) { if (cycle_.active()) cycle_.loadHeat(k, avant, apres); },
+            [&](int k) { return !cycle_.active() || cycle_.ventLoad(k); });
     }
     SbxEnergieAppui energieAppuis() const override { return appuis_.energy(); }
-    SbxEauSable bilanEau() const override { return eauPoreuse_.water(g_); }
+    SbxEauSable bilanEau() const override {
+        auto eau = eauPoreuse_.water(g_);
+        if (cycle_.active()) eau.libre += cycle_.filmWater();
+        return eau;
+    }
+    bool bilanCycle(sbx_cycle_budget& o) const override { return cycle_.budget(o); }
+    bool celluleCycle(int x, int y, sbx_cycle_cell& o) const override {
+        return x >= 0 && y >= 0 && x < g_.w && y < g_.h && cycle_.local(indice(x, y), o);
+    }
+    bool chaleurCycle(int x, int y, int q) override {
+        return x >= 0 && y >= 0 && x < g_.w && y < g_.h && cycle_.addExternalHeat(indice(x, y), q);
+    }
+    void imageCycle(std::uint8_t* air, std::uint8_t* depot, std::uint8_t* pluie) const override { cycle_.image(air, depot, pluie); }
     SbxEnergieTransport energieTransport() const override { return eauPoreuse_.transportEnergy(); }
     SbxEnergieMouillage energieMouillage() const override { return eauPoreuse_.energy(); }
     void saturations(std::uint8_t* sortie) const override { eauPoreuse_.readSaturation(g_, sortie); }
@@ -295,6 +358,12 @@ public:
         p->temperature = Etat ? eauPoreuse_.temperature(g_.c[c], c, std::int16_t(etat_[c] & 0xffffu), appuis_.grainHeat(c)) : 0;
         p->saturation = eauPoreuse_.saturation(g_.c[c], c);
         p->humidite = Etat ? std::uint8_t(etat_[c] >> 16) : std::uint8_t(0);
+        if (cycle_.active()) {
+            sbx_cycle_cell local{};
+            cycle_.local(c, local);
+            p->temperature = local.temperature;
+            p->humidite = std::uint8_t(std::min<int>(100, local.relative_humidity) * 255 / 100);
+        }
         return 1;
     }
 
@@ -307,6 +376,14 @@ public:
             std::snprintf(morceau, sizeof morceau, "%sTUILES %.0f%%", t.empty() ? "" : "  ",
                           100.0 * visitees_ / double(colonnes_ * rangees_));
             t += morceau;
+        }
+        if (cycle_.active()) {
+            std::snprintf(morceau, sizeof morceau, "  CLIMAT %d/%d", cycle_.visitedTiles(), cycle_.totalTiles());
+            t += morceau;
+            if (climat_) {
+                std::snprintf(morceau, sizeof morceau, "  DETENTE %d", cycle_.pressureVisits());
+                t += morceau;
+            }
         }
         std::snprintf(texte, std::size_t(taille), "%s", t.c_str());
     }
@@ -321,6 +398,7 @@ private:
     }
     void edition(int p) {
         const int c = caseMonde(p);
+        if (cycle_.active()) cycle_.wake(c);
         reveiller(c % g_.ligne, c / g_.ligne);
         calme_ = false;
         compteFlux_ = std::min<int>(compteFlux_, FLUX_PERIODE_ACTIVE);
@@ -352,7 +430,7 @@ private:
 
     // ---- pas de blocs ----
     // Rend le nombre de cases où l'eau a pris la place d'un grain (0 sans marquage).
-    template <bool Interactions>
+    template <bool Interactions, bool Cycle = false>
     long blocs(std::uint32_t sel, int phase) {
         constexpr bool Marquer = true;
         const int L = g_.ligne;
@@ -368,6 +446,7 @@ private:
             unsigned echange = 0;
             if constexpr (Interactions) {
                 if (eauPoreuse_.active()) echange = eauPoreuse_.exchange(c, Etat ? e : nullptr, k, L, zone);
+                if constexpr (Cycle) if (echange) cycle_.wakeBlock(k);
                 if (echange & sbx::blocks::WetSand::Vacated) vert |= M_VERTICAL;
             }
             const std::uint32_t s = l0[x] | l0[x + 1] << 2 | l1[x] << 4 | l1[x + 1] << 6;
@@ -378,6 +457,9 @@ private:
             if constexpr (Interactions) {
                 if (eauPoreuse_.active()) eauPoreuse_.applyBonds(k, L, s, alea, permutationBloc, r, p, mouvement);
                 if (p != IDENTITE) {
+                    if constexpr (Cycle) {
+                        if (!cycle_.permute(k, L, p)) return echange ? 2 : 1;
+                    }
                     eauPoreuse_.permute(k, L, p, s, zone);
                     appuis_.permute(k, L, p);
                 }
@@ -403,7 +485,7 @@ private:
         if constexpr (!Tuiles) {
             const int hp = g_.hp;
 #ifdef _OPENMP
-            #pragma omp parallel for schedule(static) reduction(+:cas) reduction(|:vertical)
+            #pragma omp parallel for schedule(static) if (!Cycle) reduction(+:cas) reduction(|:vertical)
 #endif
             for (int y = phase; y < hp - 1; y += 2) {
                 std::uint8_t *l0 = c + y * L, *l1 = l0 + L;
@@ -422,7 +504,8 @@ private:
 #endif
             int visitees = 0;
 #ifdef _OPENMP
-            #pragma omp parallel for schedule(dynamic, 4) if (nbActives >= 64) reduction(+:cas, visitees) reduction(|:vertical)
+            // With the cycle a block can vent gas across its tile's edge.
+            #pragma omp parallel for schedule(dynamic, 4) if (!Cycle && nbActives >= 64) reduction(+:cas, visitees) reduction(|:vertical)
 #endif
             for (int t = 0; t < nb; ++t) {
                 Changement ch{};
@@ -518,6 +601,10 @@ private:
             if (d < 0) continue;
             // Rotation : l'eau va en d, le jet descend d'une case, l'air de d
             // prend la place du haut du jet.
+            if (cycle_.active()) {
+                const int dest = d + L + 1, sommet = (haut + 1) * L + x;
+                if (!cycle_.lowerJet(cas, dest, sommet)) continue;
+            }
             calme_ = false;
             appuis_.lowerJet(cas, d + L + 1, (haut + 1) * L + x, L);
             eauPoreuse_.lowerJet(cas, d + L + 1, (haut + 1) * L + x, L);
@@ -539,17 +626,25 @@ private:
     }
 
     // Un pixel d'eau et un pixel d'air échangent leur place, avec leur état.
-    void echangerEauAir(int eau, int air) {
-        g_.c[eau] = AIR;
-        g_.c[air] = EAU;
-        if (Etat) std::swap(etat_[eau], etat_[air]);
-        eauPoreuse_.swap(eau, air);
-        appuis_.swap(eau, air);
+    bool echangerEauAir(int eau, int air, bool impose = false) {
+        if (cycle_.active()) {
+            if (!cycle_.waterSwap(eau, air, impose)) return false;
+        }
+        echangerMatiereEauAir(eau, air);
         if (Tuiles) {
             const int L = g_.ligne;
             reveiller(eau % L, eau / L);
             reveiller(air % L, air / L);
         }
+        return true;
+    }
+    // Le cycle notifie les tuiles après la passe climatique parallèle.
+    void echangerMatiereEauAir(int eau, int air) {
+        g_.c[eau] = AIR;
+        g_.c[air] = EAU;
+        if (Etat) std::swap(etat_[eau], etat_[air]);
+        eauPoreuse_.swap(eau, air);
+        appuis_.swap(eau, air);
     }
 
     // ---- niveau « flux » : flux par segments avec inertie (reprise de
@@ -583,7 +678,7 @@ private:
             const std::uint8_t la = c[cible];
             if (la == AIR) {
                 if (c[cible + L] == AIR) continue;
-                echangerEauAir(cell, cible);
+                if (!echangerEauAir(cell, cible)) continue;
                 calme_ = false;
             } else if (la != EAU) continue;
             const int reste = v - direction;
@@ -697,7 +792,7 @@ private:
                     const int de = sources_[i++], vers = destinations_[j++];
                     if (vers / L <= de / L) break;
                     if (g_.c[de] != EAU || g_.c[vers] != AIR) continue;
-                    echangerEauAir(de, vers);
+                    if (!echangerEauAir(de, vers)) continue;
                     const int horizontal = vers % L - de % L;
                     if (horizontal) {
                         vitesse_[vers] = std::int8_t(horizontal > 0 ? FLUX_INERTIE : -FLUX_INERTIE);
@@ -710,8 +805,11 @@ private:
         transferts_ += static_cast<unsigned long long>(derniersTransferts_);
     }
 
+    const int climat_;
+    const bool refusLocal_;
     grille g_{};
     sbx::blocks::WetSand eauPoreuse_;
+    sbx::principal::WaterCycle cycle_{g_, eauPoreuse_};
     sbx::blocks::SandLoads appuis_;
     std::uint64_t inverseLargeur_ = 0;
     sbx::DeplacementVolume corps_;
@@ -741,14 +839,27 @@ private:
 };
 
 // ---- interface SbxMoteur ----
-const SbxPrereglage PREREGLAGES[] = {{"principal", "MOTEUR PRINCIPAL", nullptr}};
+const char* const CLIMATS[] = {"pixel", "zone8", "zone16"};
+const char* const L_CLIMATS[] = {"PIXEL", "ZONE 8 X 8", "ZONE 16 X 16"};
+const char* const MODES_POSE[] = {"reference", "locales"};
+const char* const NOMS_POSE[] = {"REFERENCE", "LOCALES"};
+const SbxReglage REGLAGES[] = {
+    {"climat", "CLIMAT", 3, CLIMATS, L_CLIMATS, 0},
+    {"poses", "POSES", 2, MODES_POSE, NOMS_POSE, 0},
+};
+const int DEFAUT[] = {0, 0};
+static_assert(std::size(DEFAUT) == std::size(REGLAGES));
+const SbxPrereglage PREREGLAGES[] = {{"principal", "MOTEUR PRINCIPAL", DEFAUT}};
 
-void* creer(const SbxScene* s, const int*) {
+void* creer(const SbxScene* s, const int* valeurs) {
+    if (!valeurs) valeurs = DEFAUT;
+    for (size_t i = 0; i < std::size(REGLAGES); ++i)
+        if (valeurs[i] < 0 || valeurs[i] >= REGLAGES[i].nb_valeurs) return nullptr;
     construireTables();
     if (!tablesValides) return nullptr;
     Monde* m = nullptr;
     try {
-        m = new Coeur;
+        m = new Coeur(valeurs[0], valeurs[1] == 1);
         if (m->initialiser(*s)) return m;
     } catch (const std::bad_alloc&) {
     }
@@ -756,6 +867,7 @@ void* creer(const SbxScene* s, const int*) {
     return nullptr;
 }
 void detruire(void* p) { delete static_cast<Monde*>(p); }
+int reglage(void* p, int i, int) { return p ? static_cast<Monde*>(p)->reglage(i) : -1; }
 void avancer(void* p, int n) { static_cast<Monde*>(p)->avancer(n); }
 void deposer(void* p, int x, int y, int r, int m) { static_cast<Monde*>(p)->deposer(x, y, r, m); }
 void materiaux(void* p, std::uint8_t* o) { static_cast<Monde*>(p)->materiaux(o); }
@@ -788,8 +900,19 @@ int energieAppuis(void* p, SbxEnergieAppui* sortie) {
     return 1;
 }
 std::int64_t masseEau(void* p) {
+    sbx_cycle_budget cycle{};
+    if (static_cast<Monde*>(p)->bilanCycle(cycle))
+        return cycle.free_water + cycle.retained_water + cycle.vapor + cycle.condensate;
     const auto eau = static_cast<Monde*>(p)->bilanEau();
     return eau.libre + eau.retenue;
+}
+int bilanCycle(void* p, sbx_cycle_budget* o) { return p && o && static_cast<Monde*>(p)->bilanCycle(*o); }
+int celluleCycle(void* p, int x, int y, sbx_cycle_cell* o) {
+    return p && o && static_cast<Monde*>(p)->celluleCycle(x, y, *o);
+}
+int chaleurCycle(void* p, int x, int y, int q) { return p && static_cast<Monde*>(p)->chaleurCycle(x, y, q); }
+void imageCycle(void* p, std::uint8_t* air, std::uint8_t* depot, std::uint8_t* pluie) {
+    if (p && (air || depot || pluie)) static_cast<Monde*>(p)->imageCycle(air, depot, pluie);
 }
 void saturations(void* p, std::uint8_t* sortie) { static_cast<Monde*>(p)->saturations(sortie); }
 void statistique(void* p, char* t, int n) { static_cast<Monde*>(p)->statistique(t, n); }
@@ -799,8 +922,9 @@ void statistique(void* p, char* t, int n) { static_cast<Monde*>(p)->statistique(
 extern "C" const SbxMoteur sbx_moteur_principal = {
     "principal", "PRINCIPAL", SBX_ETAT_LOCAL | SBX_DETERMINISTE, SBX_TOUS_MATERIAUX,
     SBX_BIT(SBX_EAU) | SBX_BIT(SBX_SABLE),
-    0, nullptr, int(sizeof PREREGLAGES / sizeof PREREGLAGES[0]), PREREGLAGES,
-    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus",
-    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, nullptr, masseEau, nullptr, nullptr, remuer, occuper,
-    nullptr, nullptr, bilan, saturations, energie, appuyer, energieAppuis, energieTransport
+    int(std::size(REGLAGES)), REGLAGES, int(std::size(PREREGLAGES)), PREREGLAGES,
+    "blocs 2x2, etat local, tuiles de 32 ; surface ; niveau par flux : periode 8 (32 sans transfert), debit 1/8, segment 16, inertie 3 ; passes suspendues au repos (surete : 64 pas) ; sable humide optionnel : pores 1/4, absorption 2/64 de pixel par face visitee, energie des pores (16-q)^2, pesanteur 4 par quantum et ligne ; appuis : poussee laterale sur 8 pixels, tassement sur 4 couches au plus ; cycle de l'eau : pixel liquide 64 quanta, pores 16, latente 480 par quantum, pluie a partir de 4 quanta, tuiles climatiques de 32, visite des lignes actives tous les 4 pas, lignes independantes en parallele si plusieurs fils sont disponibles et la grille entierement active (ou active a 95 % a partir de 256 tuiles) ; climat pixel ou poches d air connexes de 8x8 / 16x16, melange tous les 16 pas, rosee et pluie au pixel ; poses locales : refus anticipe des poches de gaz entierement fermees",
+    creer, detruire, avancer, deposer, materiaux, inspecter, statistique, reglage, masseEau, nullptr, nullptr, remuer, occuper,
+    nullptr, nullptr, bilan, saturations, energie, appuyer, energieAppuis, energieTransport,
+    bilanCycle, celluleCycle, chaleurCycle, imageCycle
 };

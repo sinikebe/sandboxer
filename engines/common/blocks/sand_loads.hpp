@@ -52,9 +52,9 @@ class SandLoads {
         return best;
     }
 
-    template<class Changed>
+    template<class Changed, class Swap, class Heat, class MakeRoom>
     void indent(grille& g, std::uint32_t* state, WetSand& water, int x, const SbxAppuiSable& foot,
-                const Changed& changed) {
+                const Changed& changed, const Swap& move, const Heat& heat, const MakeRoom& makeRoom) {
         const int k = (foot.y + 1) * g.ligne + x + 1;
         const int bearing = g.c[k + g.ligne] == SABLE ? k + g.ligne : k;
         const int packing = std::max(grains_[k].packing, grains_[bearing].packing);
@@ -81,6 +81,9 @@ class SandLoads {
             // contacts sheared. Capillary bridges add resistance when wet.
             const int friction = 64 * (1 + packing + exit.distance + exit.rise) + water.cohesion(k) * 4;
             if (work < potential + friction) continue;
+            // The grain chain is still impermeable here. Reserve the gas
+            // outlet before doing work or changing a grain's packing.
+            if (!makeRoom(exit.destination)) continue;
 
             // Store the irreversible work on the bearing skeleton. If it is
             // the bottom grain, it carries that heat when it enters the berm.
@@ -88,6 +91,7 @@ class SandLoads {
             const double before = support.heat;
             support.packing = static_cast<unsigned char>(packing + 1);
             support.heat += work - potential;
+            heat(bearing, before, support.heat);
             energy_.thermal += support.heat - before;
             energy_.external_work += work;
             energy_.potential += potential;
@@ -96,6 +100,7 @@ class SandLoads {
             // each face. Water in the receiving cell follows the reverse path.
             int vacancy = exit.destination;
             const auto fill = [&](int from) {
+                move(from, vacancy);
                 std::swap(g.c[from], g.c[vacancy]);
                 if (state) std::swap(state[from], state[vacancy]);
                 water.imposedSwap(from, vacancy, g.c[vacancy], g.c[from], g.ligne);
@@ -119,9 +124,9 @@ public:
     const SbxEnergieAppui& energy() const { return energy_; }
     double grainHeat(int k) const { return active() ? grains_[k].heat : 0.; }
 
-    template<class Body, class Changed>
+    template<class Body, class Changed, class Swap, class Heat, class MakeRoom>
     int apply(grille& g, std::uint32_t* state, WetSand& water, const SbxAppuiSable* feet, int count,
-              const Body& occupied, const Changed& changed) {
+              const Body& occupied, const Changed& changed, const Swap& move, const Heat& heat, const MakeRoom& makeRoom) {
         if (!active() || !feet) return 0;
         int accepted = 0;
         for (int i = 0; i < count; ++i) {
@@ -139,11 +144,18 @@ public:
                 while (g.c[bottom] == SABLE) bottom += g.ligne;
                 if (g.c[bottom] != ROCHE) continue;
                 supported = true;
-                indent(g, state, water, x, foot, changed);
+                indent(g, state, water, x, foot, changed, move, heat, makeRoom);
             }
             accepted += supported;
         }
         return accepted;
+    }
+
+    template<class Body, class Changed>
+    int apply(grille& g, std::uint32_t* state, WetSand& water, const SbxAppuiSable* feet, int count,
+              const Body& occupied, const Changed& changed) {
+        return apply(g, state, water, feet, count, occupied, changed,
+                     [](int, int) {}, [](int, double, double) {}, [](int) { return true; });
     }
 
     void permute(int k, int stride, unsigned permutation) {
