@@ -13,7 +13,16 @@ import time
 from interactions_interface import verifier_interactions
 
 
-def couples_attendus(banc):
+CLIMATS = ("pixel", "zone8", "zone16")
+POSES = ("reference", "locales")
+CONFIGS = {
+    (climat, pose): "principal" if (climat, pose) == ("pixel", "reference")
+    else f"principal:climat={climat}+poses={pose}"
+    for climat, pose in itertools.product(CLIMATS, POSES)
+}
+
+
+def couples_attendus(banc, scene="confluence"):
     dimensions = {}
     for ligne in subprocess.check_output([banc, "--liste"], text=True).splitlines():
         champs = ligne.split()
@@ -22,9 +31,10 @@ def couples_attendus(banc):
         elif champs[0] == "reglage":
             _, moteur, reglage, _, *valeurs = champs
             dimensions[moteur].append([f"{reglage}={v}" for v in valeurs])
-    assert set(dimensions) == {"principal"}, dimensions
+    assert dimensions == {"principal": [[f"climat={c}" for c in CLIMATS],
+                                       [f"poses={p}" for p in POSES]]}, dimensions
     return {
-        (" ".join((moteur, *valeurs)), "confluence", mode)
+        (" ".join((moteur, *valeurs)), scene, mode)
         for moteur, axes in dimensions.items()
         for valeurs in itertools.product(*axes)
         for taille in range(4)
@@ -38,18 +48,26 @@ def lignes(rapport):
     return list(csv.DictReader(table.splitlines(), delimiter="\t"))
 
 
-def verifier_temoin(rapport):
-    paires = {}
-    for r in lignes(rapport):
-        if "cycle-eau" in r["interactions"]:
-            continue
-        mesures = {k: v for k, v in r.items() if not k.endswith(" ms") and
-                   k not in ("moteur", "réglages", "mémoire résidente Kio")}
-        par_mode = paires.setdefault((r["scène"], r["interactions"]), {})
-        assert r["réglages"] not in par_mode
-        par_mode[r["réglages"]] = mesures
-    for cle, paire in paires.items():
-        assert len(paire) == 3 and all(valeur == paire["principal climat=pixel"] for valeur in paire.values()), cle
+def verifier_reglages(rapport):
+    """Chaque scène et combinaison doit couvrir les six réglages, sans changer la physique d'une pose."""
+    groupes = {}
+    for ligne in lignes(rapport):
+        cle = (ligne["scène"], ligne["interactions"])
+        par_moteur = groupes.setdefault(cle, {})
+        identifiant = ligne["moteur"]
+        assert identifiant not in par_moteur, (cle, identifiant)
+        par_moteur[identifiant] = {
+            k: v for k, v in ligne.items() if not k.endswith(" ms")
+            and k not in ("moteur", "réglages", "mémoire résidente Kio")
+        }
+    assert groupes
+    for cle, valeurs in groupes.items():
+        assert valeurs.keys() == set(CONFIGS.values()), (cle, valeurs.keys())
+        for climat in CLIMATS:
+            ref, locales = (valeurs[CONFIGS[climat, pose]] for pose in POSES)
+            assert ref == locales, (cle, climat, ref, locales)
+            if "cycle-eau" not in cle[1]:
+                assert ref == valeurs["principal"], (cle, climat)
 
 
 def empreintes(rapport, attendus):
@@ -156,9 +174,10 @@ def rapport_bouton(executable, dossier):
 
 def echelle_cycle(rapport):
     mesures = lignes(rapport)
-    assert len(mesures) == 27 and "27 lignes attendues, 0 manquantes" in rapport
+    assert len(mesures) == 54 and "54 lignes attendues, 0 manquantes" in rapport
+    verifier_reglages(rapport)
     relevé = {}
-    for moteur in ("principal", "principal:climat=zone8", "principal:climat=zone16"):
+    for moteur in CONFIGS.values():
         resultats = {r["scène"]: r for r in mesures if r["moteur"] == moteur}
         assert len(resultats) == 9
         empreintes = []
@@ -197,10 +216,11 @@ def verifier(build):
                  "--echauffement", "100", "--mesures", "300"]
     attendus = couples_attendus(banc)
     cli = subprocess.check_output([banc, *protocole], text=True)
-    verifier_temoin(cli)
+    assert len(attendus) == 48 and "48 lignes attendues, 0 manquantes" in cli
+    verifier_reglages(cli)
     reference = empreintes(cli, attendus)
     assert empreintes(subprocess.check_output([banc, "--matrice", *protocole], text=True), attendus) == reference
-    for moteur in ("principal", "principal:climat=zone8", "principal:climat=zone16"):
+    for moteur in CONFIGS.values():
         extrait = {cle: r for cle, r in reference.items() if r["moteur"] == moteur}
         rapport = subprocess.check_output([banc, "--moteurs", moteur, *protocole], text=True)
         assert empreintes(rapport, extrait.keys()) == extrait
@@ -210,28 +230,31 @@ def verifier(build):
         [banc, "--largeur", "160", "--hauteur", "90", "--fils", "1", "--echauffement", "0", "--mesures", "400",
          "--interactions", "cycle-eau", "--scenes", "survol-sec,survol-sec-temoin,paroi-froide,averse"], text=True)
     diagnostics = lignes(demos)
-    assert len(diagnostics) == 12
+    assert len(diagnostics) == 24
+    verifier_reglages(demos)
     for r in diagnostics:
         pluie, rosee = int(r["pluie déposée"]), int(r["rosée"])
         if r["scène"] == "survol-sec-temoin":
             assert pluie == rosee == int(r["condensation"]) == 0, r
-        elif r["scène"] == "survol-sec" and r["moteur"] != "principal":
+        elif r["scène"] == "survol-sec" and "climat=zone" in r["réglages"]:
             assert pluie == int(r["condensation"]) == 0, r
         elif r["scène"] == "paroi-froide":
             assert rosee > 0, r
         elif r["scène"] == "averse":
             assert pluie > 0, r
+    zones = [moteur for (climat, pose), moteur in CONFIGS.items() if climat != "pixel"]
     for w, h in ((320, 180), (640, 360), (960, 540), (1920, 1080)):
         survol = subprocess.check_output(
             [banc, "--largeur", str(w), "--hauteur", str(h), "--fils", "4", "--echauffement", "0", "--mesures", "400",
-             "--moteurs", "principal:climat=zone8,principal:climat=zone16", "--interactions", "cycle-eau",
+             "--moteurs", ",".join(zones), "--interactions", "cycle-eau",
              "--scenes", "survol-sec,survol-sec-temoin"], text=True)
         controle = lignes(survol)
-        assert len(controle) == 4
+        assert len(controle) == 2 * len(zones)
         for r in controle:
             assert int(r["condensation"]) == int(r["pluie déposée"]) == int(r["condensat fin"]) == 0, (w, h, r)
     with tempfile.TemporaryDirectory() as dossier:
         copie, climat = rapport_bouton(executable, Path(dossier))
+    assert "48 lignes attendues, 0 manquantes" in copie
     assert reference == empreintes(copie, attendus), "Les empreintes du bouton et de la CLI diffèrent"
     cli_climat = subprocess.check_output([banc, "--echelle-cycle", "--fils", "1", "--echauffement", "100",
                                          "--mesures", "300"], text=True)
@@ -258,6 +281,7 @@ def verifier(build):
         [banc, *protocole, "--largeur", "960", "--hauteur", "540", "--interactions", ",".join(modes)],
         text=True,
     )
+    verifier_reglages(standard)
     paires = empreintes(standard, {couple for couple in attendus if couple[2] in modes})
     for ligne in paires.values():
         assert float(ligne["travail des appuis"]) != 0, ligne
@@ -267,7 +291,7 @@ def verifier(build):
         [banc, "--scenes", "u-ferme", "--interactions", "absorption", *protocole,
          "--largeur", "96", "--hauteur", "54"], text=True
     )
-    verifier_temoin(repos)
+    verifier_reglages(repos)
     for ligne_repos in lignes(repos):
         assert ligne_repos["eau retenue début"] == ligne_repos["eau retenue fin"]
         assert "Aucune variation de mouillage" in ligne_repos["remarque"], ligne_repos
@@ -275,6 +299,12 @@ def verifier(build):
     scenes = ["chute", "nuage", "confluence-temoin"]
     choix = subprocess.check_output([banc, "--moteurs", "principal", "--interactions", "temoin", "--scenes", ",".join(scenes), *protocole], text=True)
     assert [ligne["scène"] for ligne in lignes(choix)] == scenes
+
+    # Les filtres à un seul réglage des builds 160 et 161 restent utilisables.
+    anciens = subprocess.check_output(
+        [banc, "--moteurs", "principal:poses=locales,principal:climat=zone8",
+         "--interactions", "temoin", *protocole], text=True)
+    assert [r["moteur"] for r in lignes(anciens)] == [CONFIGS["pixel", "locales"], CONFIGS["zone8", "reference"]]
 
     for options in (["--matrice", "--moteurs", "principal"], ["--matrice", "--scenes", ","]):
         essai = subprocess.run([banc, *options, *protocole], capture_output=True)

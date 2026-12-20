@@ -37,7 +37,7 @@ def verifier_interactions(fenetre):
     commande("windowfocus", fenetre)
     attendre_boutons(interactions, False, False)
     commande("key", "n")  # la simulation reste en pause, quel que soit le pas de démarrage
-    cliquer(30, 128)  # Confluence, sous la rangée du réglage climatique
+    cliquer(30, 128)  # Confluence, sous la rangée des réglages
 
     def simuler():
         # Le changement de pinceau visible confirme que la coquille a traité
@@ -74,6 +74,16 @@ def verifier_interactions(fenetre):
     zone8 = simuler()
     cliquer(55, 94)
     zone16 = simuler()
+    # Le second bouton change le calcul de la pose tout en conservant
+    # la grille et le climat sélectionné au terme des mêmes 180 pas.
+    def libelle_poses():
+        return capture("170x24+272+82")
+
+    reference = libelle_poses()
+    cliquer(305, 94)
+    assert simuler() == zone16 and libelle_poses() != reference, "Poses locales en zone 16"
+    cliquer(305, 94)
+    assert simuler() == zone16 and libelle_poses() == reference, "Retour aux poses de référence"
     assert len({cycle, zone8, zone16}) == 3, "Le sélecteur de climat ne change pas la physique rendue"
     cliquer(55, 94)
     assert simuler() == cycle, "Le retour au climat au pixel ne reproduit pas le témoin"

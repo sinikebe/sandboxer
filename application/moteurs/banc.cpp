@@ -39,6 +39,22 @@ const std::vector<ModeInteraction>& modesBanc() {
 }
 
 namespace {
+// La matrice énumère en dernier les deux poses de chaque climat. Les garder
+// côte à côte, en alternant la première pose et le premier climat pour
+// répartir la chauffe de l'appareil entre les réglages.
+void alternerReglages(std::vector<Configuration>& configs) {
+    if (configs.size() < 2) return;
+    const auto& m = *configs.front().moteur;
+    if (m.nb_reglages && !std::strcmp(m.reglages[m.nb_reglages - 1].id, "poses") &&
+        m.reglages[m.nb_reglages - 1].nb_valeurs == 2 && configs.size() % 2 == 0) {
+        for (std::size_t i = 0; i < configs.size(); i += 2)
+            std::swap(configs[i], configs[i + 1]);
+        std::rotate(configs.begin(), configs.begin() + 2, configs.end());
+    } else {
+        std::rotate(configs.begin(), configs.begin() + 1, configs.end());
+    }
+}
+
 // Instantané de la mémoire résidente de tout le processus, hors chronométrage.
 std::int64_t memoireResidenteKio() {
 #if defined(__linux__)
@@ -169,7 +185,7 @@ Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
                     attendus_.push_back(cle(c.id(), nom, SBX_CYCLE_EAU));
                     taches_.push_back({c, &scene, SBX_CYCLE_EAU, 192, hauteur, nom});
                 }
-                if (configs.size() > 1) std::rotate(configs.begin(), configs.begin() + 1, configs.end());
+                alternerReglages(configs);
             }
         }
         return;
@@ -198,9 +214,7 @@ Banc::Banc(ProtocoleBanc protocole) : p_(std::move(protocole)) {
                 if (auto* s = trouverSceneBanc(id)) taches_.push_back({c, s, interaction, p_.largeur, p_.hauteur, id});
                 else resultats_.push_back(ligne(c.id(), c.reglages(), id, interaction, "SCENE INCONNUE"));
             }
-            // Alterner le premier réglage exposé à la chauffe de l’appareil.
-            if (p_.moteurs.empty() && configs.size() > 1)
-                std::rotate(configs.begin(), configs.begin() + 1, configs.end());
+            if (p_.moteurs.empty()) alternerReglages(configs);
         }
 }
 

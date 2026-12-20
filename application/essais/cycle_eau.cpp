@@ -11,6 +11,7 @@
 
 namespace {
 const sbx_engine& moteur = *sbx_principal_engine();
+int modePose = 0;
 
 void verifier(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -49,8 +50,12 @@ struct Monde {
         const sbx_cycle_setup climat{e.pores.data(), e.vapeur.data(), e.gouttes.data(), e.ouverte,
                                      e.temperatureDehors, e.humiditeDehors};
         const sbx_scene s{w, h, e.mat.data(), e.temperature.data(), nullptr, e.graine, options, &climat};
-        monde.reset(moteur.world_create(&s, modeClimat ? &modeClimat : nullptr));
+        const int reglages[] = {modeClimat, modePose};
+        monde.reset(moteur.world_create(&s, modeClimat || modePose ? reglages : nullptr));
         verifier(monde != nullptr, "création du monde");
+        verifier(moteur.setting(monde.get(), 0, -1) == modeClimat, "réglage du climat");
+        verifier(moteur.setting(monde.get(), 1, -1) == modePose &&
+                 moteur.setting(monde.get(), 1, 1 - modePose) == modePose, "pose fixée au chargement");
         initial = budget();
     }
     sbx_cycle_budget budget() const {
@@ -662,6 +667,28 @@ void lignesClimatiquesActives(bool ouverte, int fils) {
     }
 }
 
+void pocheCondamneeEtAutreSortie(int climat) {
+    Enceinte e(13, 8);
+    e.rectangle(0, 0, e.w, e.h, SBX_ROCK);
+    e.mat[e.i(3, 3)] = SBX_SAND;
+    e.mat[e.i(3, 2)] = SBX_AIR;             // première destination, gaz isolé
+    e.rectangle(3, 4, 4, 6, SBX_AIR);       // autre destination qui peut respirer
+    e.mat[e.i(9, 3)] = SBX_AIR;             // autre poche, entièrement couverte
+    e.vapeur[e.i(3, 2)] = 6;
+    e.vapeur[e.i(9, 3)] = 11;
+    Monde m(e, SBX_WATER_CYCLE, climat);
+    const sbx_span corps[] = {{3, 3, 4, SBX_SPAN_MOVING}, {3, 9, 10, SBX_SPAN_MOVING}};
+    const auto avant = signatureClimat(m);
+    verifier(!moteur.occupy(m.monde.get(), corps, 2), "pose qui condamne la deuxième poche");
+    verifier(signatureClimat(m) == avant, "un refus doit être sans effet sur la scène");
+    verifier(moteur.occupy(m.monde.get(), corps, 1), "pose possible en gardant la deuxième poche ouverte");
+    std::vector<uint8_t> materiaux(e.mat.size());
+    moteur.read_materials(m.monde.get(), materiaux.data());
+    verifier(materiaux[e.i(3, 4)] == SBX_SAND && m.local(3, 2).vapor == 6 &&
+             m.local(9, 3).vapor == 11, "recherche de l'autre sortie après une pose refusée");
+    m.bilan();
+}
+
 void poseSurPlusieursBulles() {
     Enceinte e(16, 11);
     e.rectangle(0, 0, e.w, e.h, SBX_ROCK);
@@ -781,6 +808,7 @@ void melangeZonal(int mode) {
     for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x)
         verifier(tiede.local(x,y).temperature == 200, "un mélange homogène a créé un gradient thermique");
 
+    pocheCondamneeEtAutreSortie(mode);
     piston(false, mode); piston(true, mode); pistonLarge(mode);
     Enceinte brouillard(27, 21);
     std::fill(brouillard.vapeur.begin(), brouillard.vapeur.end(), 96);
@@ -837,11 +865,20 @@ void melangeZonal(int mode) {
 }
 
 int main(int argc, char** argv) {
+    bool zones = false;
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--zones")) zones = true;
+        else if (!std::strcmp(argv[i], "--poses-locales")) modePose = 1;
+        else return 2;
+    }
     try {
+        verifier(moteur.setting_count == 2 && moteur.setting &&
+                 !std::strcmp(moteur.settings[0].id, "climat") && !std::strcmp(moteur.settings[1].id, "poses"),
+                 "réglages du principal");
         verifier(moteur.water_cycle_budget && moteur.water_cycle_cell && moteur.water_cycle_add_heat &&
                  moteur.read_cycle_layers && moteur.read_weather_layers, "API du cycle manquante");
         sbx_set_thread_count(1);
-        if (argc == 2 && !std::strcmp(argv[1], "--zones")) {
+        if (zones) {
             for (int mode : {1, 2}) melangeZonal(mode);
             std::puts("Zones 8/16 : poches, survol, rosée, brume, pluie, bilans et fils vérifiés.");
             return 0;
@@ -853,7 +890,7 @@ int main(int argc, char** argv) {
         for (bool ouverte : {false, true}) for (bool pinceau : {false, true}) evacuationParLeHaut(ouverte, pinceau);
         reveilDesTuiles(false); reveilDesTuiles(true);
         continuiteDuGaz(); chuteDansUnTube(); deuxBacs(false); deuxBacs(true);
-        poseSurPlusieursBulles();
+        pocheCondamneeEtAutreSortie(0); poseSurPlusieursBulles();
         for (bool ouverte : {false, true}) for (int fils : {1, 4}) lignesClimatiquesActives(ouverte, fils);
         for (int fils : {1, 4}) climatPresquePartout(fils);
         visitesDerniereBande();
